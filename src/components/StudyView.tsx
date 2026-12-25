@@ -1,0 +1,1498 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  BookOpen,
+  CheckCircle2,
+  Clock,
+  Eye,
+  Flag,
+  Layers,
+  MoreHorizontal,
+  Pause,
+  Pencil,
+  Play,
+  RotateCcw,
+  Sparkles,
+  XCircle,
+} from 'lucide-react';
+import type { ConfidenceLevel, QuestionOverride, StudySession } from '../core/types';
+import {
+  computeLatencyLogRatio,
+  computeWordCount,
+  formatDuration,
+  formatTimerClock,
+  overrideKey,
+  resolveEffectiveConfig,
+  shouldPromptConfidence,
+  shouldSuggestGist,
+  topicCompositeKey,
+} from '../core/engine';
+import { getShortcutDigit, isEnterKey } from '../core/platform';
+import { useOsmosis } from '../context/OsmosisContext';
+import { Modal } from './ui/Modal';
+import { ConfirmDialog } from './ui/ConfirmDialog';
+import { AnchoredPopover } from './ui/AnchoredPopover';
+
+type StudyPhase = 'selecting' | 'confidence' | 'revealed';
+
+interface FeedbackState {
+  selectedIndex: number;
+  correct: boolean;
+  triggeredLeech: boolean;
+  promotedToMastered: boolean;
+  activeSeconds: number;
+  latencyLogRatio: number | null;
+  answerSwitches: number;
+  switchedAnswer: boolean;
+  confidence: ConfidenceLevel | null;
+}
+
+export function StudyView() {
+  const {
+    activeWorkspace,
+    openRunSetup,
+    startRun,
+    submitAnswer,
+    advanceRunCursor,
+    updateDraftRemaining,
+    extendTimeboxedRun,
+    completeActiveRun,
+    discardDraft,
+    mutateActiveWorkspace,
+    openCardsForTopic,
+    saveQuestionOverride,
+    clearQuestionOverride,
+    acknowledgeLeech,
+    openCitationViewer,
+    setView,
+  } = useOsmosis();
+
+  const draft = activeWorkspace.activeDraft;
+  const settings = activeWorkspace.settings;
+
+  const [phase, setPhase] = useState<StudyPhase>('selecting');
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const [firstSelectedIndex, setFirstSelectedIndex] = useState<number | null>(null);
+  const [answerSwitches, setAnswerSwitches] = useState(0);
+  const [feedback, setFeedback] = useState<FeedbackState | null>(null);
+  const [pendingSeconds, setPendingSeconds] = useState(0);
+
+  const [manualPaused, setManualPaused] = useState(false);
+  const [autoPauseReason, setAutoPauseReason] = useState<'hidden' | 'blur' | 'idle' | null>(null);
+  const [questionElapsedMs, setQuestionElapsedMs] = useState(0);
+  const [sessionRemainingMs, setSessionRemainingMs] = useState(draft?.remainingMs || 0);
+  const [optionsRevealed, setOptionsRevealed] = useState(false);
+  const [completedSession, setCompletedSession] = useState<StudySession | null>(null);
+  const [completedResults, setCompletedResults] = useState<
+    Array<{ chapter: string; topic: string; correct: boolean }>
+  >([]);
+
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [finishConfirmOpen, setFinishConfirmOpen] = useState(false);
+  const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
+  const [askAiOpen, setAskAiOpen] = useState(false);
+  const moreBtnRef = useRef<HTMLButtonElement>(null);
+
+  // Inline editor modal (only accessible after answer is revealed)
+  const [editOpen, setEditOpen] = useState(false);
+  const [editStem, setEditStem] = useState('');
+  const [editOptions, setEditOptions] = useState<string[]>([]);
+  const [editAnswer, setEditAnswer] = useState(0);
+  const [editExplanation, setEditExplanation] = useState('');
+
+  // 1-key Flag / Override modal ('F')
+  const [flagOpen, setFlagOpen] = useState(false);
+  const [flagReason, setFlagReason] = useState<QuestionOverride['flagReason']>('ambiguous');
+  const [flagNote, setFlagNote] = useState('');
+  const [flagStem, setFlagStem] = useState('');
+  const [flagExplanation, setFlagExplanation] = useState('');
+
+  const lastActivityRef = useRef<number>(Date.now());
+  const lastTickRef = useRef<number>(Date.now());
+  const sessionRemRef = useRef<number>(draft?.remainingMs || 0);
+  const totalActiveRef = useRef<number>(draft?.activeDurationMs || 0);
+
+  const isOverlayOpen = editOpen || flagOpen || finishConfirmOpen || discardConfirmOpen || askAiOpen;
+  const isTimerPaused =
+    manualPaused || autoPauseReason !== null || phase !== 'selecting' || isOverlayOpen;
+  const hideForPause = (manualPaused || autoPauseReason !== null) && phase !== 'revealed';
+
+  const currentItem = draft ? draft.items[draft.cursor] : null;
+  const currentQuestion = useMemo(() => {
+    if (!currentItem) return null;
+    return activeWorkspace.questions.find((q) => q.id === currentItem.questionId) || null;
+  }, [activeWorkspace.questions, currentItem]);
+
+  const matchingCardCount = useMemo(() => {
+    if (!currentQuestion) return 0;
+    const key = topicCompositeKey(currentQuestion.chapter, currentQuestion.topic);
+    return activeWorkspace.cards.filter((c) => topicCompositeKey(c.chapter, c.topic) === key).length;
+  }, [activeWorkspace.cards, currentQuestion]);
+
+  const effectiveConfig = useMemo(
+    () => resolveEffectiveConfig(settings, draft?.presetUsed),
+    [settings, draft?.presetUsed]
+  );
+
+  // Sync timer refs when draft starts
+  useEffect(() => {
+    if (!draft) return;
+    sessionRemRef.current = draft.remainingMs;
+    totalActiveRef.current = draft.activeDurationMs;
+    setSessionRemainingMs(draft.remainingMs);
+  }, [draft?.id]);
+
+  // Reset per-question state cleanly on question change
+  useEffect(() => {
+    setPhase('selecting');
+    setSelectedIndex(null);
+    setFirstSelectedIndex(null);
+    setAnswerSwitches(0);
+    setFeedback(null);
+    setPendingSeconds(0);
+    setOptionsRevealed(false);
+    setQuestionElapsedMs(0);
+    setAskAiOpen(false);
+    setMoreMenuOpen(false);
+    lastTickRef.current = Date.now();
+    lastActivityRef.current = Date.now();
+  }, [draft?.id, draft?.cursor]);
+
+  // Idle, blur, and visibilitychange listeners
+  useEffect(() => {
+    if (!draft) return;
+
+    const markActivity = () => {
+      lastActivityRef.current = Date.now();
+      setAutoPauseReason((prev) => (prev === 'idle' ? null : prev));
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) setAutoPauseReason('hidden');
+      else {
+        lastActivityRef.current = Date.now();
+        lastTickRef.current = Date.now();
+        setAutoPauseReason((prev) => (prev === 'hidden' ? null : prev));
+      }
+    };
+
+    const onBlur = () => setAutoPauseReason('blur');
+    const onFocus = () => {
+      lastActivityRef.current = Date.now();
+      lastTickRef.current = Date.now();
+      setAutoPauseReason((prev) => (prev === 'blur' ? null : prev));
+    };
+
+    const events = ['pointerdown', 'keydown', 'mousemove', 'touchstart'];
+    events.forEach((ev) => window.addEventListener(ev, markActivity, { passive: true }));
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
+
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, markActivity));
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [draft?.id]);
+
+  const handleFinishSession = useCallback(() => {
+    if (!draft) return;
+    updateDraftRemaining(sessionRemRef.current, totalActiveRef.current);
+    const snapResults = draft.results.map((r) => ({
+      chapter: r.chapter,
+      topic: r.topic,
+      correct: r.correct,
+    }));
+    const sess = completeActiveRun();
+    if (sess) {
+      setCompletedSession(sess);
+      setCompletedResults(snapResults);
+    } else {
+      setView('dashboard');
+    }
+  }, [draft, completeActiveRun, updateDraftRemaining, setView]);
+
+  // Monotonic tick loop
+  useEffect(() => {
+    if (!draft || isTimerPaused) {
+      lastTickRef.current = Date.now();
+      return;
+    }
+
+    const idleLimitMs = Math.max(30, settings.idleTimeoutSec || 90) * 1000;
+    const id = window.setInterval(() => {
+      const now = Date.now();
+      if (now - lastActivityRef.current > idleLimitMs) {
+        setAutoPauseReason('idle');
+        return;
+      }
+      const delta = Math.min(1000, Math.max(0, now - lastTickRef.current));
+      lastTickRef.current = now;
+      setQuestionElapsedMs((prev) => prev + delta);
+      totalActiveRef.current += delta;
+
+      if (draft.timed) {
+        sessionRemRef.current = Math.max(0, sessionRemRef.current - delta);
+        setSessionRemainingMs(sessionRemRef.current);
+        if (sessionRemRef.current <= 0) {
+          window.clearInterval(id);
+          handleFinishSession();
+        }
+      }
+    }, 250);
+
+    return () => window.clearInterval(id);
+  }, [draft?.id, draft?.timed, isTimerPaused, settings.idleTimeoutSec, handleFinishSession]);
+
+  const blindRecallActive = Boolean(draft?.blindRecall) && !optionsRevealed && phase === 'selecting';
+
+  // Step 1: Select an option WITHOUT locking it in (tracks answer switching!)
+  const handleSelectOption = useCallback(
+    (idx: number) => {
+      if (!currentItem || phase !== 'selecting' || hideForPause || isOverlayOpen || blindRecallActive) {
+        return;
+      }
+      if (idx < 0 || idx >= currentItem.options.length) return;
+      if (firstSelectedIndex === null) {
+        setFirstSelectedIndex(idx);
+      } else if (selectedIndex !== null && selectedIndex !== idx) {
+        setAnswerSwitches((s) => s + 1);
+      }
+      setSelectedIndex(idx);
+    },
+    [
+      currentItem,
+      phase,
+      hideForPause,
+      isOverlayOpen,
+      blindRecallActive,
+      firstSelectedIndex,
+      selectedIndex,
+    ]
+  );
+
+  const finalizeSubmit = useCallback(
+    (idx: number, conf: ConfidenceLevel | null, activeSeconds: number) => {
+      if (!currentItem || !draft) return;
+      const switched =
+        answerSwitches > 0 || (firstSelectedIndex !== null && firstSelectedIndex !== idx);
+      const outcome = submitAnswer(currentItem.questionId, idx, activeSeconds, conf, {
+        usedBlindRecall: Boolean(draft.blindRecall),
+        firstSelectedIndex: firstSelectedIndex ?? idx,
+        answerSwitches,
+        switchedAnswer: switched,
+      });
+      if (!outcome) return;
+      setFeedback({
+        selectedIndex: idx,
+        correct: outcome.correct,
+        triggeredLeech: outcome.triggeredLeech,
+        promotedToMastered: outcome.promotedToMastered,
+        activeSeconds,
+        latencyLogRatio: outcome.latencyLogRatio,
+        answerSwitches,
+        switchedAnswer: switched,
+        confidence: conf,
+      });
+      setPhase('revealed');
+    },
+    [currentItem, draft, answerSwitches, firstSelectedIndex, submitAnswer]
+  );
+
+  // Step 2: Confirm selected option with Enter — pops up confidence check ONLY under defined rules
+  const handleConfirmSelection = useCallback(() => {
+    if (!currentItem || !currentQuestion || phase !== 'selecting' || selectedIndex === null || hideForPause) {
+      return;
+    }
+    const activeSeconds = Math.max(0.5, questionElapsedMs / 1000);
+    const isCorrect = selectedIndex === currentItem.answer;
+    const wordCount = computeWordCount(currentItem.question, currentItem.options);
+    const liveLatency = computeLatencyLogRatio(
+      activeSeconds,
+      wordCount,
+      settings.baselineWpm ?? 220
+    );
+
+    const needsConfidence = shouldPromptConfidence(
+      currentQuestion.progress,
+      isCorrect,
+      effectiveConfig,
+      settings,
+      liveLatency
+    );
+
+    if (needsConfidence) {
+      setPendingSeconds(activeSeconds);
+      setPhase('confidence');
+    } else {
+      finalizeSubmit(selectedIndex, null, activeSeconds);
+    }
+  }, [
+    currentItem,
+    currentQuestion,
+    phase,
+    selectedIndex,
+    hideForPause,
+    questionElapsedMs,
+    settings,
+    effectiveConfig,
+    finalizeSubmit,
+  ]);
+
+  // Step 3: Pick confidence 1..3 inside popup -> immediately lock in and reveal answer
+  const handlePickConfidence = useCallback(
+    (conf: ConfidenceLevel) => {
+      if (phase !== 'confidence' || selectedIndex === null) return;
+      finalizeSubmit(selectedIndex, conf, Math.max(0.5, pendingSeconds || questionElapsedMs / 1000));
+    },
+    [phase, selectedIndex, pendingSeconds, questionElapsedMs, finalizeSubmit]
+  );
+
+  const handleNext = useCallback(() => {
+    if (!draft) return;
+    if (draft.cursor + 1 >= draft.items.length) {
+      if (draft.timeboxed && sessionRemRef.current > 0) {
+        const extended = extendTimeboxedRun();
+        if (extended) {
+          advanceRunCursor(0);
+          return;
+        }
+      }
+      handleFinishSession();
+      return;
+    }
+    advanceRunCursor(0);
+  }, [draft, extendTimeboxedRun, advanceRunCursor, handleFinishSession]);
+
+  const openFlagModal = useCallback(() => {
+    if (!currentItem || !currentQuestion) return;
+    const existing = activeWorkspace.questionOverrides?.[overrideKey(currentQuestion.id, currentItem.variantIndex)];
+    setFlagReason(existing?.flagReason || 'ambiguous');
+    setFlagNote(existing?.note || '');
+    setFlagStem(existing?.question || currentItem.question);
+    setFlagExplanation(existing?.explanation ?? currentItem.explanation);
+    setFlagOpen(true);
+  }, [activeWorkspace.questionOverrides, currentItem, currentQuestion]);
+
+  const openInlineEditor = useCallback(() => {
+    if (phase !== 'revealed' || !currentQuestion || !currentItem) return;
+    const isVariant = currentItem.variantIndex >= 0 && currentQuestion.variants[currentItem.variantIndex];
+    if (isVariant) {
+      const v = currentQuestion.variants[currentItem.variantIndex];
+      setEditStem(v.question);
+      setEditOptions([...v.options]);
+      setEditAnswer(v.answer);
+      setEditExplanation(v.explanation || currentQuestion.explanation || '');
+    } else {
+      setEditStem(currentQuestion.question);
+      setEditOptions([...currentQuestion.options]);
+      setEditAnswer(currentQuestion.answer);
+      setEditExplanation(currentQuestion.explanation || '');
+    }
+    setMoreMenuOpen(false);
+    setEditOpen(true);
+  }, [phase, currentQuestion, currentItem]);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    if (!draft || isOverlayOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      // Space always pauses / resumes during selecting or confidence phases
+      if (e.key === ' ' && phase !== 'revealed') {
+        e.preventDefault();
+        if (autoPauseReason !== null) {
+          setAutoPauseReason(null);
+          setManualPaused(false);
+        } else {
+          setManualPaused((p) => !p);
+        }
+        return;
+      }
+
+      if (hideForPause) return;
+
+      // F flags/overrides anytime
+      if (e.key === 'f' || e.key === 'F') {
+        if (currentItem) {
+          e.preventDefault();
+          openFlagModal();
+        }
+        return;
+      }
+
+      // E edits ONLY after answer is revealed
+      if ((e.key === 'e' || e.key === 'E') && phase === 'revealed') {
+        e.preventDefault();
+        openInlineEditor();
+        return;
+      }
+
+      // R reveals options in Blind Recall mode
+      if ((e.key === 'r' || e.key === 'R') && blindRecallActive) {
+        e.preventDefault();
+        setOptionsRevealed(true);
+        return;
+      }
+
+      // Confidence popup keys: 1 Guess, 2 Unsure, 3 Sure, Escape back to choices
+      if (phase === 'confidence') {
+        const digit = getShortcutDigit(e);
+        if (digit === 1) {
+          e.preventDefault();
+          handlePickConfidence('guess');
+        } else if (digit === 2) {
+          e.preventDefault();
+          handlePickConfidence('unsure');
+        } else if (digit === 3) {
+          e.preventDefault();
+          handlePickConfidence('sure');
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          setPhase('selecting');
+        }
+        return;
+      }
+
+      // Enter confirms choice (selecting) or advances (revealed)
+      if (isEnterKey(e)) {
+        if (phase === 'selecting' && selectedIndex !== null && !blindRecallActive) {
+          e.preventDefault();
+          handleConfirmSelection();
+          return;
+        }
+        if (phase === 'revealed') {
+          e.preventDefault();
+          handleNext();
+          return;
+        }
+      }
+
+      // 1..N selects/switches option without locking in
+      if (phase === 'selecting' && !blindRecallActive && currentItem) {
+        const digit = getShortcutDigit(e);
+        if (digit !== null) {
+          const idx = digit - 1;
+          if (idx >= 0 && idx < currentItem.options.length) {
+            e.preventDefault();
+            handleSelectOption(idx);
+          }
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [
+    draft,
+    isOverlayOpen,
+    phase,
+    hideForPause,
+    autoPauseReason,
+    currentItem,
+    selectedIndex,
+    blindRecallActive,
+    openFlagModal,
+    openInlineEditor,
+    handlePickConfidence,
+    handleConfirmSelection,
+    handleNext,
+    handleSelectOption,
+  ]);
+
+  const saveInlineEdit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentQuestion || !currentItem) return;
+    const cleanStem = editStem.trim();
+    const cleanOpts = editOptions.map((o) => o.trim());
+    if (!cleanStem || cleanOpts.some((o) => !o)) return;
+    const safeAns = Math.max(0, Math.min(cleanOpts.length - 1, editAnswer));
+    const isVariant = currentItem.variantIndex >= 0 && Boolean(currentQuestion.variants[currentItem.variantIndex]);
+
+    mutateActiveWorkspace((ws) => ({
+      ...ws,
+      questions: ws.questions.map((q) => {
+        if (q.id !== currentQuestion.id) return q;
+        if (isVariant) {
+          const nextVariants = q.variants.map((v, idx) =>
+            idx === currentItem.variantIndex
+              ? { ...v, question: cleanStem, options: cleanOpts, answer: safeAns, explanation: editExplanation.trim() }
+              : v
+          );
+          return { ...q, variants: nextVariants, updatedAt: new Date().toISOString() };
+        }
+        return {
+          ...q,
+          question: cleanStem,
+          options: cleanOpts,
+          answer: safeAns,
+          explanation: editExplanation.trim(),
+          updatedAt: new Date().toISOString(),
+        };
+      }),
+      activeDraft: ws.activeDraft
+        ? {
+            ...ws.activeDraft,
+            items: ws.activeDraft.items.map((item, idx) => {
+              if (idx !== ws.activeDraft!.cursor) return item;
+              const reordered = item.optionOrder
+                .filter((origIdx) => origIdx < cleanOpts.length)
+                .map((origIdx) => cleanOpts[origIdx]);
+              const nextOrder =
+                reordered.length === cleanOpts.length
+                  ? item.optionOrder
+                  : cleanOpts.map((_, i) => i);
+              return {
+                ...item,
+                question: cleanStem,
+                optionOrder: nextOrder,
+                options: nextOrder.map((origIdx) => cleanOpts[origIdx]),
+                answer: nextOrder.indexOf(safeAns),
+                explanation: editExplanation.trim(),
+              };
+            }),
+          }
+        : null,
+    }));
+    setEditOpen(false);
+  };
+
+  // --- Completed Session Summary View ---
+  if (completedSession) {
+    const pct =
+      completedSession.totalCount > 0
+        ? Math.round((completedSession.correctCount / completedSession.totalCount) * 100)
+        : 0;
+    const byTopic = new Map<string, { chapter: string; topic: string; total: number; correct: number }>();
+    for (const r of completedResults) {
+      const k = topicCompositeKey(r.chapter, r.topic);
+      const cur = byTopic.get(k) || { chapter: r.chapter, topic: r.topic, total: 0, correct: 0 };
+      cur.total += 1;
+      if (r.correct) cur.correct += 1;
+      byTopic.set(k, cur);
+    }
+    const weakTopics = Array.from(byTopic.values())
+      .map((t) => ({ ...t, pct: Math.round((t.correct / t.total) * 100) }))
+      .sort((a, b) => a.pct - b.pct);
+
+    return (
+      <div className="mx-auto max-w-2xl space-y-6 p-4 sm:p-6">
+        <div className="glass-panel rounded-2xl p-6 sm:p-7">
+          <p className="text-xs font-medium uppercase tracking-wider text-[var(--text-muted)]">
+            Session complete · {completedSession.mode}
+          </p>
+          <h2 className="mt-1.5 text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+            {completedSession.correctCount} of {completedSession.totalCount} correct ({pct}%)
+          </h2>
+          <p className="mt-1 text-sm text-[var(--text-secondary)] tabular-nums">
+            Active time: {formatDuration(completedSession.activeDurationMs)} · Checkpoint saved automatically
+          </p>
+
+          <div className="mt-5 grid grid-cols-3 gap-3 border-t border-[var(--border-hairline)] pt-5">
+            <div>
+              <div className="text-xs text-[var(--text-muted)]">Accuracy</div>
+              <div className="mt-0.5 font-mono text-xl font-semibold tabular-nums text-[var(--text-primary)]">
+                {pct}%
+              </div>
+            </div>
+            <div>
+              <div className="text-xs text-[var(--text-muted)]">Questions</div>
+              <div className="mt-0.5 font-mono text-xl font-semibold tabular-nums text-[var(--text-primary)]">
+                {completedSession.totalCount}
+              </div>
+            </div>
+            <div>
+              <div className="text-xs text-[var(--text-muted)]">Active duration</div>
+              <div className="mt-0.5 font-mono text-xl font-semibold tabular-nums text-[var(--text-primary)]">
+                {formatDuration(completedSession.activeDurationMs)}
+              </div>
+            </div>
+          </div>
+
+          {weakTopics.length > 0 && (
+            <div className="mt-6 border-t border-[var(--border-hairline)] pt-5">
+              <h3 className="text-sm font-semibold text-[var(--text-primary)]">Topic breakdown</h3>
+              <div className="mt-2 divide-y divide-[var(--border-hairline)]">
+                {weakTopics.map((t) => (
+                  <div
+                    key={topicCompositeKey(t.chapter, t.topic)}
+                    className="flex items-center justify-between gap-3 py-2.5 text-sm"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-medium text-[var(--text-primary)]">{t.topic}</span>
+                      <span className="ml-2 text-xs text-[var(--text-muted)]">{t.chapter}</span>
+                    </div>
+                    <div className="flex items-center gap-3 shrink-0">
+                      <span className="font-mono text-xs tabular-nums text-[var(--text-secondary)]">
+                        {t.correct}/{t.total} ({t.pct}%)
+                      </span>
+                      {t.pct < 70 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCompletedSession(null);
+                            openCardsForTopic(t.chapter, t.topic);
+                          }}
+                          className="text-xs font-medium text-[var(--accent-text)] hover:underline"
+                        >
+                          Key points
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="mt-6 flex flex-wrap items-center gap-2.5 border-t border-[var(--border-hairline)] pt-5">
+            <button
+              type="button"
+              onClick={() => {
+                setCompletedSession(null);
+                openRunSetup();
+              }}
+              className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm"
+            >
+              <Play className="h-3.5 w-3.5 fill-current" />
+              Start another run
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCompletedSession(null);
+                setView('dashboard');
+              }}
+              className="btn-glass px-4 py-2 text-sm font-medium text-[var(--text-secondary)]"
+            >
+              Back to overview
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // --- Empty launcher when no draft is active ---
+  if (!draft || !currentItem || !currentQuestion) {
+    return (
+      <div className="mx-auto max-w-2xl p-4 sm:p-6">
+        <div className="glass-panel rounded-2xl p-8 sm:p-10 text-center">
+          <h2 className="text-xl font-semibold tracking-tight text-[var(--text-primary)]">
+            Ready for a review session
+          </h2>
+          <p className="mt-1.5 text-sm text-[var(--text-secondary)]">
+            {activeWorkspace.questions.length} question{activeWorkspace.questions.length === 1 ? '' : 's'} available
+            using the {effectiveConfig.label} preset.
+          </p>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() =>
+                startRun({
+                  mode: 'targeted',
+                  count: settings.defaultCount,
+                })
+              }
+              className="btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-sm"
+            >
+              <Play className="h-3.5 w-3.5 fill-current" />
+              Quick start ({settings.defaultCount === 'all' ? 'All' : `${settings.defaultCount} Q`})
+            </button>
+            <button
+              type="button"
+              onClick={() => openRunSetup()}
+              className="btn-glass px-4 py-2.5 text-sm font-medium text-[var(--text-secondary)]"
+            >
+              Configure scope &amp; options
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const progressPct =
+    draft.items.length > 0
+      ? Math.round(((draft.cursor + (phase === 'revealed' ? 1 : 0)) / draft.items.length) * 100)
+      : 0;
+  const isLeech =
+    (currentQuestion.progress.leechFlag && !currentQuestion.progress.leechAcknowledged) ||
+    Boolean(feedback?.triggeredLeech);
+  const activeOverride = activeWorkspace.questionOverrides?.[overrideKey(currentQuestion.id, currentItem.variantIndex)];
+  const suggestBrief = shouldSuggestGist(draft.results, currentQuestion.chapter, currentQuestion.topic);
+  const hasCitation = Boolean(currentItem.citation && (currentItem.citation.pageNum || currentItem.citation.figureId || currentItem.citation.documentId));
+
+  return (
+    <div className="mx-auto max-w-3xl space-y-4 p-4 sm:p-6">
+      {/* Decluttered session bar: Back (saves draft) · Counter · Timer · Pause · Flag · Menu */}
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setView('dashboard')}
+            title="Save progress and return to overview (resume anytime)"
+            aria-label="Save and return to overview"
+            className="btn-glass inline-flex h-8 w-8 shrink-0 items-center justify-center text-[var(--text-secondary)]"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+          <span className="font-mono text-xs tabular-nums text-[var(--text-primary)] shrink-0">
+            {draft.cursor + 1} <span className="text-[var(--text-muted)]">/ {draft.items.length}</span>
+          </span>
+          <span className="hidden truncate text-xs text-[var(--text-muted)] sm:inline">
+            · {draft.label}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--glass-line)] bg-[var(--bg-elevated)]/80 px-2.5 py-1.5 font-mono text-xs tabular-nums text-[var(--text-secondary)]">
+            <Clock className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            {draft.timed ? formatTimerClock(sessionRemainingMs) : formatTimerClock(questionElapsedMs)}
+          </span>
+
+          {phase !== 'revealed' && (
+            <button
+              type="button"
+              onClick={() => {
+                if (autoPauseReason !== null) {
+                  setAutoPauseReason(null);
+                  setManualPaused(false);
+                } else {
+                  setManualPaused((p) => !p);
+                }
+              }}
+              aria-label={hideForPause ? 'Resume quiz (Space)' : 'Pause quiz (Space)'}
+              title={hideForPause ? 'Resume (Space)' : 'Pause & hide question (Space)'}
+              className="btn-glass inline-flex h-8 w-8 items-center justify-center text-[var(--text-secondary)]"
+            >
+              {hideForPause ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={openFlagModal}
+            aria-label="Flag question (F)"
+            title="Flag or override (F)"
+            className={`btn-glass inline-flex h-8 w-8 items-center justify-center ${
+              activeOverride?.flagged ? 'text-[var(--state-due)]' : 'text-[var(--text-secondary)]'
+            }`}
+          >
+            <Flag className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            ref={moreBtnRef}
+            type="button"
+            onClick={() => setMoreMenuOpen((o) => !o)}
+            aria-haspopup="menu"
+            aria-expanded={moreMenuOpen}
+            aria-label="Session options"
+            className="btn-glass inline-flex h-8 w-8 items-center justify-center text-[var(--text-secondary)]"
+          >
+            <MoreHorizontal className="h-4 w-4" />
+          </button>
+
+          <AnchoredPopover
+            open={moreMenuOpen}
+            onClose={() => setMoreMenuOpen(false)}
+            anchorRef={moreBtnRef}
+            side="bottom"
+            align="end"
+            minWidth={210}
+          >
+            <div className="p-1.5 space-y-0.5" role="menu">
+              {phase === 'revealed' && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={openInlineEditor}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
+                  >
+                    <Pencil className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    <span>Edit question</span>
+                    <kbd className="keycap ml-auto font-mono text-[10px]">E</kbd>
+                  </button>
+                  <div className="my-1 border-t border-[var(--glass-line)]" />
+                </>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  setFinishConfirmOpen(true);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                <span>Finish &amp; save session</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  setDiscardConfirmOpen(true);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[var(--state-due)] hover:bg-red-500/10"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Discard unfinished run</span>
+              </button>
+            </div>
+          </AnchoredPopover>
+        </div>
+      </div>
+
+      {/* Hairline progress rail */}
+      <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--border-hairline)]">
+        <div
+          className="h-full rounded-full bg-[var(--stripe-accent)] transition-[width] duration-200 ease-out"
+          style={{ width: `${progressPct}%` }}
+        />
+      </div>
+
+      {/* Leech notice (hidden while paused) */}
+      {isLeech && !hideForPause && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--state-due)]/35 bg-[var(--state-due-soft)] px-4 py-2 text-xs text-[var(--state-due)] backdrop-blur-md">
+          <span className="inline-flex items-center gap-2">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            Recurring miss ({currentQuestion.progress.lapses} lapses)
+          </span>
+          <div className="flex items-center gap-3">
+            {matchingCardCount > 0 && (
+              <button
+                type="button"
+                onClick={() => openCardsForTopic(currentQuestion.chapter, currentQuestion.topic)}
+                className="inline-flex items-center gap-1 font-medium underline underline-offset-2 hover:opacity-80"
+              >
+                <Layers className="h-3.5 w-3.5" />
+                {matchingCardCount} card{matchingCardCount === 1 ? '' : 's'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => acknowledgeLeech(currentQuestion.id)}
+              className="rounded-md border border-[var(--state-due)]/40 px-2 py-0.5 font-medium hover:bg-[var(--state-due)]/15"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Quiet topic brief suggestion */}
+      {suggestBrief && matchingCardCount > 0 && !isLeech && !hideForPause && (
+        <div className="flex items-center justify-between gap-2 px-1 text-xs text-[var(--text-muted)]">
+          <span>Tricky streak in {currentQuestion.topic} — skim the topic brief?</span>
+          <button
+            type="button"
+            onClick={() => openCardsForTopic(currentQuestion.chapter, currentQuestion.topic)}
+            className="font-medium text-[var(--accent-text)] hover:underline"
+          >
+            Open briefs →
+          </button>
+        </div>
+      )}
+
+      {/* Question Card — completely hidden while paused */}
+      {hideForPause ? (
+        <div className="glass-panel flex min-h-[320px] flex-col items-center justify-center rounded-2xl p-8 text-center">
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--glass-line)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
+            <Pause className="h-5 w-5" />
+          </div>
+          <h2 className="mt-4 text-lg font-medium text-[var(--text-primary)]">Session paused</h2>
+          <p className="mt-1 max-w-sm text-sm text-[var(--text-muted)]">
+            {manualPaused
+              ? 'Question hidden while the timer is stopped.'
+              : autoPauseReason === 'idle'
+              ? 'Paused after inactivity. Question hidden to protect active timing.'
+              : 'Paused while tab was unfocused. Question hidden to protect active timing.'}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setManualPaused(false);
+              setAutoPauseReason(null);
+            }}
+            className="btn-primary mt-5 inline-flex items-center gap-2 px-5 py-2 text-sm"
+          >
+            <Play className="h-4 w-4 fill-current" />
+            Resume <kbd className="keycap ml-1 font-mono text-[10px]">Space</kbd>
+          </button>
+        </div>
+      ) : (
+        <article className="glass-panel relative overflow-hidden rounded-2xl p-6 sm:p-8">
+          <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+            <span className="truncate">
+              {currentQuestion.chapter} · {currentQuestion.topic}
+            </span>
+            {draft.blindRecall && phase === 'selecting' && (
+              <span className="font-mono text-[11px] uppercase tracking-wider text-[var(--accent-text)] shrink-0">
+                Blind
+              </span>
+            )}
+          </div>
+
+          <h2 className="mt-4 text-lg font-medium leading-snug tracking-[-0.015em] text-[var(--text-primary)] sm:text-[21px]">
+            {currentItem.question}
+          </h2>
+
+          {/* Options (or Blind Recall cover) */}
+          {blindRecallActive ? (
+            <div className="mt-6 rounded-xl border border-dashed border-[var(--glass-line-hover)] bg-[var(--bg-canvas)]/45 p-7 text-center">
+              <p className="text-sm text-[var(--text-secondary)]">
+                Recall the answer first, then reveal the choices.
+              </p>
+              <button
+                type="button"
+                onClick={() => setOptionsRevealed(true)}
+                className="btn-primary mt-4 inline-flex items-center gap-2 px-4 py-2 text-sm"
+              >
+                <Eye className="h-4 w-4" />
+                Reveal options <kbd className="keycap ml-1 font-mono text-[10px]">R</kbd>
+              </button>
+            </div>
+          ) : (
+            <div className="mt-6 space-y-2.5">
+              {currentItem.options.map((opt, idx) => {
+                const isCorrect = idx === currentItem.answer;
+                const isSelected = phase !== 'revealed' && selectedIndex === idx;
+                const isPicked = phase === 'revealed' && feedback?.selectedIndex === idx;
+                const optExplanation = currentItem.optionExplanations?.[idx];
+                const showFallbackRationale =
+                  phase === 'revealed' && !optExplanation && isCorrect && Boolean(currentItem.explanation);
+
+                let stateStyle =
+                  'border-[var(--glass-line)] bg-[var(--bg-elevated)]/70 text-[var(--text-primary)] hover:border-[var(--glass-line-hover)] hover:bg-[var(--bg-hover)]/85';
+                if (isSelected) {
+                  stateStyle =
+                    'border-[var(--stripe-accent)]/80 bg-[var(--accent-soft)] text-[var(--text-primary)] shadow-[0_0_0_1px_var(--accent-border)]';
+                } else if (phase === 'revealed') {
+                  if (isCorrect) {
+                    stateStyle =
+                      'border-[var(--state-mastered)]/65 bg-[var(--state-mastered-soft)] text-[var(--text-primary)]';
+                  } else if (isPicked && !isCorrect) {
+                    stateStyle =
+                      'border-[var(--state-due)]/65 bg-[var(--state-due-soft)] text-[var(--text-primary)]';
+                  } else {
+                    stateStyle =
+                      'border-[var(--border-hairline)] bg-[var(--bg-elevated)]/35 text-[var(--text-muted)] opacity-75';
+                  }
+                }
+
+                return (
+                  <div key={idx} className="space-y-1">
+                    <button
+                      type="button"
+                      disabled={phase !== 'selecting'}
+                      onClick={() => handleSelectOption(idx)}
+                      className={`flex w-full items-start gap-3.5 rounded-xl border px-4 py-3.5 text-left text-sm leading-snug transition-all duration-150 ${stateStyle}`}
+                    >
+                      <span className="keycap mt-0.5 shrink-0 font-mono tabular-nums">
+                        {idx + 1}
+                      </span>
+                      <span className="flex-1 pt-0.5">{opt}</span>
+                      {phase === 'revealed' && isCorrect && (
+                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--state-mastered)]" />
+                      )}
+                      {phase === 'revealed' && isPicked && !isCorrect && (
+                        <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--state-due)]" />
+                      )}
+                    </button>
+
+                    {/* Per-choice explanation directly beneath each choice when revealed */}
+                    {phase === 'revealed' && (optExplanation || showFallbackRationale) && (
+                      <div
+                        className={`ml-10 rounded-lg border-l-2 px-3 py-1.5 text-xs leading-relaxed ${
+                          isCorrect
+                            ? 'border-[var(--state-mastered)]/60 text-[var(--text-secondary)]'
+                            : 'border-[var(--glass-line)] text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {optExplanation || currentItem.explanation}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Confirm bar while selecting (Enter locks in selection & triggers confidence popup if needed) */}
+          {phase === 'selecting' && !blindRecallActive && selectedIndex !== null && (
+            <div className="mt-5 flex items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-4">
+              <span className="text-xs text-[var(--text-muted)]">
+                Choice <span className="font-mono text-[var(--text-primary)]">{selectedIndex + 1}</span> selected
+                {answerSwitches > 0 && (
+                  <span className="ml-2">· Switched {answerSwitches}×</span>
+                )}
+              </span>
+              <button
+                type="button"
+                onClick={handleConfirmSelection}
+                className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm"
+              >
+                Confirm answer
+                <kbd className="keycap ml-0.5 font-mono text-[10px]">Enter</kbd>
+              </button>
+            </div>
+          )}
+
+          {/* Post-answer Feedback Footer */}
+          {phase === 'revealed' && feedback && (
+            <div className="mt-6 space-y-4 border-t border-[var(--border-hairline)] pt-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div
+                  className={`inline-flex items-center gap-2 text-sm font-medium ${
+                    feedback.correct ? 'text-[var(--state-mastered)]' : 'text-[var(--state-due)]'
+                  }`}
+                >
+                  {feedback.correct ? (
+                    <CheckCircle2 className="h-4 w-4" />
+                  ) : (
+                    <XCircle className="h-4 w-4" />
+                  )}
+                  {feedback.correct ? 'Correct' : 'Incorrect'}
+                  {feedback.promotedToMastered && (
+                    <span className="text-xs font-normal text-[var(--state-mastered)]">
+                      · Mastered
+                    </span>
+                  )}
+                  {feedback.confidence && (
+                    <span className="text-xs font-normal text-[var(--text-muted)]">
+                      · {feedback.confidence}
+                    </span>
+                  )}
+                  {feedback.switchedAnswer && (
+                    <span className="text-xs font-normal text-[var(--text-muted)]">
+                      · switched {feedback.answerSwitches || 1}×
+                    </span>
+                  )}
+                </div>
+                <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
+                  {feedback.activeSeconds.toFixed(1)}s
+                  {feedback.latencyLogRatio !== null
+                    ? ` · ${feedback.latencyLogRatio > 0 ? '+' : ''}${feedback.latencyLogRatio.toFixed(2)}`
+                    : ''}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  {hasCitation ? (
+                    <button
+                      type="button"
+                      onClick={() => openCitationViewer(currentItem.citation!)}
+                      className="btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--accent-text)]"
+                    >
+                      <BookOpen className="h-3.5 w-3.5" />
+                      Source{currentItem.citation?.pageNum ? ` · p.${currentItem.citation.pageNum}` : ''}
+                    </button>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 px-1 text-xs text-[var(--text-muted)]/70">
+                      <BookOpen className="h-3.5 w-3.5" />
+                      No source linked
+                    </span>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setAskAiOpen(true)}
+                    className="btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)]"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-[var(--stripe-accent)]" />
+                    Ask AI
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={openInlineEditor}
+                    className="btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)]"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    Edit
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleNext}
+                  className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm"
+                >
+                  {draft.cursor + 1 >= draft.items.length && !(draft.timeboxed && sessionRemRef.current > 0)
+                    ? 'View summary'
+                    : 'Next'}
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Confidence Popup Overlay (fires AFTER Enter, BEFORE answer is revealed) */}
+          {phase === 'confidence' && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Rate your confidence"
+              className="absolute inset-0 z-10 flex items-center justify-center bg-[var(--bg-canvas)]/72 p-5 backdrop-blur-md"
+            >
+              <div className="glass-overlay w-full max-w-sm rounded-2xl p-6 text-center shadow-2xl">
+                <p className="text-xs font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                  Before reveal · Choice {(selectedIndex ?? 0) + 1}
+                </p>
+                <h3 className="mt-1.5 text-lg font-semibold text-[var(--text-primary)]">
+                  How confident are you?
+                </h3>
+                <div className="mt-5 grid grid-cols-3 gap-2.5">
+                  {([
+                    { id: 'guess', label: 'Guess', key: '1' },
+                    { id: 'unsure', label: 'Unsure', key: '2' },
+                    { id: 'sure', label: 'Sure', key: '3' },
+                  ] as Array<{ id: ConfidenceLevel; label: string; key: string }>).map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => handlePickConfidence(c.id)}
+                      className="btn-glass flex flex-col items-center gap-1.5 rounded-xl px-3 py-3.5 text-sm font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--stripe-accent)]/60 hover:bg-[var(--accent-soft)]"
+                    >
+                      <kbd className="keycap font-mono text-[11px]">{c.key}</kbd>
+                      <span>{c.label}</span>
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPhase('selecting')}
+                  className="mt-4 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  Change answer (<kbd className="font-mono">Esc</kbd>)
+                </button>
+              </div>
+            </div>
+          )}
+        </article>
+      )}
+
+      {/* Minimal dynamic shortcut strip */}
+      <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)]">
+        {phase === 'selecting' && (
+          <>
+            {blindRecallActive ? (
+              <span>
+                <kbd className="keycap">R</kbd> reveal options
+              </span>
+            ) : (
+              <span>
+                <kbd className="keycap font-mono">1</kbd>–<kbd className="keycap font-mono">{currentItem.options.length}</kbd> select
+              </span>
+            )}
+            <span>·</span>
+            <span>
+              <kbd className="keycap">Enter</kbd> confirm
+            </span>
+            <span>·</span>
+            <span>
+              <kbd className="keycap">F</kbd> flag
+            </span>
+            <span>·</span>
+            <span>
+              <kbd className="keycap">Space</kbd> {hideForPause ? 'resume' : 'pause'}
+            </span>
+          </>
+        )}
+        {phase === 'confidence' && (
+          <>
+            <span>
+              <kbd className="keycap font-mono">1</kbd>–<kbd className="keycap font-mono">3</kbd> confidence
+            </span>
+            <span>·</span>
+            <span>
+              <kbd className="keycap">Esc</kbd> back
+            </span>
+          </>
+        )}
+        {phase === 'revealed' && (
+          <>
+            <span>
+              <kbd className="keycap">Enter</kbd> next
+            </span>
+            <span>·</span>
+            <span>
+              <kbd className="keycap">E</kbd> edit
+            </span>
+            <span>·</span>
+            <span>
+              <kbd className="keycap">F</kbd> flag
+            </span>
+          </>
+        )}
+      </div>
+
+      {/* Ask AI Placeholder Modal (no live LLM call yet) */}
+      <Modal
+        open={askAiOpen}
+        onClose={() => setAskAiOpen(false)}
+        title="Ask AI about this question"
+        description="Placeholder — follow-up AI tutoring is not connected yet."
+        size="sm"
+        footer={
+          <button
+            type="button"
+            onClick={() => setAskAiOpen(false)}
+            className="btn-primary px-4 py-2 text-sm"
+          >
+            Got it
+          </button>
+        }
+      >
+        <div className="space-y-3 text-sm text-[var(--text-secondary)]">
+          <p>
+            Once wired up, you&apos;ll be able to ask why a specific distractor looked tempting, request an analogy, or link this concept to a textbook section.
+          </p>
+          {hasCitation && (
+            <button
+              type="button"
+              onClick={() => {
+                setAskAiOpen(false);
+                openCitationViewer(currentItem.citation!);
+              }}
+              className="btn-glass inline-flex items-center gap-2 px-3 py-2 text-xs font-medium text-[var(--accent-text)]"
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              Open linked book source instead
+            </button>
+          )}
+        </div>
+      </Modal>
+
+      {/* Inline Editor Modal (only reachable after reveal) */}
+      <Modal
+        open={editOpen}
+        onClose={() => setEditOpen(false)}
+        title={
+          currentItem.variantIndex >= 0
+            ? `Edit variant ${currentItem.variantIndex + 1} (${currentQuestion.id})`
+            : `Edit question (${currentQuestion.id})`
+        }
+        size="lg"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setEditOpen(false)}
+              className="btn-glass px-3.5 py-2 text-sm font-medium text-[var(--text-secondary)]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="study-inline-edit"
+              className="btn-primary px-4 py-2 text-sm"
+            >
+              Save changes
+            </button>
+          </>
+        }
+      >
+        <form id="study-inline-edit" onSubmit={saveInlineEdit} className="space-y-4">
+          <label className="block text-sm font-medium text-[var(--text-secondary)]">
+            Question prompt
+            <textarea
+              value={editStem}
+              onChange={(e) => setEditStem(e.target.value)}
+              rows={3}
+              required
+              className="glass-input mt-1.5 w-full px-3 py-2 text-sm"
+            />
+          </label>
+          <div className="space-y-2">
+            <span className="block text-sm font-medium text-[var(--text-secondary)]">
+              Options (select the correct answer)
+            </span>
+            {editOptions.map((opt, idx) => (
+              <div key={idx} className="flex items-center gap-2">
+                <input
+                  type="radio"
+                  name="inline-edit-answer"
+                  checked={editAnswer === idx}
+                  onChange={() => setEditAnswer(idx)}
+                  aria-label={`Mark option ${idx + 1} correct`}
+                  className="h-4 w-4 accent-[var(--stripe-accent)]"
+                />
+                <input
+                  type="text"
+                  value={opt}
+                  onChange={(e) =>
+                    setEditOptions((prev) => prev.map((x, i) => (i === idx ? e.target.value : x)))
+                  }
+                  required
+                  className="glass-input flex-1 px-3 py-1.5 text-sm"
+                />
+              </div>
+            ))}
+          </div>
+          <label className="block text-sm font-medium text-[var(--text-secondary)]">
+            Explanation
+            <textarea
+              value={editExplanation}
+              onChange={(e) => setEditExplanation(e.target.value)}
+              rows={2}
+              className="glass-input mt-1.5 w-full px-3 py-2 text-sm"
+            />
+          </label>
+        </form>
+      </Modal>
+
+      {/* 1-key Flag / Human Override Modal */}
+      <Modal
+        open={flagOpen}
+        onClose={() => setFlagOpen(false)}
+        title={`Flag / Override (${currentQuestion.id})`}
+        description="Stored separately as a human override so future bank updates never wipe your fix."
+        size="md"
+        footer={
+          <div className="flex w-full items-center justify-between gap-2">
+            <div>
+              {activeOverride && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearQuestionOverride(currentQuestion.id, currentItem.variantIndex);
+                    setFlagOpen(false);
+                  }}
+                  className="text-xs font-medium text-[var(--state-due)] hover:underline"
+                >
+                  Revert override
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setFlagOpen(false)}
+                className="btn-glass px-3.5 py-2 text-sm font-medium text-[var(--text-secondary)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="study-flag-override"
+                className="btn-primary px-4 py-2 text-sm"
+              >
+                Save override
+              </button>
+            </div>
+          </div>
+        }
+      >
+        <form
+          id="study-flag-override"
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            saveQuestionOverride({
+              questionId: currentQuestion.id,
+              variantIndex: currentItem.variantIndex,
+              question: flagStem.trim() !== currentItem.question ? flagStem.trim() : undefined,
+              explanation: flagExplanation.trim(),
+              flagReason,
+              note: flagNote.trim(),
+              flagged: true,
+              status: 'active',
+            });
+            setFlagOpen(false);
+          }}
+        >
+          <label className="block text-sm font-medium text-[var(--text-secondary)]">
+            Reason
+            <select
+              value={flagReason || 'ambiguous'}
+              onChange={(e) => setFlagReason(e.target.value as QuestionOverride['flagReason'])}
+              className="glass-input mt-1.5 w-full px-3 py-2 text-sm"
+            >
+              <option value="ambiguous">Ambiguous wording</option>
+              <option value="wrong_key">Wrong answer key</option>
+              <option value="typo">Typo or formatting</option>
+              <option value="out_of_scope">Out of scope</option>
+              <option value="other">Other</option>
+            </select>
+          </label>
+          <label className="block text-sm font-medium text-[var(--text-secondary)]">
+            Override stem (optional)
+            <textarea
+              value={flagStem}
+              onChange={(e) => setFlagStem(e.target.value)}
+              rows={2}
+              className="glass-input mt-1.5 w-full px-3 py-2 text-sm"
+            />
+          </label>
+          <label className="block text-sm font-medium text-[var(--text-secondary)]">
+            Override explanation (optional)
+            <textarea
+              value={flagExplanation}
+              onChange={(e) => setFlagExplanation(e.target.value)}
+              rows={2}
+              className="glass-input mt-1.5 w-full px-3 py-2 text-sm"
+            />
+          </label>
+          <label className="block text-sm font-medium text-[var(--text-secondary)]">
+            Note
+            <input
+              type="text"
+              value={flagNote}
+              onChange={(e) => setFlagNote(e.target.value)}
+              placeholder="What needs fixing?"
+              className="glass-input mt-1.5 w-full px-3 py-2 text-sm"
+            />
+          </label>
+        </form>
+      </Modal>
+
+      <ConfirmDialog
+        open={finishConfirmOpen}
+        title="Finish session early"
+        message={
+          draft.results.length > 0
+            ? `Save ${draft.results.length} answered question(s) as a completed session and view your summary?`
+            : 'No questions have been answered yet. Exit back to overview?'
+        }
+        confirmLabel={draft.results.length > 0 ? 'Finish & save' : 'Exit'}
+        onConfirm={() => {
+          setFinishConfirmOpen(false);
+          handleFinishSession();
+        }}
+        onCancel={() => setFinishConfirmOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={discardConfirmOpen}
+        title="Discard unfinished run"
+        message="Remove this in-progress run? Any questions you already answered keep their updated mastery state, but no session entry will be saved."
+        confirmLabel="Discard run"
+        destructive
+        onConfirm={() => {
+          setDiscardConfirmOpen(false);
+          discardDraft();
+        }}
+        onCancel={() => setDiscardConfirmOpen(false)}
+      />
+    </div>
+  );
+}

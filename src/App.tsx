@@ -1,0 +1,209 @@
+import React, { useEffect, useState } from 'react';
+import { ErrorBoundary } from './components/ui/ErrorBoundary';
+import { PortalProvider } from './components/ui/Portal';
+import { ToastProvider, useToast } from './components/ui/ToastProvider';
+import { OsmosisProvider, useOsmosis } from './context/OsmosisContext';
+import { api } from './core/storage';
+import { Sidebar } from './components/Sidebar';
+import { TopBar } from './components/TopBar';
+import { DashboardView } from './components/DashboardView';
+import { StudyView } from './components/StudyView';
+import { FrqSynthesisView } from './components/FrqSynthesisView';
+import { FlashcardsView } from './components/FlashcardsView';
+import { LibraryView } from './components/LibraryView';
+import { KnowledgeMapView } from './components/KnowledgeMapView';
+import { StatisticsView } from './components/StatisticsView';
+import { SettingsView } from './components/SettingsView';
+import { AdminInboxView } from './components/AdminInboxView';
+import { RunSetupModal } from './components/RunSetupModal';
+import { AuthModal } from './components/AuthModal';
+import { MergeWizardModal } from './components/MergeWizardModal';
+import { ShareBankModal } from './components/ShareBankModal';
+import { SharePreviewView } from './components/SharePreviewView';
+import { CitationViewerModal } from './components/CitationViewerModal';
+import { PdfUploadQuoteModal } from './components/PdfUploadQuoteModal';
+import { Modal } from './components/ui/Modal';
+import { CalendarWidget } from './components/ui/CalendarWidget';
+import { BetaFeedbackWidget } from './components/BetaFeedbackWidget';
+import { WelcomeTour } from './components/WelcomeTour';
+
+function OsmosisShell() {
+  const {
+    ready,
+    view,
+    shareToken,
+    calendarModalOpen,
+    closeCalendarModal,
+    activeWorkspace,
+    refreshAccount,
+    openAuthModal,
+  } = useOsmosis();
+  const { pushToast } = useToast();
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Hash-route auth confirmation flows (#/reset-password/:token & #/verify-email/:token)
+  const [resetToken, setResetToken] = useState<string | null>(null);
+  const [newPassword, setNewPassword] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
+
+  useEffect(() => {
+    const checkHash = () => {
+      const hash = window.location.hash || '';
+      const resetMatch = hash.match(/^#\/reset-password\/([A-Za-z0-9_-]{8,256})$/);
+      if (resetMatch) {
+        setResetToken(resetMatch[1]);
+        return;
+      }
+      const verifyMatch = hash.match(/^#\/verify-email\/([A-Za-z0-9_-]{8,256})$/);
+      if (verifyMatch) {
+        const token = verifyMatch[1];
+        window.location.hash = '';
+        api
+          .confirmVerification(token)
+          .then(async () => {
+            await refreshAccount();
+            pushToast('Email verified! Your free Chapter-1 trial is unlocked.', 'success');
+          })
+          .catch((err) => {
+            pushToast((err as Error).message || 'Verification link is invalid or expired.', 'error');
+          });
+      }
+    };
+    checkHash();
+    window.addEventListener('hashchange', checkHash);
+    return () => window.removeEventListener('hashchange', checkHash);
+  }, [pushToast, refreshAccount]);
+
+  const handleConfirmReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetToken || newPassword.length < 8) return;
+    setResetBusy(true);
+    try {
+      await api.confirmReset(resetToken, newPassword);
+      setResetToken(null);
+      setNewPassword('');
+      window.location.hash = '';
+      pushToast('Password updated. You can sign in now.', 'success');
+      openAuthModal('login');
+    } catch (err) {
+      pushToast((err as Error).message || 'Reset link invalid or expired.', 'error');
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
+  if (!ready) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[var(--bg-canvas)] text-sm text-[var(--text-muted)]">
+        Loading Osmosis...
+      </div>
+    );
+  }
+
+  if (shareToken) {
+    return (
+      <>
+        <SharePreviewView token={shareToken} />
+        <CitationViewerModal />
+        <BetaFeedbackWidget />
+      </>
+    );
+  }
+
+  return (
+    <div className="flex min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      <Sidebar mobileOpen={mobileMenuOpen} onCloseMobile={() => setMobileMenuOpen(false)} />
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <TopBar onOpenMenu={() => setMobileMenuOpen(true)} />
+        <main className="flex-1">
+          {view === 'dashboard' && <DashboardView />}
+          {view === 'study' && <StudyView />}
+          {view === 'frq' && <FrqSynthesisView />}
+          {view === 'flashcards' && <FlashcardsView />}
+          {view === 'library' && <LibraryView />}
+          {view === 'insights' && <KnowledgeMapView />}
+          {view === 'statistics' && <StatisticsView />}
+          {view === 'settings' && <SettingsView />}
+          {view === 'admin' && <AdminInboxView />}
+        </main>
+      </div>
+
+      {/* Unified portaled global overlays */}
+      <RunSetupModal />
+      <AuthModal />
+      <MergeWizardModal />
+      <ShareBankModal />
+      <CitationViewerModal />
+      <PdfUploadQuoteModal />
+      <Modal
+        open={calendarModalOpen}
+        onClose={closeCalendarModal}
+        title="Study calendar"
+        description="Real completed practice sessions grouped by your local day."
+        size="md"
+      >
+        <CalendarWidget sessions={activeWorkspace.sessions} />
+      </Modal>
+      <Modal
+        open={Boolean(resetToken)}
+        onClose={() => {
+          setResetToken(null);
+          setNewPassword('');
+          window.location.hash = '';
+        }}
+        title="Set a new password"
+        description="Choose a password of at least 8 characters for your Osmosis account."
+        size="sm"
+      >
+        <form onSubmit={(e) => void handleConfirmReset(e)} className="space-y-4">
+          <label className="block text-xs font-medium text-[var(--text-secondary)]">
+            New password
+            <input
+              type="password"
+              required
+              minLength={8}
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              data-autofocus
+              className="glass-input mt-1.5 w-full px-3 py-2 text-sm"
+            />
+          </label>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setResetToken(null);
+                setNewPassword('');
+                window.location.hash = '';
+              }}
+              className="glass-button px-3.5 py-2 text-sm"
+            >
+              Cancel
+            </button>
+            <button type="submit" disabled={resetBusy} className="btn-primary px-4 py-2 text-sm disabled:opacity-50">
+              {resetBusy ? 'Updating...' : 'Update password'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+      <BetaFeedbackWidget />
+      <WelcomeTour />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <PortalProvider>
+        <ToastProvider>
+          <OsmosisProvider>
+            <OsmosisShell />
+          </OsmosisProvider>
+        </ToastProvider>
+      </PortalProvider>
+    </ErrorBoundary>
+  );
+}
+

@@ -1,0 +1,6 @@
+{
+  "name": "Osmosis",
+  "description": "Adaptive spaced-repetition study studio with FSRS-inspired mastery tracking, one-sided key-point cards, guest offline storage, self-hosted email sync, and revocable share snapshots.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

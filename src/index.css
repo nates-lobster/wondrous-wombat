@@ -1,0 +1,438 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Bricolage Grotesque', 'DM Sans', system-ui, sans-serif;
+    --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    /* Crisp Light Glass Laboratory Palette */
+    --bg-canvas: #eef0f3;
+    --bg-surface: #ffffff;
+    --bg-elevated: #f5f6f8;
+    --bg-subtle: #e6e9ee;
+    --bg-hover: #dde1e8;
+
+    --border-hairline: rgba(15, 23, 42, 0.09);
+    --border-strong: rgba(15, 23, 42, 0.18);
+
+    --glass-fill: rgba(255, 255, 255, 0.72);
+    --glass-fill-elevated: rgba(255, 255, 255, 0.88);
+    --glass-fill-hover: rgba(255, 255, 255, 0.96);
+    --glass-line: rgba(15, 23, 42, 0.095);
+    --glass-line-hover: rgba(15, 23, 42, 0.20);
+    --glass-specular: rgba(255, 255, 255, 0.9);
+    --glass-sheen: linear-gradient(155deg, rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.22));
+    --grid-dot: rgba(15, 23, 42, 0.065);
+
+    --text-primary: #0b0d11;
+    --text-secondary: #323640;
+    --text-muted: #5d6370;
+
+    --cta-bg: #0b0d11;
+    --cta-bg-hover: #21252e;
+    --cta-fg: #f8f9fb;
+
+    --stripe-accent: #e5484d;
+    --accent: #d93036;
+    --accent-hover: #be2329;
+    --accent-text: #c2252b;
+    --accent-fg: #ffffff;
+    --accent-soft: rgba(229, 72, 77, 0.10);
+    --accent-border: rgba(229, 72, 77, 0.28);
+
+    --state-mastered: #0b875b;
+    --state-mastered-soft: rgba(11, 135, 91, 0.11);
+    --state-consolidating: #0284c7;
+    --state-consolidating-soft: rgba(2, 132, 199, 0.11);
+    --state-learning: #b45309;
+    --state-learning-soft: rgba(180, 83, 9, 0.12);
+    --state-due: #c2252b;
+    --state-due-soft: rgba(194, 37, 43, 0.10);
+    --state-unseen: #60646c;
+    --state-unseen-soft: rgba(96, 100, 108, 0.10);
+
+    --shadow-popover: 0 16px 40px -10px rgba(15, 23, 42, 0.16);
+    --shadow-modal: 0 28px 72px -18px rgba(15, 23, 42, 0.26);
+    --keycap-bg: linear-gradient(180deg, #ffffff, #e9ecf0);
+    --keycap-border: rgba(15, 23, 42, 0.14);
+    --keycap-bottom: rgba(15, 23, 42, 0.28);
+    --ambient-glow-1: rgba(229, 72, 77, 0.085);
+    --ambient-glow-2: rgba(56, 189, 248, 0.065);
+    --grain-opacity: 0.022;
+    color-scheme: light;
+  }
+
+  .dark {
+    /* Osmosis Obsidian Smoked-Glass Surface Ladder */
+    --bg-canvas: #060709;
+    --bg-surface: #0b0c10;
+    --bg-elevated: #101216;
+    --bg-subtle: #14171c;
+    --bg-hover: #1a1e24;
+
+    --border-hairline: rgba(255, 255, 255, 0.075);
+    --border-strong: rgba(255, 255, 255, 0.17);
+
+    --glass-fill: rgba(13, 15, 20, 0.68);
+    --glass-fill-elevated: rgba(17, 19, 25, 0.80);
+    --glass-fill-hover: rgba(24, 27, 34, 0.88);
+    --glass-line: rgba(255, 255, 255, 0.095);
+    --glass-line-hover: rgba(255, 255, 255, 0.19);
+    --glass-specular: rgba(255, 255, 255, 0.075);
+    --glass-sheen: linear-gradient(155deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.008) 55%, rgba(255, 255, 255, 0.02));
+    --grid-dot: rgba(255, 255, 255, 0.052);
+
+    --text-primary: #f4f5f8;
+    --text-secondary: #cbced6;
+    --text-muted: #8f95a3;
+
+    /* Crisp optical white CTA on dark glass */
+    --cta-bg: #f6f7f9;
+    --cta-bg-hover: #e3e5ea;
+    --cta-fg: #07080a;
+
+    --stripe-accent: #ff5757;
+    --accent: #ff6161;
+    --accent-hover: #ff7c7c;
+    --accent-text: #ff7c7c;
+    --accent-fg: #07080a;
+    --accent-soft: rgba(255, 97, 97, 0.14);
+    --accent-border: rgba(255, 97, 97, 0.34);
+
+    --state-mastered: #59d499;
+    --state-mastered-soft: rgba(89, 212, 153, 0.13);
+    --state-consolidating: #57c1ff;
+    --state-consolidating-soft: rgba(87, 193, 255, 0.13);
+    --state-learning: #ffc533;
+    --state-learning-soft: rgba(255, 197, 51, 0.13);
+    --state-due: #ff6161;
+    --state-due-soft: rgba(255, 97, 97, 0.13);
+    --state-unseen: #8f95a3;
+    --state-unseen-soft: rgba(143, 149, 163, 0.12);
+
+    --shadow-popover: 0 20px 48px -12px rgba(0, 0, 0, 0.78);
+    --shadow-modal: 0 32px 84px -16px rgba(0, 0, 0, 0.88);
+    --keycap-bg: linear-gradient(180deg, #191c22, #0d0f13);
+    --keycap-border: rgba(255, 255, 255, 0.10);
+    --keycap-bottom: rgba(255, 255, 255, 0.22);
+    --ambient-glow-1: rgba(255, 87, 87, 0.115);
+    --ambient-glow-2: rgba(89, 212, 153, 0.055);
+    --grain-opacity: 0.032;
+    color-scheme: dark;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    letter-spacing: 0.005em;
+    overflow-x: hidden;
+    position: relative;
+  }
+
+  /* Precision architectural dot-matrix + diffusion glow behind smoked glass */
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: -2;
+    pointer-events: none;
+    background-image:
+      radial-gradient(680px 440px at 82% -6%, var(--ambient-glow-1), transparent 72%),
+      radial-gradient(620px 440px at 8% 24%, var(--ambient-glow-2), transparent 70%),
+      radial-gradient(520px 360px at 56% 96%, color-mix(in srgb, var(--state-consolidating) 5%, transparent), transparent 72%),
+      radial-gradient(var(--grid-dot) 1px, transparent 1px);
+    background-size: auto, auto, auto, 24px 24px;
+  }
+
+  /* Anodized smoked-glass micro-grain */
+  body::after {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    opacity: var(--grain-opacity);
+    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    background-size: 160px 160px;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--border-strong);
+    outline-offset: 2px;
+  }
+
+  button:not(:disabled),
+  a[href],
+  select:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
+@keyframes osmosis-drift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -4px, 0);
+  }
+}
+
+@keyframes osmosis-fade-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@layer components {
+  .animate-osmosis-in {
+    animation: osmosis-fade-up 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  /* High-contrast crisp primary CTA */
+  .btn-primary {
+    background-color: var(--cta-bg);
+    color: var(--cta-fg);
+    border: 1px solid var(--cta-bg);
+    border-radius: 10px;
+    font-family: var(--font-sans);
+    font-weight: 600;
+    letter-spacing: -0.005em;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.16) inset, 0 6px 16px -8px rgba(0, 0, 0, 0.45);
+    transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1), transform 140ms cubic-bezier(0.16, 1, 0.3, 1), opacity 150ms ease;
+  }
+  .btn-primary:hover:not(:disabled) {
+    background-color: var(--cta-bg-hover);
+    transform: translateY(-1px);
+  }
+  .btn-primary:active:not(:disabled) {
+    transform: scale(0.975);
+  }
+  .btn-primary:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  /* Smoked glass secondary button */
+  .btn-glass {
+    background: var(--glass-sheen), var(--glass-fill-elevated);
+    border: 1px solid var(--glass-line);
+    color: var(--text-primary);
+    border-radius: 10px;
+    backdrop-filter: blur(18px) saturate(1.3);
+    -webkit-backdrop-filter: blur(18px) saturate(1.3);
+    box-shadow: inset 0 1px 0 var(--glass-specular);
+    transition: background-color 150ms ease, border-color 150ms ease, transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .btn-glass:hover:not(:disabled) {
+    background: var(--glass-sheen), var(--glass-fill-hover);
+    border-color: var(--glass-line-hover);
+    transform: translateY(-1px);
+  }
+  .btn-glass:active:not(:disabled) {
+    transform: scale(0.975);
+  }
+  .btn-glass:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  /* Primary smoked glass surface panel (tighter machined radius) */
+  .glass-panel {
+    background: var(--glass-sheen), var(--glass-fill);
+    border: 1px solid var(--glass-line);
+    backdrop-filter: blur(22px) saturate(1.32);
+    -webkit-backdrop-filter: blur(22px) saturate(1.32);
+    box-shadow: inset 0 1px 0 var(--glass-specular);
+  }
+
+  /* Single-level interactive glass tile */
+  .glass-interactive {
+    background: var(--glass-sheen), var(--glass-fill);
+    border: 1px solid var(--glass-line);
+    backdrop-filter: blur(20px) saturate(1.3);
+    -webkit-backdrop-filter: blur(20px) saturate(1.3);
+    box-shadow: inset 0 1px 0 var(--glass-specular);
+    transition: border-color 180ms ease, background-color 180ms ease, transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .glass-interactive:hover {
+    background: var(--glass-sheen), var(--glass-fill-hover);
+    border-color: color-mix(in srgb, var(--stripe-accent) 32%, var(--glass-line-hover));
+    transform: translateY(-1px);
+  }
+
+  /* Elevated modal / popover smoked glass */
+  .glass-overlay {
+    background: var(--glass-sheen), var(--glass-fill-elevated);
+    border: 1px solid var(--glass-line-hover);
+    backdrop-filter: blur(28px) saturate(1.4);
+    -webkit-backdrop-filter: blur(28px) saturate(1.4);
+    box-shadow: inset 0 1px 0 var(--glass-specular), var(--shadow-modal);
+  }
+
+  /* Chrome rails: sidebar dock + header */
+  .glass-chrome {
+    background: color-mix(in srgb, var(--bg-canvas) 82%, transparent);
+    backdrop-filter: blur(24px) saturate(1.35);
+    -webkit-backdrop-filter: blur(24px) saturate(1.35);
+  }
+
+  /* Tactile machined keycap */
+  .keycap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 21px;
+    height: 21px;
+    padding: 0 5px;
+    border-radius: 5px;
+    border: 1px solid var(--keycap-border);
+    border-bottom-color: var(--keycap-bottom);
+    background: var(--keycap-bg);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 500;
+    line-height: 1;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  /* Signature Osmosis Diffusion Hero Stage */
+  .raycast-hero {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    background:
+      radial-gradient(460px 260px at 88% 36%, color-mix(in srgb, var(--state-mastered) 13%, transparent), transparent 68%),
+      radial-gradient(420px 260px at 18% 0%, color-mix(in srgb, var(--stripe-accent) 22%, transparent), transparent 68%),
+      var(--glass-fill);
+    border: 1px solid color-mix(in srgb, var(--stripe-accent) 26%, var(--glass-line-hover));
+    backdrop-filter: blur(26px) saturate(1.35);
+    -webkit-backdrop-filter: blur(26px) saturate(1.35);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.11);
+  }
+  .raycast-hero::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset: 0 0 auto 0;
+    height: 112px;
+    opacity: 0.42;
+    background: linear-gradient(
+      115deg,
+      transparent 0% 14%,
+      var(--stripe-accent) 14% 16%,
+      transparent 16% 24%,
+      color-mix(in srgb, var(--stripe-accent) 70%, #ffffff) 24% 25.5%,
+      transparent 25.5% 100%
+    );
+    mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.9), transparent);
+    -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.9), transparent);
+    pointer-events: none;
+  }
+
+  /* Glass input */
+  .glass-input {
+    background-color: color-mix(in srgb, var(--bg-elevated) 85%, transparent);
+    border: 1px solid var(--glass-line);
+    color: var(--text-primary);
+    border-radius: 10px;
+    transition: border-color 150ms ease, background-color 150ms ease;
+  }
+  .glass-input::placeholder {
+    color: var(--text-muted);
+  }
+  .glass-input:focus {
+    outline: none;
+    border-color: var(--border-strong);
+    background-color: var(--bg-subtle);
+  }
+
+  /* Architectural frosted active nav row (luminous accent sheen, no boxy shadcn fill) */
+  .nav-item-active {
+    background:
+      linear-gradient(90deg, color-mix(in srgb, var(--stripe-accent) 14%, transparent), rgba(255, 255, 255, 0.04) 55%, transparent),
+      var(--glass-fill-elevated);
+    border: 1px solid color-mix(in srgb, var(--stripe-accent) 24%, var(--glass-line-hover));
+    color: var(--text-primary);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  }
+  :root:not(.dark) .nav-item-active {
+    background:
+      linear-gradient(90deg, color-mix(in srgb, var(--stripe-accent) 10%, #ffffff), rgba(255, 255, 255, 0.95) 60%);
+    border: 1px solid color-mix(in srgb, var(--stripe-accent) 22%, rgba(15, 23, 42, 0.12));
+    color: #0b0d11;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 1px 4px rgba(15, 23, 42, 0.06);
+  }
+
+  /* Floating bottom-right beta feedback button */
+  .feedback-fab {
+    background: var(--glass-sheen), var(--glass-fill-elevated);
+    border: 1px solid var(--glass-line-hover);
+    color: var(--text-primary);
+    backdrop-filter: blur(22px) saturate(1.4);
+    -webkit-backdrop-filter: blur(22px) saturate(1.4);
+    box-shadow: inset 0 1px 0 var(--glass-specular), var(--shadow-popover);
+    transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), border-color 160ms ease, background-color 160ms ease;
+  }
+  .feedback-fab:hover {
+    border-color: color-mix(in srgb, var(--stripe-accent) 55%, var(--glass-line-hover));
+    transform: translateY(-2px);
+  }
+  .feedback-fab:active {
+    transform: scale(0.96);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}

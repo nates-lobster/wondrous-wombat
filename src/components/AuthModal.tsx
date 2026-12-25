@@ -1,0 +1,183 @@
+import React, { useEffect, useState } from 'react';
+import { api } from '../core/storage';
+import { useOsmosis } from '../context/OsmosisContext';
+import { Modal } from './ui/Modal';
+
+export function AuthModal() {
+  const { authModalOpen, authModalMode, closeAuthModal, loginWithEmail, registerWithEmail, smtpConfigured } = useOsmosis();
+
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot'>(authModalMode);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [error, setError] = useState('');
+  const [info, setInfo] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (authModalOpen) {
+      setMode(authModalMode);
+      setError('');
+      setInfo('');
+      setPassword('');
+    }
+  }, [authModalOpen, authModalMode]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setInfo('');
+    setBusy(true);
+    try {
+      if (mode === 'forgot') {
+        const res = await api.requestReset(email.trim());
+        setInfo(res.message || 'If that account exists, a reset link has been sent.');
+      } else if (mode === 'register') {
+        await registerWithEmail(email.trim(), password, displayName.trim());
+      } else {
+        await loginWithEmail(email.trim(), password);
+      }
+    } catch (err) {
+      setError((err as Error).message || 'Authentication failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={authModalOpen}
+      onClose={closeAuthModal}
+      title={
+        mode === 'forgot'
+          ? 'Reset password'
+          : mode === 'register'
+          ? 'Create an Osmosis account'
+          : 'Sign in to Osmosis'
+      }
+      description="Use any email address to sync workspaces and publish revocable share links."
+      size="sm"
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="grid grid-cols-2 gap-1 rounded-lg border border-[var(--glass-line)] bg-[var(--bg-canvas)]/70 p-1 text-xs font-medium">
+          <button
+            type="button"
+            onClick={() => {
+              setMode('login');
+              setError('');
+            }}
+            className={`rounded-md py-1.5 transition-colors ${
+              mode === 'login' ? 'bg-[var(--bg-hover)] text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
+            }`}
+          >
+            Sign in
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMode('register');
+              setError('');
+            }}
+            className={`rounded-md py-1.5 transition-colors ${
+              mode === 'register' ? 'bg-[var(--bg-hover)] text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
+            }`}
+          >
+            Create account
+          </button>
+        </div>
+
+        {mode === 'register' && (
+          <label className="block text-sm font-medium text-[var(--text-secondary)]">
+            Display name (optional)
+            <input
+              type="text"
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              placeholder="e.g. Alex"
+              maxLength={60}
+              className="glass-input mt-1 w-full px-3 py-2 text-sm"
+            />
+          </label>
+        )}
+
+        <label className="block text-sm font-medium text-[var(--text-secondary)]">
+          Email address
+          <input
+            type="email"
+            required
+            data-autofocus
+            autoComplete="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="you@example.com"
+            className="glass-input mt-1 w-full px-3 py-2 text-sm"
+          />
+        </label>
+
+        {mode !== 'forgot' && (
+          <label className="block text-sm font-medium text-[var(--text-secondary)]">
+            Password
+            <input
+              type="password"
+              required
+              minLength={mode === 'register' ? 8 : 1}
+              autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder={mode === 'register' ? 'At least 8 characters' : 'Your password'}
+              className="glass-input mt-1 w-full px-3 py-2 text-sm"
+            />
+          </label>
+        )}
+
+        {mode === 'login' && (
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('forgot');
+                setError('');
+                setInfo('');
+              }}
+              className="text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            >
+              Forgot password?
+            </button>
+          </div>
+        )}
+
+        {mode === 'forgot' && !smtpConfigured && (
+          <div className="rounded-lg border border-[var(--glass-line)] bg-[var(--bg-canvas)]/50 px-3 py-2 text-xs text-[var(--text-muted)]">
+            Note: Outbound email (SMTP) is not configured on this server yet, so reset links cannot be delivered right now.
+          </div>
+        )}
+
+        {info && (
+          <div className="rounded-lg border border-[var(--state-mastered)]/35 bg-[var(--state-mastered-soft)] px-3 py-2 text-xs text-[var(--state-mastered)]">
+            {info}
+          </div>
+        )}
+
+        {error && (
+          <div className="rounded-lg border border-[var(--state-due)]/30 bg-[var(--state-due-soft)] px-3 py-2 text-xs text-[var(--state-due)]">
+            {error}
+          </div>
+        )}
+
+        <button type="submit" disabled={busy} className="btn-primary w-full px-4 py-2.5 text-sm">
+          {busy
+            ? 'Please wait...'
+            : mode === 'forgot'
+            ? 'Send reset link'
+            : mode === 'register'
+            ? 'Create account'
+            : 'Sign in'}
+        </button>
+
+        <p className="text-center text-xs text-[var(--text-muted)]">
+          Prefer offline? Close this dialog to continue in local guest mode.
+        </p>
+      </form>
+    </Modal>
+  );
+}

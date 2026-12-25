@@ -1,0 +1,1539 @@
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import type {
+  ActiveRunResult,
+  AppView,
+  ConfidenceLevel,
+  DraftSession,
+  FrqAttempt,
+  FrqPrompt,
+  KeyPointCard,
+  Question,
+  QuestionOverride,
+  RecoveryEvent,
+  RunCountOption,
+  RunMode,
+  RunPreset,
+  ScopeImportance,
+  ShareLinkInfo,
+  SourceCitation,
+  StrictnessPresetId,
+  StudySession,
+  SyncMutation,
+  SyncStatus,
+  ThemeMode,
+  UserAccount,
+  Workspace,
+  WorkspaceSettings,
+} from '../core/types';
+import {
+  applyConceptReview,
+  applyFrqConceptReview,
+  applyReview,
+  buildCheckpoint,
+  buildRunItem,
+  computeAchievements,
+  computeFrqAttemptRatio,
+  computeWordCount,
+  DEFAULT_WORKSPACE_SETTINGS,
+  getQuestionConceptId,
+  getScopeImportance,
+  localDateKey,
+  overrideKey,
+  resolveEffectiveConfig,
+  selectQuestionsForRun,
+  updateBaselineWpm,
+} from '../core/engine';
+import { computeGuardedAccent, type GuardedAccent } from '../core/contrast';
+import {
+  api,
+  clearGuestData,
+  createStarterWorkspace,
+  loadCloudMirror,
+  loadGuestData,
+  loadPendingMutations,
+  saveCloudMirror,
+  saveGuestData,
+  saveLastSyncSeq,
+  savePendingMutations,
+  setAuthToken,
+} from '../core/storage';
+import { useToast } from '../components/ui/ToastProvider';
+
+const THEME_KEY = 'osmosis-theme-mode';
+const ACCENT_KEY = 'osmosis-accent-color';
+
+export interface StartRunOptions {
+  mode: RunMode;
+  count: RunCountOption;
+  timed?: boolean;
+  minutes?: number;
+  chapters?: string[];
+  topic?: string;
+  presetOverride?: StrictnessPresetId;
+  label?: string;
+  avoidFirstId?: string;
+  blindRecall?: boolean;
+}
+
+export interface CardsFilterLink {
+  chapter: string;
+  topic: string;
+}
+
+interface OsmosisContextValue {
+  ready: boolean;
+  view: AppView;
+  setView: (v: AppView) => void;
+  shareToken: string | null;
+  clearShareRoute: () => void;
+
+  // Theme & contrast-guarded accent
+  themeMode: ThemeMode;
+  setThemeMode: (mode: ThemeMode) => void;
+  isDark: boolean;
+  accentColor: string;
+  setAccentColor: (hex: string) => void;
+  guardedAccent: GuardedAccent;
+
+  // Auth & Sync
+  user: UserAccount | null;
+  syncStatus: SyncStatus;
+  smtpConfigured: boolean;
+  geminiConfigured: boolean;
+  stripeConfigured: boolean;
+  pendingMergeWorkspaces: Workspace[] | null;
+  pendingMutationCount: number;
+  authModalOpen: boolean;
+  authModalMode: 'login' | 'register';
+  openAuthModal: (mode?: 'login' | 'register') => void;
+  closeAuthModal: () => void;
+  loginWithEmail: (email: string, password: string) => Promise<void>;
+  registerWithEmail: (email: string, password: string, displayName?: string) => Promise<void>;
+  logoutAccount: () => Promise<void>;
+  updateAccountProfile: (patch: { displayName?: string; themeMode?: ThemeMode; accentColor?: string }) => Promise<void>;
+  refreshAccount: () => Promise<void>;
+  executeGuestMerge: (strategy: 'keep_cloud' | 'upload_new' | 'smart_merge') => Promise<void>;
+  dismissMergeWizard: () => void;
+
+  // Workspaces
+  workspaces: Workspace[];
+  activeWorkspace: Workspace;
+  switchWorkspace: (id: string) => void;
+  createWorkspace: (name: string) => void;
+  renameWorkspace: (id: string, name: string) => void;
+  deleteWorkspace: (id: string) => void;
+  mutateActiveWorkspace: (updater: (ws: Workspace) => Workspace) => void;
+  updateWorkspaceSettings: (patch: Partial<WorkspaceSettings>) => void;
+  cloneSharedWorkspace: (
+    title: string,
+    questions: Array<Omit<Question, 'progress' | 'updatedAt'>>,
+    cards: Array<Pick<KeyPointCard, 'id' | 'chapter' | 'topic' | 'point' | 'cardKind' | 'bullets'>>
+  ) => void;
+
+  // Scope weighting, overrides, leech ack & FRQs
+  setScopeImportance: (scopeLevel: 'chapter' | 'topic', scopeKey: string, importance: ScopeImportance) => void;
+  saveQuestionOverride: (override: Omit<QuestionOverride, 'updatedAt'>) => void;
+  clearQuestionOverride: (questionId: string, variantIndex?: number) => void;
+  acknowledgeLeech: (questionId: string) => void;
+  recordFrqAttempt: (frqId: string, attempt: FrqAttempt) => void;
+  upsertFrqPrompt: (prompt: FrqPrompt) => void;
+  deleteFrqPrompt: (frqId: string) => void;
+
+  // Study runs & drafts
+  startRun: (opts: StartRunOptions) => boolean;
+  resumeDraft: () => void;
+  discardDraft: () => void;
+  toggleDraftBlindRecall: () => void;
+  submitAnswer: (
+    questionId: string,
+    selectedIndex: number,
+    activeSeconds: number,
+    confidence: ConfidenceLevel | null,
+    opts?: {
+      usedBlindRecall?: boolean;
+      latencyLogRatio?: number | null;
+      firstSelectedIndex?: number;
+      answerSwitches?: number;
+      switchedAnswer?: boolean;
+    }
+  ) => {
+    correct: boolean;
+    triggeredLeech: boolean;
+    promotedToMastered: boolean;
+    latencyLogRatio: number | null;
+  } | null;
+  advanceRunCursor: (deltaMs?: number) => void;
+  updateDraftRemaining: (remainingMs: number, activeDurationMs: number) => void;
+  extendTimeboxedRun: () => boolean;
+  completeActiveRun: () => StudySession | null;
+  saveRunPreset: (preset: Omit<RunPreset, 'id'> & { id?: string }) => void;
+  deleteRunPreset: (id: string) => void;
+  logRecoveryEvent: (event: RecoveryEvent, updatedQuestions: Question[]) => void;
+
+  // Global overlays & cross-view links
+  runSetupOpen: boolean;
+  runSetupSeed: Partial<StartRunOptions> | null;
+  openRunSetup: (seed?: Partial<StartRunOptions>) => void;
+  closeRunSetup: () => void;
+  calendarModalOpen: boolean;
+  openCalendarModal: () => void;
+  closeCalendarModal: () => void;
+  shareModalOpen: boolean;
+  openShareModal: () => void;
+  closeShareModal: () => void;
+  citationTarget: SourceCitation | null;
+  openCitationViewer: (citation: SourceCitation) => void;
+  closeCitationViewer: () => void;
+  pdfUploadOpen: boolean;
+  openPdfUpload: () => void;
+  closePdfUpload: () => void;
+  cardsFilterLink: CardsFilterLink | null;
+  openCardsForTopic: (chapter: string, topic: string) => void;
+  consumeCardsFilterLink: () => void;
+
+  // Share link management
+  shares: ShareLinkInfo[];
+  refreshShares: () => Promise<void>;
+  createShareLink: (title: string, description: string, includeFigureCrops?: boolean) => Promise<ShareLinkInfo | null>;
+  revokeShareLink: (token: string) => Promise<void>;
+}
+
+const OsmosisContext = createContext<OsmosisContextValue | null>(null);
+
+export function useOsmosis(): OsmosisContextValue {
+  const ctx = useContext(OsmosisContext);
+  if (!ctx) throw new Error('useOsmosis must be used inside OsmosisProvider');
+  return ctx;
+}
+
+function parseShareTokenFromHash(): string | null {
+  const hash = window.location.hash || '';
+  const match = hash.match(/^#\/share\/([A-Za-z0-9_-]{8,128})$/);
+  return match ? match[1] : null;
+}
+
+function workspaceHasMeaningfulGuestData(workspaces: Workspace[]): boolean {
+  return workspaces.some(
+    (ws) =>
+      ws.sessions.length > 0 ||
+      ws.questions.some((q) => q.progress.seen > 0) ||
+      ws.checkpoints.length > 0 ||
+      ws.cards.some((c) => Boolean(c.reviewedAt)) ||
+      ws.questions.length !== 12
+  );
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const h = hex.replace('#', '');
+  const r = parseInt(h.slice(0, 2), 16) || 37;
+  const g = parseInt(h.slice(2, 4), 16) || 99;
+  const b = parseInt(h.slice(4, 6), 16) || 235;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+export function OsmosisProvider({ children }: { children: React.ReactNode }) {
+  const { pushToast } = useToast();
+
+  const [ready, setReady] = useState(false);
+  const [view, setView] = useState<AppView>('dashboard');
+  const [shareToken, setShareToken] = useState<string | null>(() => parseShareTokenFromHash());
+
+  // Theme state synced with index.html pre-paint script
+  const [themeMode, setThemeModeState] = useState<ThemeMode>(() => {
+    try {
+      const saved = localStorage.getItem(THEME_KEY);
+      if (saved === 'light' || saved === 'dark' || saved === 'system') return saved;
+    } catch {
+      // ignore
+    }
+    return 'dark';
+  });
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: dark)').matches : true
+  );
+  const [accentColor, setAccentColorState] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem(ACCENT_KEY);
+      if (saved && /^#[0-9a-fA-F]{6}$/.test(saved)) return saved;
+    } catch {
+      // ignore
+    }
+    return '#ff5757';
+  });
+
+  const isDark = themeMode === 'dark' || (themeMode === 'system' && systemPrefersDark);
+  const guardedAccent = useMemo(() => computeGuardedAccent(accentColor, isDark), [accentColor, isDark]);
+
+  // Auth & sync state
+  const [user, setUser] = useState<UserAccount | null>(null);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('local');
+  const [smtpConfigured, setSmtpConfigured] = useState(false);
+  const [geminiConfigured, setGeminiConfigured] = useState(false);
+  const [stripeConfigured, setStripeConfigured] = useState(false);
+  const [pendingMergeWorkspaces, setPendingMergeWorkspaces] = useState<Workspace[] | null>(null);
+  const [pendingMutationCount, setPendingMutationCount] = useState(0);
+
+  // Workspaces state
+  const [workspaces, setWorkspaces] = useState<Workspace[]>(() => [createStarterWorkspace()]);
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>('');
+
+  // Overlays state
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>('login');
+  const [runSetupOpen, setRunSetupOpen] = useState(false);
+  const [runSetupSeed, setRunSetupSeed] = useState<Partial<StartRunOptions> | null>(null);
+  const [calendarModalOpen, setCalendarModalOpen] = useState(false);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [citationTarget, setCitationTarget] = useState<SourceCitation | null>(null);
+  const [pdfUploadOpen, setPdfUploadOpen] = useState(false);
+  const [cardsFilterLink, setCardsFilterLink] = useState<CardsFilterLink | null>(null);
+  const [shares, setShares] = useState<ShareLinkInfo[]>([]);
+
+  const syncTimersRef = useRef<Map<string, number>>(new Map());
+  const pendingMutationsRef = useRef<SyncMutation[]>([]);
+  const flushingMutationsRef = useRef(false);
+  const workspacesRef = useRef<Workspace[]>(workspaces);
+  workspacesRef.current = workspaces;
+  const userRef = useRef<UserAccount | null>(user);
+  userRef.current = user;
+  const activeWsIdRef = useRef<string>(activeWorkspaceId);
+  activeWsIdRef.current = activeWorkspaceId;
+
+  // Listen to hash changes for #/share/:token
+  useEffect(() => {
+    const onHash = () => setShareToken(parseShareTokenFromHash());
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  // Listen to OS color scheme changes
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const handler = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    mq.addEventListener('change', handler);
+    return () => mq.removeEventListener('change', handler);
+  }, []);
+
+  // Apply .dark class and guarded Raycast accent CSS vars to :root
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('dark', isDark);
+    root.style.setProperty('--stripe-accent', guardedAccent.raw);
+    root.style.setProperty('--accent', guardedAccent.accent);
+    root.style.setProperty('--accent-hover', guardedAccent.accent);
+    root.style.setProperty('--accent-text', guardedAccent.accentText);
+    root.style.setProperty('--accent-fg', guardedAccent.accentFg);
+    root.style.setProperty('--accent-soft', hexToRgba(guardedAccent.accent, isDark ? 0.14 : 0.1));
+    root.style.setProperty('--accent-border', hexToRgba(guardedAccent.accent, isDark ? 0.34 : 0.28));
+    root.style.setProperty('--ambient-glow-1', hexToRgba(guardedAccent.raw, isDark ? 0.095 : 0.055));
+  }, [isDark, guardedAccent]);
+
+  const activeWorkspace = useMemo(() => {
+    return workspaces.find((w) => w.id === activeWorkspaceId) || workspaces[0];
+  }, [workspaces, activeWorkspaceId]);
+
+  const refreshShares = useCallback(async () => {
+    if (!userRef.current) {
+      setShares([]);
+      return;
+    }
+    try {
+      const { shares: list } = await api.listShares();
+      setShares(list);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const persistGuest = useCallback(
+    async (nextWorkspaces: Workspace[], nextActiveId: string) => {
+      if (userRef.current) return;
+      const res = await saveGuestData(nextWorkspaces, nextActiveId);
+      if (!res.ok && res.quotaError) {
+        pushToast('Browser storage is full. Export a backup or sign in to sync.', 'warning', 6000);
+      }
+    },
+    [pushToast]
+  );
+
+  const flushPendingMutations = useCallback(async () => {
+    if (!userRef.current || flushingMutationsRef.current) return;
+    if (pendingMutationsRef.current.length === 0) return;
+    flushingMutationsRef.current = true;
+    try {
+      const batch = pendingMutationsRef.current.slice(0, 100);
+      const res = await api.pushSync(batch);
+      const sentIds = new Set(batch.map((m) => m.mutationId));
+      pendingMutationsRef.current = pendingMutationsRef.current.filter((m) => !sentIds.has(m.mutationId));
+      setPendingMutationCount(pendingMutationsRef.current.length);
+      await savePendingMutations(pendingMutationsRef.current);
+      if (typeof res.latestSeq === 'number') await saveLastSyncSeq(res.latestSeq);
+      if (syncTimersRef.current.size === 0 && pendingMutationsRef.current.length === 0) {
+        setSyncStatus('synced');
+      }
+    } catch {
+      setSyncStatus('offline');
+    } finally {
+      flushingMutationsRef.current = false;
+    }
+  }, []);
+
+  const queueDeltaMutation = useCallback(
+    (mutation: Omit<SyncMutation, 'mutationId' | 'updatedAt'> & { updatedAt?: string }) => {
+      if (!userRef.current) return;
+      const entry: SyncMutation = {
+        ...mutation,
+        mutationId: `mut-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+        updatedAt: mutation.updatedAt || new Date().toISOString(),
+      };
+      pendingMutationsRef.current = [...pendingMutationsRef.current, entry].slice(-500);
+      setPendingMutationCount(pendingMutationsRef.current.length);
+      void savePendingMutations(pendingMutationsRef.current);
+      setSyncStatus('syncing');
+      void flushPendingMutations();
+    },
+    [flushPendingMutations]
+  );
+
+  const queueCloudSync = useCallback(
+    (ws: Workspace) => {
+      if (!userRef.current) return;
+      setSyncStatus('syncing');
+      void saveCloudMirror(workspacesRef.current);
+      const prevTimer = syncTimersRef.current.get(ws.id);
+      if (prevTimer) window.clearTimeout(prevTimer);
+
+      const timer = window.setTimeout(async () => {
+        syncTimersRef.current.delete(ws.id);
+        if (!userRef.current) return;
+        try {
+          await api.putWorkspace(ws);
+          await saveCloudMirror(workspacesRef.current);
+          if (pendingMutationsRef.current.length > 0) {
+            await flushPendingMutations();
+          } else if (syncTimersRef.current.size === 0) {
+            setSyncStatus('synced');
+          }
+        } catch {
+          setSyncStatus('offline');
+        }
+      }, 600);
+      syncTimersRef.current.set(ws.id, timer);
+    },
+    [flushPendingMutations]
+  );
+
+  // Flush queued delta mutations automatically when coming back online
+  useEffect(() => {
+    const onOnline = () => {
+      if (userRef.current) {
+        void flushPendingMutations();
+        const active = workspacesRef.current.find((w) => w.id === activeWsIdRef.current);
+        if (active) queueCloudSync(active);
+      }
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [flushPendingMutations, queueCloudSync]);
+
+  // Initial bootstrap: health + guest data + existing session cookie check
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      api
+        .health()
+        .then((h) => {
+          if (!cancelled) {
+            setSmtpConfigured(Boolean(h.smtpConfigured));
+            setGeminiConfigured(Boolean(h.geminiConfigured));
+            setStripeConfigured(Boolean(h.stripeConfigured));
+          }
+        })
+        .catch(() => {});
+
+      const [guest, queued] = await Promise.all([loadGuestData(), loadPendingMutations()]);
+      if (cancelled) return;
+      pendingMutationsRef.current = queued;
+      setPendingMutationCount(queued.length);
+
+      try {
+        const { user: existing } = await api.me();
+        if (cancelled) return;
+        if (existing) {
+          const boot = await api.bootstrapSync();
+          if (cancelled) return;
+          setUser(boot.user);
+          if (typeof boot.latestSeq === 'number') await saveLastSyncSeq(boot.latestSeq);
+          if (boot.user.themeMode) {
+            setThemeModeState(boot.user.themeMode);
+            try { localStorage.setItem(THEME_KEY, boot.user.themeMode); } catch { /* ignore */ }
+          }
+          if (boot.user.accentColor) {
+            setAccentColorState(boot.user.accentColor);
+            try { localStorage.setItem(ACCENT_KEY, boot.user.accentColor); } catch { /* ignore */ }
+          }
+          if (boot.workspaces.length > 0) {
+            setWorkspaces(boot.workspaces);
+            setActiveWorkspaceId(boot.workspaces[0].id);
+            await saveCloudMirror(boot.workspaces);
+          } else {
+            const starter = createStarterWorkspace();
+            setWorkspaces([starter]);
+            setActiveWorkspaceId(starter.id);
+            await api.putWorkspace(starter).catch(() => {});
+            await saveCloudMirror([starter]);
+          }
+          if (queued.length > 0) {
+            void flushPendingMutations();
+          } else {
+            setSyncStatus('synced');
+          }
+          api.listShares().then(({ shares: list }) => {
+            if (!cancelled) setShares(list);
+          }).catch(() => {});
+          setReady(true);
+          return;
+        }
+      } catch {
+        // Offline fallback: if we had a signed-in cloud mirror and pending mutations, keep them safe
+        const mirror = await loadCloudMirror();
+        if (!cancelled && mirror.length > 0 && queued.length > 0) {
+          setWorkspaces(mirror);
+          setActiveWorkspaceId(mirror[0].id);
+          setSyncStatus('offline');
+          setReady(true);
+          return;
+        }
+      }
+
+      setWorkspaces(guest.workspaces);
+      setActiveWorkspaceId(guest.activeWorkspaceId);
+      setSyncStatus('local');
+      setReady(true);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [flushPendingMutations]);
+
+  const setThemeMode = useCallback(
+    (mode: ThemeMode) => {
+      setThemeModeState(mode);
+      try { localStorage.setItem(THEME_KEY, mode); } catch { /* ignore */ }
+      if (userRef.current) {
+        api.updateProfile({ themeMode: mode }).then(({ user: u }) => setUser(u)).catch(() => {});
+      }
+    },
+    []
+  );
+
+  const setAccentColor = useCallback(
+    (hex: string) => {
+      setAccentColorState(hex);
+      try { localStorage.setItem(ACCENT_KEY, hex); } catch { /* ignore */ }
+      if (userRef.current) {
+        api.updateProfile({ accentColor: hex }).then(({ user: u }) => setUser(u)).catch(() => {});
+      }
+    },
+    []
+  );
+
+  const mutateActiveWorkspace = useCallback(
+    (updater: (ws: Workspace) => Workspace) => {
+      const targetId = activeWsIdRef.current || workspacesRef.current[0]?.id;
+      let updatedWs: Workspace | null = null;
+      const next = workspacesRef.current.map((w) => {
+        if (w.id !== targetId) return w;
+        const mutated = updater(w);
+        updatedWs = { ...mutated, updatedAt: new Date().toISOString() };
+        return updatedWs;
+      });
+      setWorkspaces(next);
+      if (updatedWs) {
+        if (userRef.current) queueCloudSync(updatedWs);
+        else void persistGuest(next, targetId);
+      }
+    },
+    [persistGuest, queueCloudSync]
+  );
+
+  const updateWorkspaceSettings = useCallback(
+    (patch: Partial<WorkspaceSettings>) => {
+      mutateActiveWorkspace((ws) => ({
+        ...ws,
+        settings: { ...DEFAULT_WORKSPACE_SETTINGS, ...ws.settings, ...patch },
+      }));
+    },
+    [mutateActiveWorkspace]
+  );
+
+  const switchWorkspace = useCallback(
+    (id: string) => {
+      if (!workspacesRef.current.some((w) => w.id === id)) return;
+      setActiveWorkspaceId(id);
+      setRunSetupOpen(false);
+      setShareModalOpen(false);
+      if (!userRef.current) {
+        void persistGuest(workspacesRef.current, id);
+      }
+      if (view === 'study') setView('dashboard');
+    },
+    [persistGuest, view]
+  );
+
+  const createWorkspace = useCallback(
+    (name: string) => {
+      const ws = createStarterWorkspace(name.trim() || 'Untitled workspace');
+      const next = [...workspacesRef.current, ws];
+      setWorkspaces(next);
+      setActiveWorkspaceId(ws.id);
+      if (userRef.current) queueCloudSync(ws);
+      else void persistGuest(next, ws.id);
+      pushToast(`Created workspace "${ws.name}"`, 'success');
+    },
+    [persistGuest, pushToast, queueCloudSync]
+  );
+
+  const renameWorkspace = useCallback(
+    (id: string, name: string) => {
+      const clean = name.trim();
+      if (!clean) return;
+      let updated: Workspace | null = null;
+      const next = workspacesRef.current.map((w) => {
+        if (w.id !== id) return w;
+        updated = { ...w, name: clean, updatedAt: new Date().toISOString() };
+        return updated;
+      });
+      setWorkspaces(next);
+      if (updated) {
+        if (userRef.current) queueCloudSync(updated);
+        else void persistGuest(next, activeWsIdRef.current);
+      }
+      pushToast(`Renamed to "${clean}"`, 'success');
+    },
+    [persistGuest, pushToast, queueCloudSync]
+  );
+
+  const deleteWorkspace = useCallback(
+    (id: string) => {
+      if (workspacesRef.current.length <= 1) {
+        pushToast('Keep at least one workspace.', 'warning');
+        return;
+      }
+      const next = workspacesRef.current.filter((w) => w.id !== id);
+      const nextActive = activeWsIdRef.current === id ? next[0].id : activeWsIdRef.current;
+      setWorkspaces(next);
+      setActiveWorkspaceId(nextActive);
+      if (userRef.current) {
+        api.deleteWorkspace(id).catch(() => {});
+      } else {
+        void persistGuest(next, nextActive);
+      }
+      pushToast('Workspace deleted', 'info');
+    },
+    [persistGuest, pushToast]
+  );
+
+  const cloneSharedWorkspace = useCallback(
+    (
+      title: string,
+      questions: Array<Omit<Question, 'progress' | 'updatedAt'>>,
+      cards: Array<Pick<KeyPointCard, 'id' | 'chapter' | 'topic' | 'point' | 'cardKind' | 'bullets'>>
+    ) => {
+      const now = new Date().toISOString();
+      const base = createStarterWorkspace(title);
+      const cloned: Workspace = {
+        ...base,
+        name: title,
+        questions: questions.map((q) => ({
+          ...q,
+          progress: createStarterWorkspace().questions[0].progress,
+          updatedAt: now,
+        })),
+        cards: cards.map((c) => ({
+          ...c,
+          reviewedAt: null,
+          updatedAt: now,
+        })),
+      };
+      const next = [...workspacesRef.current, cloned];
+      setWorkspaces(next);
+      setActiveWorkspaceId(cloned.id);
+      if (userRef.current) queueCloudSync(cloned);
+      else void persistGuest(next, cloned.id);
+      window.location.hash = '';
+      setShareToken(null);
+      setView('dashboard');
+      pushToast(`Cloned "${title}" into your workspace`, 'success');
+    },
+    [persistGuest, pushToast, queueCloudSync]
+  );
+
+  // --- Scope Importance, Overrides, Leech Ack & FRQ Synthesis ---
+
+  const setScopeImportance = useCallback(
+    (scopeLevel: 'chapter' | 'topic', scopeKey: string, importance: ScopeImportance) => {
+      const nowIso = new Date().toISOString();
+      const entry = { scopeKey, scopeLevel, importance, updatedAt: nowIso };
+      const wsId = activeWsIdRef.current;
+      mutateActiveWorkspace((ws) => ({
+        ...ws,
+        topicMeta: { ...(ws.topicMeta || {}), [scopeKey]: entry },
+      }));
+      if (wsId) {
+        queueDeltaMutation({
+          workspaceId: wsId,
+          entityType: 'topic_meta',
+          entityId: scopeKey,
+          op: 'upsert',
+          payload: entry,
+          updatedAt: nowIso,
+        });
+      }
+    },
+    [mutateActiveWorkspace, queueDeltaMutation]
+  );
+
+  const saveQuestionOverride = useCallback(
+    (override: Omit<QuestionOverride, 'updatedAt'>) => {
+      const nowIso = new Date().toISOString();
+      const key = overrideKey(override.questionId, override.variantIndex ?? -1);
+      const entry: QuestionOverride = { ...override, updatedAt: nowIso };
+      const wsId = activeWsIdRef.current;
+      mutateActiveWorkspace((ws) => ({
+        ...ws,
+        questionOverrides: { ...(ws.questionOverrides || {}), [key]: entry },
+      }));
+      if (wsId) {
+        queueDeltaMutation({
+          workspaceId: wsId,
+          entityType: 'override',
+          entityId: key,
+          op: 'upsert',
+          payload: entry,
+          updatedAt: nowIso,
+        });
+      }
+      pushToast(entry.flagged ? 'Flagged & saved override.' : 'Saved question override.', 'success');
+    },
+    [mutateActiveWorkspace, pushToast, queueDeltaMutation]
+  );
+
+  const clearQuestionOverride = useCallback(
+    (questionId: string, variantIndex = -1) => {
+      const key = overrideKey(questionId, variantIndex);
+      const wsId = activeWsIdRef.current;
+      mutateActiveWorkspace((ws) => {
+        const nextOv = { ...(ws.questionOverrides || {}) };
+        delete nextOv[key];
+        return { ...ws, questionOverrides: nextOv };
+      });
+      if (wsId) {
+        queueDeltaMutation({
+          workspaceId: wsId,
+          entityType: 'override',
+          entityId: key,
+          op: 'delete',
+        });
+      }
+      pushToast('Reverted to original question.', 'info');
+    },
+    [mutateActiveWorkspace, pushToast, queueDeltaMutation]
+  );
+
+  const acknowledgeLeech = useCallback(
+    (questionId: string) => {
+      const nowIso = new Date().toISOString();
+      mutateActiveWorkspace((ws) => ({
+        ...ws,
+        questions: ws.questions.map((q) =>
+          q.id === questionId
+            ? { ...q, progress: { ...q.progress, leechAcknowledged: true }, updatedAt: nowIso }
+            : q
+        ),
+      }));
+      pushToast('Leech acknowledged. You can review its key-point card anytime.', 'info');
+    },
+    [mutateActiveWorkspace, pushToast]
+  );
+
+  const recordFrqAttempt = useCallback(
+    (frqId: string, attempt: FrqAttempt) => {
+      const ws = workspacesRef.current.find((w) => w.id === activeWsIdRef.current) || workspacesRef.current[0];
+      const prompt = (ws?.frqPrompts || []).find((p) => p.id === frqId);
+      if (!ws || !prompt) return;
+      const nowDate = new Date();
+      const nowIso = nowDate.toISOString();
+      const config = resolveEffectiveConfig(ws.settings);
+      const earnedRatio = computeFrqAttemptRatio(attempt);
+      const importance = getScopeImportance(ws.topicMeta, prompt.chapter, prompt.topic);
+      const updatedConcept = applyFrqConceptReview(ws.conceptMastery?.[prompt.conceptId], {
+        conceptId: prompt.conceptId,
+        chapter: prompt.chapter,
+        topic: prompt.topic,
+        earnedRatio,
+        importance,
+        config,
+        nowDate,
+      });
+      const updatedPrompt: FrqPrompt = {
+        ...prompt,
+        attempts: [...(prompt.attempts || []), attempt],
+        updatedAt: nowIso,
+      };
+      mutateActiveWorkspace((prev) => ({
+        ...prev,
+        frqPrompts: (prev.frqPrompts || []).map((p) => (p.id === frqId ? updatedPrompt : p)),
+        conceptMastery: { ...(prev.conceptMastery || {}), [prompt.conceptId]: updatedConcept },
+      }));
+      queueDeltaMutation({
+        workspaceId: ws.id,
+        entityType: 'frq',
+        entityId: frqId,
+        op: 'upsert',
+        payload: updatedPrompt,
+        updatedAt: nowIso,
+      });
+      queueDeltaMutation({
+        workspaceId: ws.id,
+        entityType: 'concept',
+        entityId: prompt.conceptId,
+        op: 'upsert',
+        payload: updatedConcept,
+        updatedAt: nowIso,
+      });
+    },
+    [mutateActiveWorkspace, queueDeltaMutation]
+  );
+
+  const upsertFrqPrompt = useCallback(
+    (prompt: FrqPrompt) => {
+      const nowIso = new Date().toISOString();
+      const entry: FrqPrompt = { ...prompt, updatedAt: nowIso };
+      const wsId = activeWsIdRef.current;
+      mutateActiveWorkspace((ws) => {
+        const list = ws.frqPrompts || [];
+        const exists = list.some((p) => p.id === entry.id);
+        return {
+          ...ws,
+          frqPrompts: exists ? list.map((p) => (p.id === entry.id ? entry : p)) : [entry, ...list],
+        };
+      });
+      if (wsId) {
+        queueDeltaMutation({
+          workspaceId: wsId,
+          entityType: 'frq',
+          entityId: entry.id,
+          op: 'upsert',
+          payload: entry,
+          updatedAt: nowIso,
+        });
+      }
+    },
+    [mutateActiveWorkspace, queueDeltaMutation]
+  );
+
+  const deleteFrqPrompt = useCallback(
+    (frqId: string) => {
+      const wsId = activeWsIdRef.current;
+      mutateActiveWorkspace((ws) => ({
+        ...ws,
+        frqPrompts: (ws.frqPrompts || []).filter((p) => p.id !== frqId),
+      }));
+      if (wsId) {
+        queueDeltaMutation({
+          workspaceId: wsId,
+          entityType: 'frq',
+          entityId: frqId,
+          op: 'delete',
+        });
+      }
+      pushToast('FRQ prompt deleted.', 'info');
+    },
+    [mutateActiveWorkspace, pushToast, queueDeltaMutation]
+  );
+
+  // --- Auth & Guest-to-Cloud Merge ---
+
+  const openAuthModal = useCallback((mode: 'login' | 'register' = 'login') => {
+    setAuthModalMode(mode);
+    setAuthModalOpen(true);
+  }, []);
+
+  const closeAuthModal = useCallback(() => setAuthModalOpen(false), []);
+
+  const finalizeSignIn = useCallback(
+    async (signedUser: UserAccount, token: string, isNewAccount: boolean) => {
+      setAuthToken(token);
+      const guestSnapshot = workspacesRef.current;
+      const guestHasData = workspaceHasMeaningfulGuestData(guestSnapshot);
+
+      const boot = await api.bootstrapSync();
+      setUser(signedUser);
+      setAuthModalOpen(false);
+
+      if (isNewAccount) {
+        if (guestHasData) {
+          // Upload guest workspaces cleanly to brand-new account
+          const merged = await api.mergeGuest('upload_new', guestSnapshot);
+          setWorkspaces(merged.workspaces);
+          setActiveWorkspaceId(merged.workspaces[0]?.id || '');
+          await clearGuestData();
+          pushToast('Account created and local progress synced.', 'success');
+        } else if (boot.workspaces.length > 0) {
+          setWorkspaces(boot.workspaces);
+          setActiveWorkspaceId(boot.workspaces[0].id);
+        } else {
+          const starter = createStarterWorkspace();
+          setWorkspaces([starter]);
+          setActiveWorkspaceId(starter.id);
+          await api.putWorkspace(starter);
+        }
+      } else if (guestHasData && boot.workspaces.length > 0) {
+        // Existing cloud account + meaningful guest progress → launch Merge Wizard
+        setWorkspaces(boot.workspaces);
+        setActiveWorkspaceId(boot.workspaces[0].id);
+        setPendingMergeWorkspaces(guestSnapshot);
+      } else if (boot.workspaces.length > 0) {
+        setWorkspaces(boot.workspaces);
+        setActiveWorkspaceId(boot.workspaces[0].id);
+        pushToast(`Signed in as ${signedUser.displayName || signedUser.email}`, 'success');
+      } else {
+        const merged = await api.mergeGuest('upload_new', guestSnapshot);
+        setWorkspaces(merged.workspaces);
+        setActiveWorkspaceId(merged.workspaces[0]?.id || '');
+      }
+
+      if (signedUser.themeMode) {
+        setThemeModeState(signedUser.themeMode);
+        try { localStorage.setItem(THEME_KEY, signedUser.themeMode); } catch { /* ignore */ }
+      }
+      if (signedUser.accentColor) {
+        setAccentColorState(signedUser.accentColor);
+        try { localStorage.setItem(ACCENT_KEY, signedUser.accentColor); } catch { /* ignore */ }
+      }
+      setSyncStatus('synced');
+      void api.listShares().then(({ shares: list }) => setShares(list)).catch(() => {});
+    },
+    [pushToast]
+  );
+
+  const loginWithEmail = useCallback(
+    async (email: string, password: string) => {
+      const { user: u, token } = await api.login({ email, password });
+      await finalizeSignIn(u, token, false);
+    },
+    [finalizeSignIn]
+  );
+
+  const registerWithEmail = useCallback(
+    async (email: string, password: string, displayName?: string) => {
+      const { user: u, token } = await api.register({ email, password, displayName });
+      await finalizeSignIn(u, token, true);
+    },
+    [finalizeSignIn]
+  );
+
+  const executeGuestMerge = useCallback(
+    async (strategy: 'keep_cloud' | 'upload_new' | 'smart_merge') => {
+      if (!pendingMergeWorkspaces) return;
+      const { workspaces: merged } = await api.mergeGuest(strategy, pendingMergeWorkspaces);
+      setWorkspaces(merged);
+      setActiveWorkspaceId(merged[0]?.id || '');
+      setPendingMergeWorkspaces(null);
+      await clearGuestData();
+      setSyncStatus('synced');
+      pushToast(
+        strategy === 'keep_cloud'
+          ? 'Using your synced cloud workspaces.'
+          : strategy === 'upload_new'
+          ? 'Uploaded local data as new cloud workspace(s).'
+          : 'Smart merge complete.',
+        'success'
+      );
+    },
+    [pendingMergeWorkspaces, pushToast]
+  );
+
+  const dismissMergeWizard = useCallback(() => {
+    setPendingMergeWorkspaces(null);
+  }, []);
+
+  const logoutAccount = useCallback(async () => {
+    // Flush pending sync timers first
+    for (const timer of syncTimersRef.current.values()) window.clearTimeout(timer);
+    syncTimersRef.current.clear();
+
+    try { await api.logout(); } catch { /* ignore */ }
+    setAuthToken(null);
+    setUser(null);
+    setShares([]);
+    setPendingMergeWorkspaces(null);
+    const guest = await loadGuestData();
+    setWorkspaces(guest.workspaces);
+    setActiveWorkspaceId(guest.activeWorkspaceId);
+    setSyncStatus('local');
+    pushToast('Signed out. Switched back to local guest mode.', 'info');
+  }, [pushToast]);
+
+  const updateAccountProfile = useCallback(
+    async (patch: { displayName?: string; themeMode?: ThemeMode; accentColor?: string }) => {
+      const { user: updated } = await api.updateProfile(patch);
+      setUser(updated);
+      if (patch.themeMode) setThemeModeState(patch.themeMode);
+      if (patch.accentColor) setAccentColorState(patch.accentColor);
+    },
+    []
+  );
+
+  const refreshAccount = useCallback(async () => {
+    try {
+      const { user: fresh } = await api.me();
+      if (fresh) setUser(fresh);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // --- Study Runs ---
+
+  const startRun = useCallback(
+    (opts: StartRunOptions): boolean => {
+      const ws = workspacesRef.current.find((w) => w.id === activeWsIdRef.current) || workspacesRef.current[0];
+      if (!ws) return false;
+      const selected = selectQuestionsForRun(ws.questions, ws.settings, {
+        chapters: opts.chapters,
+        topic: opts.topic,
+        count: opts.count,
+        mode: opts.mode,
+        presetOverride: opts.presetOverride,
+        avoidFirstId: opts.avoidFirstId,
+        topicMeta: ws.topicMeta,
+        conceptMastery: ws.conceptMastery,
+      });
+
+      if (!selected.length) {
+        pushToast('No active questions match that scope. Check skipped chapters or widen scope.', 'warning');
+        return false;
+      }
+
+      const built = selected.map((q) => buildRunItem(q, ws.settings, ws.questionOverrides));
+      const variantMap = new Map(selected.map((q, i) => [q.id, built[i].nextVariantIndex]));
+      const timeboxed = opts.mode === 'timeboxed';
+      const timed = timeboxed || Boolean(opts.timed);
+      const timeLimitMs = timed ? Math.max(1, opts.minutes || 10) * 60_000 : 0;
+
+      const label =
+        opts.label ||
+        (opts.topic
+          ? opts.topic
+          : opts.chapters && opts.chapters.length === 1
+          ? opts.chapters[0]
+          : timeboxed
+          ? `Timed focus (${opts.minutes || 10} min)`
+          : opts.mode === 'comprehensive'
+          ? 'Comprehensive review'
+          : 'Targeted review');
+
+      const draft: DraftSession = {
+        id: `run-${Date.now().toString(36)}`,
+        mode: opts.mode,
+        label,
+        scope: { chapters: opts.chapters || [], topic: opts.topic || '' },
+        presetUsed: opts.presetOverride || ws.settings.strictnessPreset,
+        timed,
+        timeboxed,
+        timeLimitMs,
+        remainingMs: timeLimitMs,
+        startedAt: new Date().toISOString(),
+        cursor: 0,
+        items: built.map((b) => b.item),
+        results: [],
+        activeDurationMs: 0,
+        blindRecall: opts.blindRecall ?? Boolean(ws.settings.blindRecallDefault),
+      };
+
+      mutateActiveWorkspace((prev) => ({
+        ...prev,
+        activeDraft: draft,
+        questions: prev.questions.map((q) =>
+          variantMap.has(q.id)
+            ? { ...q, progress: { ...q.progress, lastVariantIndex: variantMap.get(q.id)! } }
+            : q
+        ),
+      }));
+
+      setRunSetupOpen(false);
+      setView('study');
+      return true;
+    },
+    [mutateActiveWorkspace, pushToast]
+  );
+
+  const resumeDraft = useCallback(() => {
+    setView('study');
+  }, []);
+
+  const discardDraft = useCallback(() => {
+    mutateActiveWorkspace((ws) => ({ ...ws, activeDraft: null }));
+    if (view === 'study') setView('dashboard');
+    pushToast('Active draft discarded.', 'info');
+  }, [mutateActiveWorkspace, pushToast, view]);
+
+  const toggleDraftBlindRecall = useCallback(() => {
+    mutateActiveWorkspace((ws) =>
+      ws.activeDraft
+        ? { ...ws, activeDraft: { ...ws.activeDraft, blindRecall: !ws.activeDraft.blindRecall } }
+        : ws
+    );
+  }, [mutateActiveWorkspace]);
+
+  const submitAnswer = useCallback(
+    (
+      questionId: string,
+      selectedIndex: number,
+      activeSeconds: number,
+      confidence: ConfidenceLevel | null,
+      opts?: {
+        usedBlindRecall?: boolean;
+        latencyLogRatio?: number | null;
+        firstSelectedIndex?: number;
+        answerSwitches?: number;
+        switchedAnswer?: boolean;
+      }
+    ) => {
+      const ws = workspacesRef.current.find((w) => w.id === activeWsIdRef.current) || workspacesRef.current[0];
+      const draft = ws?.activeDraft;
+      if (!ws || !draft) return null;
+      const item = draft.items.find((i) => i.questionId === questionId);
+      const q = ws.questions.find((x) => x.id === questionId);
+      if (!item || !q) return null;
+
+      const correct = selectedIndex === item.answer;
+      const config = resolveEffectiveConfig(ws.settings, draft.presetUsed);
+      const wordCount = computeWordCount(item.question, item.options);
+      const baselineWpm = ws.settings.baselineWpm ?? 220;
+      const importance = getScopeImportance(ws.topicMeta, q.chapter, q.topic);
+      const targetExamDate = ws.settings.targetExamDate || ws.settings.examDate || null;
+      const nowDate = new Date();
+      const nowIso = nowDate.toISOString();
+
+      const outcome = applyReview(q.progress, correct, activeSeconds, confidence, config, nowDate, {
+        wordCount,
+        baselineWpm,
+        importance,
+        targetExamDate,
+        usedBlindRecall: opts?.usedBlindRecall,
+        switchedAnswer: opts?.switchedAnswer,
+        answerSwitches: opts?.answerSwitches,
+        confidenceEnabled: ws.settings.confidenceEnabled,
+      });
+
+      const nextBaselineWpm = updateBaselineWpm(baselineWpm, wordCount, activeSeconds, {
+        correct,
+        paused: false,
+        latencyLogRatio: outcome.latencyLogRatio,
+      });
+      const conceptId = getQuestionConceptId(q);
+      const nextConcept = applyConceptReview(ws.conceptMastery?.[conceptId], {
+        conceptId,
+        chapter: q.chapter || 'Unsorted',
+        topic: q.topic || 'General',
+        correct,
+        confidence,
+        latencyLogRatio: outcome.latencyLogRatio,
+        usedBlindRecall: opts?.usedBlindRecall,
+        switchedAnswer: opts?.switchedAnswer,
+        importance,
+        config,
+        nowDate,
+      });
+
+      const resEntry: ActiveRunResult = {
+        questionId,
+        chapter: q.chapter || 'Unsorted',
+        topic: q.topic || 'General',
+        correct,
+        activeSeconds,
+        latencyLogRatio: outcome.latencyLogRatio ?? undefined,
+        usedBlindRecall: opts?.usedBlindRecall,
+        selectedIndex,
+        firstSelectedIndex: opts?.firstSelectedIndex,
+        answerSwitches: opts?.answerSwitches,
+        switchedAnswer: opts?.switchedAnswer,
+        confidence,
+        triggeredLeech: outcome.triggeredLeech,
+      };
+
+      mutateActiveWorkspace((prev) => ({
+        ...prev,
+        settings: { ...prev.settings, baselineWpm: nextBaselineWpm },
+        questions: prev.questions.map((x) =>
+          x.id === questionId ? { ...x, progress: outcome.progress, updatedAt: nowIso } : x
+        ),
+        conceptMastery: { ...(prev.conceptMastery || {}), [conceptId]: nextConcept },
+        activeDraft: prev.activeDraft
+          ? {
+              ...prev.activeDraft,
+              results: [...prev.activeDraft.results, resEntry],
+              activeDurationMs: prev.activeDraft.activeDurationMs + Math.round(activeSeconds * 1000),
+            }
+          : null,
+      }));
+
+      queueDeltaMutation({
+        workspaceId: ws.id,
+        entityType: 'concept',
+        entityId: conceptId,
+        op: 'upsert',
+        payload: nextConcept,
+        updatedAt: nowIso,
+      });
+
+      return {
+        correct,
+        triggeredLeech: outcome.triggeredLeech,
+        promotedToMastered: outcome.promotedToMastered,
+        latencyLogRatio: outcome.latencyLogRatio,
+      };
+    },
+    [mutateActiveWorkspace, queueDeltaMutation]
+  );
+
+  const advanceRunCursor = useCallback(
+    (deltaMs = 0) => {
+      mutateActiveWorkspace((ws) => {
+        if (!ws.activeDraft) return ws;
+        return {
+          ...ws,
+          activeDraft: {
+            ...ws.activeDraft,
+            cursor: ws.activeDraft.cursor + 1,
+            remainingMs: ws.activeDraft.timed
+              ? Math.max(0, ws.activeDraft.remainingMs - deltaMs)
+              : ws.activeDraft.remainingMs,
+          },
+        };
+      });
+    },
+    [mutateActiveWorkspace]
+  );
+
+  const updateDraftRemaining = useCallback(
+    (remainingMs: number, activeDurationMs: number) => {
+      mutateActiveWorkspace((ws) => {
+        if (!ws.activeDraft) return ws;
+        return {
+          ...ws,
+          activeDraft: { ...ws.activeDraft, remainingMs, activeDurationMs },
+        };
+      });
+    },
+    [mutateActiveWorkspace]
+  );
+
+  const extendTimeboxedRun = useCallback((): boolean => {
+    const ws = workspacesRef.current.find((w) => w.id === activeWsIdRef.current) || workspacesRef.current[0];
+    const draft = ws?.activeDraft;
+    if (!ws || !draft) return false;
+    const lastId = draft.items[draft.items.length - 1]?.questionId;
+    const pool = selectQuestionsForRun(ws.questions, ws.settings, {
+      chapters: draft.scope.chapters,
+      topic: draft.scope.topic,
+      count: 'all',
+      mode: 'timeboxed',
+      presetOverride: draft.presetUsed,
+      avoidFirstId: lastId,
+      topicMeta: ws.topicMeta,
+      conceptMastery: ws.conceptMastery,
+    });
+    if (!pool.length) return false;
+    const built = pool.map((q) => buildRunItem(q, ws.settings, ws.questionOverrides));
+    const variantMap = new Map(pool.map((q, i) => [q.id, built[i].nextVariantIndex]));
+    mutateActiveWorkspace((prev) => {
+      if (!prev.activeDraft) return prev;
+      return {
+        ...prev,
+        questions: prev.questions.map((q) =>
+          variantMap.has(q.id)
+            ? { ...q, progress: { ...q.progress, lastVariantIndex: variantMap.get(q.id)! } }
+            : q
+        ),
+        activeDraft: {
+          ...prev.activeDraft,
+          items: [...prev.activeDraft.items, ...built.map((b) => b.item)],
+        },
+      };
+    });
+    return true;
+  }, [mutateActiveWorkspace]);
+
+  const completeActiveRun = useCallback((): StudySession | null => {
+    const ws = workspacesRef.current.find((w) => w.id === activeWsIdRef.current) || workspacesRef.current[0];
+    const draft = ws?.activeDraft;
+    if (!ws || !draft) return null;
+
+    if (draft.results.length === 0) {
+      mutateActiveWorkspace((prev) => ({ ...prev, activeDraft: null }));
+      return null;
+    }
+
+    const correctCount = draft.results.filter((r) => r.correct).length;
+    const confidenceSummary: Partial<Record<ConfidenceLevel, number>> = {};
+    for (const r of draft.results) {
+      if (r.confidence) confidenceSummary[r.confidence] = (confidenceSummary[r.confidence] || 0) + 1;
+    }
+
+    const now = new Date();
+    const session: StudySession = {
+      id: `sess-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      completedAt: now.toISOString(),
+      localDateKey: localDateKey(now),
+      mode: draft.label,
+      scope: draft.scope,
+      presetUsed: draft.presetUsed,
+      totalCount: draft.results.length,
+      correctCount,
+      activeDurationMs: draft.activeDurationMs,
+      confidenceSummary,
+    };
+
+    const tempWs: Workspace = {
+      ...ws,
+      sessions: [...ws.sessions, session],
+      activeDraft: null,
+    };
+
+    const checkpoint = buildCheckpoint(tempWs, 'quiz', {
+      focus: draft.label,
+      totalCount: session.totalCount,
+      correctCount: session.correctCount,
+      activeDurationMs: session.activeDurationMs,
+    });
+
+    // Evaluate achievements strictly on real completion events (never during render)
+    const earnedMap = { ...ws.achievements };
+    const newlyEarned: string[] = [];
+    for (const ach of computeAchievements(tempWs)) {
+      if (ach.earned && !earnedMap[ach.id]) {
+        earnedMap[ach.id] = now.toISOString();
+        newlyEarned.push(ach.name);
+      }
+    }
+
+    mutateActiveWorkspace((prev) => ({
+      ...prev,
+      activeDraft: null,
+      sessions: [...prev.sessions, session],
+      checkpoints: [...prev.checkpoints, checkpoint].slice(-120),
+      achievements: earnedMap,
+    }));
+
+    if (newlyEarned.length > 0) {
+      pushToast(`Achievement unlocked: ${newlyEarned.join(', ')}`, 'success', 5000);
+    }
+
+    return session;
+  }, [mutateActiveWorkspace, pushToast]);
+
+  const saveRunPreset = useCallback(
+    (preset: Omit<RunPreset, 'id'> & { id?: string }) => {
+      const id = preset.id || `preset-${Date.now().toString(36)}`;
+      const entry: RunPreset = { ...preset, id };
+      mutateActiveWorkspace((ws) => {
+        const exists = ws.presets.some((p) => p.id === id);
+        return {
+          ...ws,
+          presets: exists ? ws.presets.map((p) => (p.id === id ? entry : p)) : [...ws.presets, entry],
+        };
+      });
+      pushToast(`Saved preset "${entry.name}"`, 'success');
+    },
+    [mutateActiveWorkspace, pushToast]
+  );
+
+  const deleteRunPreset = useCallback(
+    (id: string) => {
+      mutateActiveWorkspace((ws) => ({
+        ...ws,
+        presets: ws.presets.filter((p) => p.id !== id),
+      }));
+      pushToast('Preset deleted', 'info');
+    },
+    [mutateActiveWorkspace, pushToast]
+  );
+
+  const logRecoveryEvent = useCallback(
+    (event: RecoveryEvent, updatedQuestions: Question[]) => {
+      mutateActiveWorkspace((ws) => ({
+        ...ws,
+        questions: updatedQuestions,
+        recoveryEvents: [...ws.recoveryEvents, event],
+      }));
+      pushToast(`Logged recovery for ${event.recoveredCount} question(s) (isolated from stats).`, 'info');
+    },
+    [mutateActiveWorkspace, pushToast]
+  );
+
+  // --- Overlays & Cross-view Links ---
+
+  const openRunSetup = useCallback((seed?: Partial<StartRunOptions>) => {
+    setRunSetupSeed(seed || null);
+    setRunSetupOpen(true);
+  }, []);
+  const closeRunSetup = useCallback(() => setRunSetupOpen(false), []);
+
+  const openCalendarModal = useCallback(() => setCalendarModalOpen(true), []);
+  const closeCalendarModal = useCallback(() => setCalendarModalOpen(false), []);
+
+  const openShareModal = useCallback(() => setShareModalOpen(true), []);
+  const closeShareModal = useCallback(() => setShareModalOpen(false), []);
+
+  const openCitationViewer = useCallback((citation: SourceCitation) => setCitationTarget(citation), []);
+  const closeCitationViewer = useCallback(() => setCitationTarget(null), []);
+
+  const openPdfUpload = useCallback(() => setPdfUploadOpen(true), []);
+  const closePdfUpload = useCallback(() => setPdfUploadOpen(false), []);
+
+  const openCardsForTopic = useCallback((chapter: string, topic: string) => {
+    setCardsFilterLink({ chapter, topic });
+    setView('flashcards');
+  }, []);
+
+  const consumeCardsFilterLink = useCallback(() => setCardsFilterLink(null), []);
+
+  const clearShareRoute = useCallback(() => {
+    window.location.hash = '';
+    setShareToken(null);
+  }, []);
+
+  const createShareLink = useCallback(
+    async (
+      title: string,
+      description: string,
+      includeFigureCrops = false
+    ): Promise<ShareLinkInfo | null> => {
+      if (!userRef.current) {
+        openAuthModal('login');
+        return null;
+      }
+      const ws = workspacesRef.current.find((w) => w.id === activeWsIdRef.current) || workspacesRef.current[0];
+      if (!ws) return null;
+      const { share } = await api.createShare({
+        title,
+        description,
+        includeFigureCrops,
+        questions: ws.questions,
+        cards: ws.cards,
+      });
+      setShares((prev) => [share, ...prev]);
+      return share;
+    },
+    [openAuthModal]
+  );
+
+  const revokeShareLink = useCallback(
+    async (token: string) => {
+      await api.revokeShare(token);
+      setShares((prev) =>
+        prev.map((s) => (s.token === token ? { ...s, revokedAt: new Date().toISOString() } : s))
+      );
+      pushToast('Share link revoked', 'info');
+    },
+    [pushToast]
+  );
+
+  const value: OsmosisContextValue = {
+    ready,
+    view,
+    setView,
+    shareToken,
+    clearShareRoute,
+    themeMode,
+    setThemeMode,
+    isDark,
+    accentColor,
+    setAccentColor,
+    guardedAccent,
+    user,
+    syncStatus,
+    smtpConfigured,
+    geminiConfigured,
+    stripeConfigured,
+    pendingMergeWorkspaces,
+    pendingMutationCount,
+    authModalOpen,
+    authModalMode,
+    openAuthModal,
+    closeAuthModal,
+    loginWithEmail,
+    registerWithEmail,
+    logoutAccount,
+    updateAccountProfile,
+    refreshAccount,
+    executeGuestMerge,
+    dismissMergeWizard,
+    workspaces,
+    activeWorkspace,
+    switchWorkspace,
+    createWorkspace,
+    renameWorkspace,
+    deleteWorkspace,
+    mutateActiveWorkspace,
+    updateWorkspaceSettings,
+    cloneSharedWorkspace,
+    setScopeImportance,
+    saveQuestionOverride,
+    clearQuestionOverride,
+    acknowledgeLeech,
+    recordFrqAttempt,
+    upsertFrqPrompt,
+    deleteFrqPrompt,
+    startRun,
+    resumeDraft,
+    discardDraft,
+    toggleDraftBlindRecall,
+    submitAnswer,
+    advanceRunCursor,
+    updateDraftRemaining,
+    extendTimeboxedRun,
+    completeActiveRun,
+    saveRunPreset,
+    deleteRunPreset,
+    logRecoveryEvent,
+    runSetupOpen,
+    runSetupSeed,
+    openRunSetup,
+    closeRunSetup,
+    calendarModalOpen,
+    openCalendarModal,
+    closeCalendarModal,
+    shareModalOpen,
+    openShareModal,
+    closeShareModal,
+    citationTarget,
+    openCitationViewer,
+    closeCitationViewer,
+    pdfUploadOpen,
+    openPdfUpload,
+    closePdfUpload,
+    cardsFilterLink,
+    openCardsForTopic,
+    consumeCardsFilterLink,
+    shares,
+    refreshShares,
+    createShareLink,
+    revokeShareLink,
+  };
+
+  return <OsmosisContext.Provider value={value}>{children}</OsmosisContext.Provider>;
+}
