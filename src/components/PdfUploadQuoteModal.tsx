@@ -232,9 +232,9 @@ export function PdfUploadQuoteModal() {
                     {job.stage} · {job.progressPct}%
                   </span>
                 </div>
-                <div className="h-1.5 overflow-hidden rounded-full bg-[var(--bg-canvas)]">
+                <div className="h-1.5 overflow-hidden border border-[var(--border-base)] bg-[var(--bg-canvas)]">
                   <div
-                    className="h-full bg-[var(--stripe-accent)] transition-all duration-300"
+                    className="h-full bg-[var(--accent)] transition-all duration-300"
                     style={{ width: `${Math.max(0, Math.min(100, job.progressPct))}%` }}
                   />
                 </div>

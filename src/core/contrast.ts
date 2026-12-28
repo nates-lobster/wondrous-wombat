@@ -1,15 +1,44 @@
 /**
- * WCAG 2.1 relative luminance & contrast-guarded custom accent computation.
- * Prevents users from selecting unreadable accents on light or dark canvases.
+ * WCAG 2.1 relative luminance, theme token audit & contrast-guarded accent computation.
+ * Prevents unreadable accents on both Dark Slate and Warm Lab Paper canvases.
+ *
+ * Palette extracted directly from Osmosis Geometric Ribbon Fusion logo
+ * (/assets/aistudio/Osmosis_Logo_V2_5ebfa115.png):
+ *   Book ink:         #100818, #181028, #282038, #383048
+ *   Ribbon shadow:    #351B58, #462371
+ *   Ribbon mid:       #64318F
+ *   Ribbon highlight: #8354AC
+ *   Ribbon peak:      #B083CC
  */
 
+export const LOGO_PALETTE = {
+  bookDeep: '#100818',
+  bookMid: '#282038',
+  bookEdge: '#383048',
+  ribbonDeep: '#351B58',
+  ribbonShadow: '#462371',
+  ribbonMid: '#64318F',
+  ribbonHighlight: '#8354AC',
+  ribbonPeak: '#B083CC',
+  /** Dark Slate primary interactive accent harmonized with the logo ribbon (H=266-272°). */
+  accentDark: '#9D6EDB',
+  /** Warm Lab Paper primary interactive accent sampled straight from the mid-ribbon. */
+  accentLight: '#64318F',
+} as const;
+
+export const DEFAULT_ACCENT_HEX = LOGO_PALETTE.accentDark;
+
+/**
+ * Interactive accent presets. Red/coral is intentionally excluded — it is reserved
+ * strictly for post-submit incorrect answers, errors, and leech alerts.
+ */
 export const ACCENT_PRESETS = [
-  { label: 'Crimson', hex: '#ff5757' },
-  { label: 'Ice Blue', hex: '#57c1ff' },
-  { label: 'Emerald', hex: '#59d499' },
-  { label: 'Amber', hex: '#ffc533' },
-  { label: 'Violet', hex: '#a78bfa' },
-  { label: 'Silver', hex: '#d3d3d4' },
+  { label: 'Amethyst', hex: '#9d6edb' },
+  { label: 'Royal Violet', hex: '#8354ac' },
+  { label: 'Cobalt', hex: '#6b8cff' },
+  { label: 'Cerulean', hex: '#38bdf8' },
+  { label: 'Emerald', hex: '#4ade80' },
+  { label: 'Amber', hex: '#fbbf24' },
 ];
 
 export interface RGB {
@@ -18,13 +47,13 @@ export interface RGB {
   b: number;
 }
 
-export function normalizeHex(raw: string, fallback = '#ff5757'): string {
+export function normalizeHex(raw: string, fallback: string = DEFAULT_ACCENT_HEX): string {
   const cleaned = raw.trim().replace(/^#/, '');
   if (/^[0-9a-fA-F]{6}$/.test(cleaned)) return `#${cleaned.toLowerCase()}`;
   if (/^[0-9a-fA-F]{3}$/.test(cleaned)) {
     return `#${cleaned[0]}${cleaned[0]}${cleaned[1]}${cleaned[1]}${cleaned[2]}${cleaned[2]}`.toLowerCase();
   }
-  return fallback;
+  return fallback.toLowerCase();
 }
 
 export function hexToRgb(hex: string): RGB {
@@ -112,7 +141,7 @@ function hslToHex(h: number, s: number, l: number): string {
 
 export interface GuardedAccent {
   raw: string;
-  accent: string; // Safe for button fills & UI controls
+  accent: string; // Safe for button fills, active bars & UI controls (>= 3:1)
   accentText: string; // Safe text color on current surface (>= 4.5:1)
   accentFg: string; // Safe text color ON TOP of accent button fill (>= 4.5:1)
   adjusted: boolean;
@@ -122,18 +151,89 @@ export interface GuardedAccent {
 
 export const SURFACE_HEX = {
   dark: {
-    canvas: '#060709',
-    surface: '#0b0c10',
-    elevated: '#101216',
-    fg: '#07080a',
+    canvas: '#090B0E',
+    surface: '#101318',
+    elevated: '#151921',
+    textPrimary: '#F1F5F9',
+    textSecondary: '#94A3B8',
+    borderBase: '#232A36',
+    correct: '#4ADE80',
+    wrong: '#FB7185',
+    accent: LOGO_PALETTE.accentDark,
+    accentText: LOGO_PALETTE.ribbonPeak,
+    fg: '#090B0E',
   },
   light: {
-    canvas: '#eef0f3',
-    surface: '#ffffff',
-    elevated: '#f5f6f8',
-    fg: '#ffffff',
+    canvas: '#F4F3EF',
+    surface: '#FFFFFF',
+    elevated: '#ECEAE4',
+    textPrimary: '#111318',
+    textSecondary: '#525866',
+    borderBase: '#D8DCE3',
+    correct: '#15803D',
+    wrong: '#BE123C',
+    accent: LOGO_PALETTE.accentLight,
+    accentText: LOGO_PALETTE.accentLight,
+    fg: '#FFFFFF',
   },
 } as const;
+
+export interface ContrastAuditEntry {
+  theme: 'dark' | 'light';
+  pair: string;
+  fg: string;
+  bg: string;
+  ratio: number;
+  minRatio: number;
+  pass: boolean;
+}
+
+/**
+ * Verifies WCAG 2.1 contrast ratios for locked Dark Slate and Warm Lab Paper theme pairs.
+ */
+export function verifyThemeContrast(): ContrastAuditEntry[] {
+  const checks: Array<{
+    theme: 'dark' | 'light';
+    pair: string;
+    fg: string;
+    bg: string;
+    minRatio: number;
+  }> = [
+    // Dark Slate
+    { theme: 'dark', pair: 'primary on canvas', fg: SURFACE_HEX.dark.textPrimary, bg: SURFACE_HEX.dark.canvas, minRatio: 4.5 },
+    { theme: 'dark', pair: 'primary on surface', fg: SURFACE_HEX.dark.textPrimary, bg: SURFACE_HEX.dark.surface, minRatio: 4.5 },
+    { theme: 'dark', pair: 'primary on elevated', fg: SURFACE_HEX.dark.textPrimary, bg: SURFACE_HEX.dark.elevated, minRatio: 4.5 },
+    { theme: 'dark', pair: 'secondary on canvas', fg: SURFACE_HEX.dark.textSecondary, bg: SURFACE_HEX.dark.canvas, minRatio: 4.5 },
+    { theme: 'dark', pair: 'secondary on surface', fg: SURFACE_HEX.dark.textSecondary, bg: SURFACE_HEX.dark.surface, minRatio: 4.5 },
+    { theme: 'dark', pair: 'secondary on elevated', fg: SURFACE_HEX.dark.textSecondary, bg: SURFACE_HEX.dark.elevated, minRatio: 4.5 },
+    { theme: 'dark', pair: 'accent text on surface', fg: SURFACE_HEX.dark.accentText, bg: SURFACE_HEX.dark.surface, minRatio: 4.5 },
+    { theme: 'dark', pair: 'accent text on elevated', fg: SURFACE_HEX.dark.accentText, bg: SURFACE_HEX.dark.elevated, minRatio: 4.5 },
+    { theme: 'dark', pair: 'accent button fg', fg: SURFACE_HEX.dark.fg, bg: SURFACE_HEX.dark.accent, minRatio: 4.5 },
+    { theme: 'dark', pair: 'correct on surface', fg: SURFACE_HEX.dark.correct, bg: SURFACE_HEX.dark.surface, minRatio: 4.5 },
+    { theme: 'dark', pair: 'wrong on surface', fg: SURFACE_HEX.dark.wrong, bg: SURFACE_HEX.dark.surface, minRatio: 4.5 },
+    // Warm Lab Paper
+    { theme: 'light', pair: 'primary on canvas', fg: SURFACE_HEX.light.textPrimary, bg: SURFACE_HEX.light.canvas, minRatio: 4.5 },
+    { theme: 'light', pair: 'primary on surface', fg: SURFACE_HEX.light.textPrimary, bg: SURFACE_HEX.light.surface, minRatio: 4.5 },
+    { theme: 'light', pair: 'primary on elevated', fg: SURFACE_HEX.light.textPrimary, bg: SURFACE_HEX.light.elevated, minRatio: 4.5 },
+    { theme: 'light', pair: 'secondary on canvas', fg: SURFACE_HEX.light.textSecondary, bg: SURFACE_HEX.light.canvas, minRatio: 4.5 },
+    { theme: 'light', pair: 'secondary on surface', fg: SURFACE_HEX.light.textSecondary, bg: SURFACE_HEX.light.surface, minRatio: 4.5 },
+    { theme: 'light', pair: 'secondary on elevated', fg: SURFACE_HEX.light.textSecondary, bg: SURFACE_HEX.light.elevated, minRatio: 4.5 },
+    { theme: 'light', pair: 'accent text on surface', fg: SURFACE_HEX.light.accentText, bg: SURFACE_HEX.light.surface, minRatio: 4.5 },
+    { theme: 'light', pair: 'accent text on canvas', fg: SURFACE_HEX.light.accentText, bg: SURFACE_HEX.light.canvas, minRatio: 4.5 },
+    { theme: 'light', pair: 'accent button fg', fg: SURFACE_HEX.light.fg, bg: SURFACE_HEX.light.accent, minRatio: 4.5 },
+    { theme: 'light', pair: 'correct on canvas', fg: SURFACE_HEX.light.correct, bg: SURFACE_HEX.light.canvas, minRatio: 4.5 },
+    { theme: 'light', pair: 'wrong on canvas', fg: SURFACE_HEX.light.wrong, bg: SURFACE_HEX.light.canvas, minRatio: 4.5 },
+  ];
+
+  return checks.map((c) => {
+    const ratio = Number(contrastRatio(c.fg, c.bg).toFixed(2));
+    return {
+      ...c,
+      ratio,
+      pass: ratio >= c.minRatio,
+    };
+  });
+}
 
 export function computeGuardedAccent(rawHex: string, isDark: boolean): GuardedAccent {
   const raw = normalizeHex(rawHex);

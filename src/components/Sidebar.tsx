@@ -9,6 +9,7 @@ import {
   Compass,
   FileText,
   FolderPlus,
+  Globe,
   HardDrive,
   Inbox,
   Layers,
@@ -32,17 +33,23 @@ import { PromptDialog } from './ui/PromptDialog';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { OsmosisLogo } from './ui/OsmosisLogo';
 import { altModAriaLabel, altModLabel, getShortcutDigit } from '../core/platform';
-import { APP_RELEASE_LABEL, requestWelcomeTour } from '../core/version';
+import {
+  APP_RELEASE_LABEL,
+  VERSION_VISIBILITY_EVENT,
+  readHideVersion,
+  requestOpenChangelog,
+} from '../core/version';
 import { Z_DRAWER } from './ui/Portal';
 
 type NavEntry = { id: AppView; label: string; icon: React.ComponentType<{ className?: string }> };
 
 const BASE_NAV_ITEMS: NavEntry[] = [
   { id: 'dashboard', label: 'Overview', icon: LayoutDashboard },
-  { id: 'study', label: 'Study', icon: Play },
+  { id: 'study', label: 'Active session', icon: Play },
   { id: 'frq', label: 'FRQ Practice', icon: FileText },
   { id: 'flashcards', label: 'Key-Point Cards', icon: Layers },
   { id: 'library', label: 'Question Bank', icon: BookOpen },
+  { id: 'marketplace', label: 'Shared Library', icon: Globe },
   { id: 'insights', label: 'Knowledge Map', icon: Compass },
   { id: 'statistics', label: 'Statistics', icon: BarChart3 },
   { id: 'settings', label: 'Settings', icon: Settings },
@@ -67,7 +74,9 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
     themeMode,
     setThemeMode,
     user,
+    isOnline,
     syncStatus,
+    pendingMutationCount,
     openAuthModal,
     logoutAccount,
   } = useOsmosis();
@@ -76,9 +85,20 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
   const [createOpen, setCreateOpen] = useState(false);
   const [renameTarget, setRenameTarget] = useState<{ id: string; name: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
+  const [hideVersion, setHideVersion] = useState<boolean>(() => readHideVersion());
   const triggerRef = useRef<HTMLButtonElement>(null);
 
+  useEffect(() => {
+    const onVis = (e: Event) => {
+      const detail = (e as CustomEvent<{ hidden?: boolean }>).detail;
+      setHideVersion(Boolean(detail?.hidden));
+    };
+    window.addEventListener(VERSION_VISIBILITY_EVENT, onVis);
+    return () => window.removeEventListener(VERSION_VISIBILITY_EVENT, onVis);
+  }, []);
+
   const navItems = BASE_NAV_ITEMS.filter((item) => {
+    if (item.id === 'study') return Boolean(activeWorkspace.activeDraft) || view === 'study';
     if (item.id === 'frq') return activeWorkspace.settings.frqEnabled !== false;
     if (item.id === 'admin') return Boolean(user?.isAdmin);
     return true;
@@ -107,23 +127,25 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
     return () => window.removeEventListener('keydown', onKey);
   }, [setView, navItems]);
 
-  const syncLabel =
-    syncStatus === 'syncing'
-      ? 'Syncing...'
-      : syncStatus === 'synced'
-      ? 'Synced'
-      : syncStatus === 'offline'
-      ? 'Offline'
-      : 'Local guest';
+  const effectiveOffline = !isOnline || syncStatus === 'offline';
 
-  const SyncIcon =
-    syncStatus === 'syncing'
-      ? RefreshCw
-      : syncStatus === 'synced'
-      ? Cloud
-      : syncStatus === 'offline'
-      ? CloudOff
-      : HardDrive;
+  const syncLabel = effectiveOffline
+    ? pendingMutationCount > 0 && user
+      ? `Offline · ${pendingMutationCount} queued`
+      : 'Offline'
+    : syncStatus === 'syncing'
+    ? 'Syncing...'
+    : syncStatus === 'synced'
+    ? 'Synced'
+    : 'Local guest';
+
+  const SyncIcon = effectiveOffline
+    ? CloudOff
+    : syncStatus === 'syncing'
+    ? RefreshCw
+    : syncStatus === 'synced'
+    ? Cloud
+    : HardDrive;
 
   const content = (
     <div className="glass-chrome flex h-full flex-col text-[var(--text-primary)]">
@@ -135,19 +157,22 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
             onClick={() => handleNav('dashboard')}
             className="flex items-center gap-2.5 min-w-0 text-left transition-opacity hover:opacity-90"
           >
-            <OsmosisLogo size={24} className="shrink-0 text-[var(--text-primary)]" />
+            <OsmosisLogo size={28} className="shrink-0" />
             <span className="font-display text-[17px] font-semibold tracking-[-0.025em] truncate">
               Osmosis
             </span>
           </button>
-          <button
-            type="button"
-            onClick={requestWelcomeTour}
-            title="Replay welcome tour"
-            className="shrink-0 font-mono text-[10px] text-[var(--text-muted)] transition-colors hover:text-[var(--accent-text)]"
-          >
-            {APP_RELEASE_LABEL}
-          </button>
+          {!hideVersion && (
+            <button
+              type="button"
+              data-tour="version-trigger"
+              onClick={() => requestOpenChangelog('changelog')}
+              title="Open changelog, tours, and feedback"
+              className="shrink-0 font-mono text-[10px] text-[var(--text-muted)] transition-colors hover:text-[var(--accent-text)] whitespace-nowrap"
+            >
+              {APP_RELEASE_LABEL}
+            </button>
+          )}
         </div>
         <button
           type="button"
@@ -176,7 +201,7 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
                   : 'border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]/55 hover:text-[var(--text-primary)]'
               }`}
             >
-              <Icon className={`h-4 w-4 shrink-0 transition-colors ${active ? 'text-[var(--stripe-accent)]' : 'text-[var(--text-muted)] group-hover:text-[var(--text-secondary)]'}`} />
+              <Icon className={`h-4 w-4 shrink-0 transition-colors ${active ? 'text-[var(--accent-text)]' : 'text-[var(--text-muted)] group-hover:text-[var(--text-secondary)]'}`} />
               <span className="truncate">{label}</span>
               {id === 'study' && activeWorkspace.activeDraft ? (
                 <span className="ml-auto font-mono text-[11px] tabular-nums text-[var(--accent-text)]">
@@ -213,9 +238,19 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
             <div className="truncate text-[13px] font-medium text-[var(--text-primary)]">
               {activeWorkspace.name}
             </div>
-            <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-              <SyncIcon className={`h-3 w-3 shrink-0 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
-              <span className="truncate">{user ? user.displayName || user.email : syncLabel}</span>
+            <div
+              className={`flex items-center gap-1.5 text-[11px] ${
+                effectiveOffline ? 'text-[var(--state-learning)]' : 'text-[var(--text-muted)]'
+              }`}
+            >
+              <SyncIcon className={`h-3 w-3 shrink-0 ${!effectiveOffline && syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+              <span className="truncate">
+                {user
+                  ? effectiveOffline
+                    ? syncLabel
+                    : user.displayName || user.email
+                  : syncLabel}
+              </span>
             </div>
           </div>
           <ChevronsUpDown className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
@@ -413,7 +448,7 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
       {mobileOpen && (
         <div className="fixed inset-0 lg:hidden" style={{ zIndex: Z_DRAWER }}>
           <div
-            className="fixed inset-0 bg-black/65 backdrop-blur-[2px]"
+            className="fixed inset-0 bg-[var(--modal-scrim)]"
             aria-hidden="true"
             onClick={onCloseMobile}
           />

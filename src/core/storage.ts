@@ -36,6 +36,26 @@ export function createStarterWorkspace(name = 'Cell biology (starter)'): Workspa
   };
 }
 
+export function createBlankWorkspace(name = 'Untitled workspace'): Workspace {
+  const ts = new Date().toISOString();
+  return {
+    id: `ws-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    name,
+    settings: { ...DEFAULT_WORKSPACE_SETTINGS },
+    presets: [],
+    activeDraft: null,
+    achievements: {},
+    questions: [],
+    cards: [],
+    frqPrompts: [],
+    questionOverrides: {},
+    sessions: [],
+    checkpoints: [],
+    recoveryEvents: [],
+    updatedAt: ts,
+  };
+}
+
 // --- IndexedDB with localStorage fallback ---
 
 function openIdb(): Promise<IDBDatabase> {
@@ -156,8 +176,11 @@ export async function clearGuestData(): Promise<void> {
 // --- Signed-in Mirror & Offline Delta Retry Queue ---
 
 const MIRROR_WS_KEY = 'signed_in_workspaces_mirror';
+const CACHED_USER_KEY = 'signed_in_user_cache';
 const PENDING_MUTATIONS_KEY = 'pending_sync_mutations';
+const PENDING_WS_IDS_KEY = 'pending_workspace_ids';
 const LAST_SYNC_SEQ_KEY = 'last_sync_seq';
+const LAST_SYNCED_AT_KEY = 'last_synced_at';
 
 export async function saveCloudMirror(workspaces: Workspace[]): Promise<void> {
   try {
@@ -173,6 +196,22 @@ export async function loadCloudMirror(): Promise<Workspace[]> {
     return Array.isArray(ws) ? ws : [];
   } catch {
     return [];
+  }
+}
+
+export async function saveCachedUser(user: UserAccount | null): Promise<void> {
+  try {
+    await idbSet(CACHED_USER_KEY, user);
+  } catch {
+    // ignore
+  }
+}
+
+export async function loadCachedUser(): Promise<UserAccount | null> {
+  try {
+    return (await idbGet<UserAccount | null>(CACHED_USER_KEY)) ?? null;
+  } catch {
+    return null;
   }
 }
 
@@ -193,6 +232,23 @@ export async function savePendingMutations(list: import('./types').SyncMutation[
   }
 }
 
+export async function loadPendingWorkspaceIds(): Promise<string[]> {
+  try {
+    const list = await idbGet<string[]>(PENDING_WS_IDS_KEY);
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function savePendingWorkspaceIds(ids: string[]): Promise<void> {
+  try {
+    await idbSet(PENDING_WS_IDS_KEY, Array.from(new Set(ids)));
+  } catch {
+    // ignore
+  }
+}
+
 export async function loadLastSyncSeq(): Promise<number> {
   try {
     return Number((await idbGet<number>(LAST_SYNC_SEQ_KEY)) || 0);
@@ -207,6 +263,34 @@ export async function saveLastSyncSeq(seq: number): Promise<void> {
   } catch {
     // ignore
   }
+}
+
+export async function loadLastSyncedAt(): Promise<string | null> {
+  try {
+    const val = await idbGet<string>(LAST_SYNCED_AT_KEY);
+    return typeof val === 'string' && val ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveLastSyncedAt(iso: string | null): Promise<void> {
+  try {
+    await idbSet(LAST_SYNCED_AT_KEY, iso);
+  } catch {
+    // ignore
+  }
+}
+
+export async function clearCloudCache(): Promise<void> {
+  await Promise.all([
+    saveCloudMirror([]),
+    saveCachedUser(null),
+    savePendingMutations([]),
+    savePendingWorkspaceIds([]),
+    saveLastSyncSeq(0),
+    saveLastSyncedAt(null),
+  ]);
 }
 
 // --- Typed API Client (in-memory Bearer + HttpOnly SameSite=None cookie) ---

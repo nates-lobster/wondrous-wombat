@@ -6,11 +6,17 @@ import {
   Copy,
   Download,
   Link2,
+  Minus,
   Monitor,
   Moon,
+  Plus,
+  RefreshCw,
+  SlidersHorizontal,
   Sun,
   Trash2,
   Upload,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 import type {
   CreditLedgerEntry,
@@ -23,11 +29,27 @@ import type {
 import { RUN_COUNT_OPTIONS, STRICTNESS_PRESETS, resolveEffectiveConfig } from '../core/engine';
 import { ACCENT_PRESETS } from '../core/contrast';
 import { FLASHCARD_AUTHORING_SCHEMA, QUESTION_AUTHORING_SCHEMA } from '../core/seed';
-import { APP_RELEASE_CHANNEL, APP_RELEASE_LABEL, requestWelcomeTour } from '../core/version';
+import {
+  FileText,
+  MessageSquarePlus,
+  Search,
+} from 'lucide-react';
+import {
+  APP_RELEASE_CHANNEL,
+  APP_RELEASE_LABEL,
+  readHideVersion,
+  requestOpenChangelog,
+  requestUpdateTour,
+  requestWelcomeTour,
+  writeHideVersion,
+} from '../core/version';
+import { applyPWAUpdate, getPWAState, subscribePWAState } from '../core/pwa';
 import { api } from '../core/storage';
 import { useOsmosis } from '../context/OsmosisContext';
+import { PWAInstallButton } from './PWAInstallButton';
 import { useToast } from './ui/ToastProvider';
 import { ConfirmDialog } from './ui/ConfirmDialog';
+import { ReviewConfigGuideModal } from './ReviewConfigGuideModal';
 
 export function SettingsView() {
   const {
@@ -40,6 +62,11 @@ export function SettingsView() {
     updateWorkspaceSettings,
     mutateActiveWorkspace,
     user,
+    isOnline,
+    syncStatus,
+    pendingMutationCount,
+    lastSyncedAt,
+    syncNow,
     openAuthModal,
     logoutAccount,
     updateAccountProfile,
@@ -49,6 +76,12 @@ export function SettingsView() {
     smtpConfigured,
   } = useOsmosis();
   const { pushToast } = useToast();
+  const [pwaState, setPwaState] = useState(getPWAState);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [hideVersion, setHideVersion] = useState<boolean>(() => readHideVersion());
+  const [guideOpen, setGuideOpen] = useState(false);
+
+  useEffect(() => subscribePWAState(setPwaState), []);
 
   const [billingLoading, setBillingLoading] = useState(false);
   const [creditPacks, setCreditPacks] = useState<CreditPack[]>([]);
@@ -172,11 +205,11 @@ export function SettingsView() {
         <div>
           <h2 className="text-base font-semibold tracking-tight text-[var(--text-primary)]">Appearance</h2>
           <p className="text-xs text-[var(--text-muted)]">
-            Dark glass is default. Switch to light or system mode anytime; custom accents are contrast-checked automatically.
+            Dark Slate is default. Switch to Warm Lab Paper light mode or system preference anytime; accents are WCAG contrast-checked automatically.
           </p>
         </div>
 
-        <div className="grid grid-cols-3 gap-2 max-w-sm">
+        <div className="tactile-track grid grid-cols-3 gap-1 p-1 max-w-sm" role="group" aria-label="Appearance theme">
           {([
             { id: 'dark', label: 'Dark', Icon: Moon },
             { id: 'light', label: 'Light', Icon: Sun },
@@ -188,10 +221,10 @@ export function SettingsView() {
                 type="button"
                 aria-pressed={themeMode === id}
                 onClick={() => setThemeMode(id)}
-                className={`flex items-center justify-center gap-1.5 rounded-lg border py-2 text-sm font-medium transition-colors ${
+                className={`flex items-center justify-center gap-1.5 py-2 text-sm font-medium transition-colors ${
                   themeMode === id
-                    ? 'nav-item-active'
-                    : 'border-[var(--glass-line)] bg-[var(--bg-elevated)]/60 text-[var(--text-secondary)] hover:border-[var(--glass-line-hover)]'
+                    ? 'tactile-thumb-accent'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 <Icon className="h-4 w-4" />
@@ -203,7 +236,7 @@ export function SettingsView() {
 
         <div className="space-y-2.5 border-t border-[var(--border-hairline)] pt-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-sm font-medium text-[var(--text-secondary)]">Hero &amp; stripe accent</span>
+            <span className="text-sm font-medium text-[var(--text-secondary)]">Primary accent</span>
             <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
               Text contrast {guardedAccent.ratioOnSurface}:1 · Button {guardedAccent.buttonTextRatio}:1
             </span>
@@ -217,13 +250,11 @@ export function SettingsView() {
                   type="button"
                   onClick={() => setAccentColor(p.hex)}
                   aria-pressed={active}
-                  className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-                    active
-                      ? 'nav-item-active'
-                      : 'border-[var(--glass-line)] bg-[var(--bg-elevated)]/60 text-[var(--text-secondary)] hover:border-[var(--glass-line-hover)]'
+                  className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium transition-colors ${
+                    active ? 'tactile-thumb-accent' : 'btn-glass text-[var(--text-secondary)]'
                   }`}
                 >
-                  <span className="h-3 w-3 rounded-full border border-white/20" style={{ backgroundColor: p.hex }} />
+                  <span className="h-3 w-3 shrink-0 border border-[var(--border-strong)]" style={{ backgroundColor: p.hex }} />
                   {p.label}
                 </button>
               );
@@ -247,15 +278,28 @@ export function SettingsView() {
         </div>
       </section>
 
-      {/* Learning engine & strictness */}
+      {/* Learning engine & review pace — unified flat tactile rows */}
       <section className="glass-panel rounded-2xl p-5 sm:p-6 space-y-5">
-        <div>
-          <h2 className="text-base font-semibold tracking-tight text-[var(--text-primary)]">Learning engine &amp; defaults</h2>
-          <p className="text-xs text-[var(--text-muted)]">
-            Configure spaced repetition strictness, run size, and active study behavior for {activeWorkspace.name}.
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold tracking-tight text-[var(--text-primary)]">
+              Review schedule &amp; defaults
+            </h2>
+            <p className="text-xs text-[var(--text-muted)]">
+              Tune how spaced repetition schedules reviews and behaves during runs for {activeWorkspace.name}.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setGuideOpen(true)}
+            className="btn-primary inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium whitespace-nowrap"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            Guided setup
+          </button>
         </div>
 
+        {/* Pace presets */}
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
           {Object.values(STRICTNESS_PRESETS).map((preset) => (
             <button
@@ -270,199 +314,412 @@ export function SettingsView() {
                   leechThresholdOverride: null,
                 })
               }
-              className={`rounded-xl border p-3.5 text-left transition-colors ${
+              className={`p-3.5 text-left transition-colors ${
                 settings.strictnessPreset === preset.id
-                  ? 'border-[var(--stripe-accent)]/55 bg-[var(--accent-soft)]'
-                  : 'border-[var(--glass-line)] bg-[var(--bg-elevated)]/60 hover:border-[var(--glass-line-hover)]'
+                  ? 'tactile-thumb-accent'
+                  : 'glass-interactive'
               }`}
             >
-              <div className="text-sm font-semibold text-[var(--text-primary)]">{preset.label}</div>
-              <p className="mt-1 text-xs text-[var(--text-muted)]">{preset.description}</p>
+              <div className="text-sm font-semibold">{preset.label}</div>
+              <div className="mt-0.5 text-[11px] tabular-nums opacity-80">
+                {Math.round(preset.targetRetention * 100)}% target · {preset.passesToMaster} pass
+                {preset.passesToMaster === 1 ? '' : 'es'}
+              </div>
+              <p className="mt-1.5 text-xs opacity-80">{preset.description}</p>
             </button>
           ))}
         </div>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <label className="block text-sm font-medium text-[var(--text-secondary)]">
-            Default run length
-            <select
-              value={String(settings.defaultCount)}
-              onChange={(e) => {
-                const v = e.target.value;
-                updateWorkspaceSettings({ defaultCount: v === 'all' ? 'all' : (Number(v) as RunCountOption) });
-              }}
-              className="glass-input mt-1.5 w-full px-3 py-2 text-sm"
-            >
+        {/* Unified numeric & schedule rows */}
+        <div className="divide-y divide-[var(--border-hairline)] border border-[var(--border-base)] bg-[var(--bg-canvas)]/35">
+          {/* Default run length */}
+          <div className="flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-[var(--text-primary)]">Default run length</div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                Number of questions pre-selected when starting a study session.
+              </div>
+            </div>
+            <div className="tactile-track inline-flex shrink-0 flex-wrap gap-0.5 p-0.5">
               {RUN_COUNT_OPTIONS.map((opt) => (
-                <option key={String(opt.value)} value={String(opt.value)}>
-                  {opt.label}
-                </option>
+                <button
+                  key={String(opt.value)}
+                  type="button"
+                  aria-pressed={settings.defaultCount === opt.value}
+                  onClick={() =>
+                    updateWorkspaceSettings({ defaultCount: opt.value as RunCountOption })
+                  }
+                  className={`px-2.5 py-1 text-xs font-mono tabular-nums transition-colors ${
+                    settings.defaultCount === opt.value
+                      ? 'tactile-thumb-accent'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {opt.value === 'all' ? 'All' : opt.value}
+                </button>
               ))}
-            </select>
-          </label>
+            </div>
+          </div>
 
-          <label className="block text-sm font-medium text-[var(--text-secondary)]">
-            Idle auto-pause (seconds)
-            <input
-              type="number"
-              min={30}
-              max={600}
-              step={10}
-              value={settings.idleTimeoutSec}
-              onChange={(e) =>
-                updateWorkspaceSettings({
-                  idleTimeoutSec: Math.max(30, Math.min(600, Number(e.target.value) || 90)),
-                })
-              }
-              className="glass-input mt-1.5 w-full px-3 py-2 font-mono text-sm tabular-nums"
-            />
-          </label>
+          {/* Target recall */}
+          <div className="flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-[var(--text-primary)]">Target recall</div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                Higher values schedule reviews sooner (70%–98%).
+              </div>
+            </div>
+            <div className="tactile-track inline-flex shrink-0 items-center p-0.5">
+              <button
+                type="button"
+                aria-label="Decrease target recall"
+                onClick={() =>
+                  updateWorkspaceSettings({
+                    targetRetentionOverride:
+                      Math.max(70, Math.round(effectiveConfig.targetRetention * 100) - 2) / 100,
+                  })
+                }
+                className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+              <span className="min-w-[60px] text-center font-mono text-xs font-semibold tabular-nums text-[var(--text-primary)]">
+                {Math.round(effectiveConfig.targetRetention * 100)}%
+              </span>
+              <button
+                type="button"
+                aria-label="Increase target recall"
+                onClick={() =>
+                  updateWorkspaceSettings({
+                    targetRetentionOverride:
+                      Math.min(98, Math.round(effectiveConfig.targetRetention * 100) + 2) / 100,
+                  })
+                }
+                className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
 
-          <label className="block text-sm font-medium text-[var(--text-secondary)]">
-            Target retention ({Math.round(effectiveConfig.targetRetention * 100)}%)
-            <input
-              type="range"
-              min={70}
-              max={98}
-              value={Math.round(effectiveConfig.targetRetention * 100)}
-              onChange={(e) =>
-                updateWorkspaceSettings({ targetRetentionOverride: Number(e.target.value) / 100 })
-              }
-              className="mt-2 block w-full accent-[var(--stripe-accent)]"
-            />
-          </label>
+          {/* Known-question mix */}
+          <div className="flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-[var(--text-primary)]">Known-question mix</div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                Share of mastered questions sprinkled into Smart mix runs (0%–50%).
+              </div>
+            </div>
+            <div className="tactile-track inline-flex shrink-0 items-center p-0.5">
+              <button
+                type="button"
+                aria-label="Decrease known-question mix"
+                onClick={() =>
+                  updateWorkspaceSettings({ knownMixPct: Math.max(0, settings.knownMixPct - 5) })
+                }
+                className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+              <span className="min-w-[60px] text-center font-mono text-xs font-semibold tabular-nums text-[var(--text-primary)]">
+                {settings.knownMixPct}%
+              </span>
+              <button
+                type="button"
+                aria-label="Increase known-question mix"
+                onClick={() =>
+                  updateWorkspaceSettings({ knownMixPct: Math.min(50, settings.knownMixPct + 5) })
+                }
+                className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
 
-          <label className="block text-sm font-medium text-[var(--text-secondary)]">
-            Known-question mix ({settings.knownMixPct}%)
-            <input
-              type="range"
-              min={0}
-              max={50}
-              step={5}
-              value={settings.knownMixPct}
-              onChange={(e) => updateWorkspaceSettings({ knownMixPct: Number(e.target.value) })}
-              className="mt-2 block w-full accent-[var(--stripe-accent)]"
-            />
-          </label>
+          {/* Passes required to master */}
+          <div className="flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-[var(--text-primary)]">Passes to master</div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                Successful reviews required before an item becomes Mastered.
+              </div>
+            </div>
+            <div className="tactile-track inline-flex shrink-0 items-center p-0.5">
+              <button
+                type="button"
+                aria-label="Decrease passes to master"
+                onClick={() =>
+                  updateWorkspaceSettings({
+                    passesToMasterOverride: Math.max(1, effectiveConfig.passesToMaster - 1),
+                  })
+                }
+                className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+              <span className="min-w-[60px] text-center font-mono text-xs font-semibold tabular-nums text-[var(--text-primary)]">
+                {effectiveConfig.passesToMaster}
+              </span>
+              <button
+                type="button"
+                aria-label="Increase passes to master"
+                onClick={() =>
+                  updateWorkspaceSettings({
+                    passesToMasterOverride: Math.min(5, effectiveConfig.passesToMaster + 1),
+                  })
+                }
+                className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
 
-          <label className="block text-sm font-medium text-[var(--text-secondary)]">
-            Passes required to master
-            <input
-              type="number"
-              min={1}
-              max={5}
-              value={effectiveConfig.passesToMaster}
-              onChange={(e) =>
-                updateWorkspaceSettings({
-                  passesToMasterOverride: Math.max(1, Math.min(5, Number(e.target.value) || 2)),
-                })
-              }
-              className="glass-input mt-1.5 w-full px-3 py-2 font-mono text-sm tabular-nums"
-            />
-          </label>
+          {/* Leech threshold */}
+          <div className="flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-[var(--text-primary)]">Leech threshold</div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                Lapses before Osmosis highlights a stubbornly missed item.
+              </div>
+            </div>
+            <div className="tactile-track inline-flex shrink-0 items-center p-0.5">
+              <button
+                type="button"
+                aria-label="Decrease leech threshold"
+                onClick={() =>
+                  updateWorkspaceSettings({
+                    leechThresholdOverride: Math.max(2, effectiveConfig.leechThreshold - 1),
+                  })
+                }
+                className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+              <span className="min-w-[60px] text-center font-mono text-xs font-semibold tabular-nums text-[var(--text-primary)]">
+                {effectiveConfig.leechThreshold}
+              </span>
+              <button
+                type="button"
+                aria-label="Increase leech threshold"
+                onClick={() =>
+                  updateWorkspaceSettings({
+                    leechThresholdOverride: Math.min(10, effectiveConfig.leechThreshold + 1),
+                  })
+                }
+                className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
 
-          <label className="block text-sm font-medium text-[var(--text-secondary)]">
-            Leech threshold (lapses)
-            <input
-              type="number"
-              min={2}
-              max={10}
-              value={effectiveConfig.leechThreshold}
-              onChange={(e) =>
-                updateWorkspaceSettings({
-                  leechThresholdOverride: Math.max(2, Math.min(10, Number(e.target.value) || 4)),
-                })
-              }
-              className="glass-input mt-1.5 w-full px-3 py-2 font-mono text-sm tabular-nums"
-            />
-          </label>
+          {/* Idle auto-pause */}
+          <div className="flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-[var(--text-primary)]">Idle auto-pause</div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                Pause the session timer automatically after inactivity.
+              </div>
+            </div>
+            <div className="tactile-track inline-flex shrink-0 items-center p-0.5">
+              <button
+                type="button"
+                aria-label="Decrease idle auto-pause"
+                onClick={() =>
+                  updateWorkspaceSettings({
+                    idleTimeoutSec: Math.max(30, settings.idleTimeoutSec - 15),
+                  })
+                }
+                className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+              <span className="min-w-[60px] text-center font-mono text-xs font-semibold tabular-nums text-[var(--text-primary)]">
+                {settings.idleTimeoutSec}s
+              </span>
+              <button
+                type="button"
+                aria-label="Increase idle auto-pause"
+                onClick={() =>
+                  updateWorkspaceSettings({
+                    idleTimeoutSec: Math.min(600, settings.idleTimeoutSec + 15),
+                  })
+                }
+                className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
 
-          <label className="block text-sm font-medium text-[var(--text-secondary)]">
-            Target exam date (optional)
-            <input
-              type="date"
-              value={settings.targetExamDate || settings.examDate || ''}
-              onChange={(e) => {
-                const v = e.target.value || null;
-                updateWorkspaceSettings({ targetExamDate: v, examDate: v });
-              }}
-              className="glass-input mt-1.5 w-full px-3 py-2 font-mono text-sm"
-            />
-          </label>
+          {/* Reading speed baseline */}
+          <div className="flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-[var(--text-primary)]">Reading speed baseline</div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                Used to normalize answer timing for stem length.{' '}
+                <button
+                  type="button"
+                  onClick={() => setGuideOpen(true)}
+                  className="font-medium text-[var(--accent-text)] hover:underline"
+                >
+                  Measure mine
+                </button>
+              </div>
+            </div>
+            <div className="tactile-track inline-flex shrink-0 items-center p-0.5">
+              <button
+                type="button"
+                aria-label="Decrease reading speed"
+                onClick={() =>
+                  updateWorkspaceSettings({
+                    baselineWpm: Math.max(80, (settings.baselineWpm ?? 220) - 10),
+                  })
+                }
+                className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+              <span className="min-w-[72px] text-center font-mono text-xs font-semibold tabular-nums text-[var(--text-primary)]">
+                {settings.baselineWpm ?? 220} wpm
+              </span>
+              <button
+                type="button"
+                aria-label="Increase reading speed"
+                onClick={() =>
+                  updateWorkspaceSettings({
+                    baselineWpm: Math.min(500, (settings.baselineWpm ?? 220) + 10),
+                  })
+                }
+                className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
 
-          <label className="block text-sm font-medium text-[var(--text-secondary)]">
-            Reading speed baseline (WPM)
-            <input
-              type="number"
-              min={80}
-              max={500}
-              step={10}
-              value={settings.baselineWpm ?? 220}
-              onChange={(e) =>
-                updateWorkspaceSettings({
-                  baselineWpm: Math.max(80, Math.min(500, Number(e.target.value) || 220)),
-                })
-              }
-              className="glass-input mt-1.5 w-full px-3 py-2 font-mono text-sm tabular-nums"
-            />
-          </label>
-        </div>
+          {/* Target exam date */}
+          <div className="flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-[var(--text-primary)]">Target exam date</div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                Optional countdown anchor for this workspace.
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <input
+                type="date"
+                aria-label="Target exam date"
+                value={settings.targetExamDate || settings.examDate || ''}
+                onChange={(e) => {
+                  const v = e.target.value || null;
+                  updateWorkspaceSettings({ targetExamDate: v, examDate: v });
+                }}
+                className="glass-input h-8 px-2.5 font-mono text-xs"
+              />
+              {(settings.targetExamDate || settings.examDate) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateWorkspaceSettings({ targetExamDate: null, examDate: null })
+                  }
+                  className="btn-glass h-8 px-2.5 text-[11px]"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
 
-        <div className="flex flex-wrap gap-5 border-t border-[var(--border-hairline)] pt-4 text-sm text-[var(--text-secondary)]">
-          <label className="inline-flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={settings.confidenceEnabled}
-              onChange={(e) => updateWorkspaceSettings({ confidenceEnabled: e.target.checked })}
-              className="h-4 w-4 accent-[var(--stripe-accent)]"
-            />
-            Optional confidence rating
-          </label>
-          <label className="inline-flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={settings.smartConfidenceFade !== false}
-              onChange={(e) => updateWorkspaceSettings({ smartConfidenceFade: e.target.checked })}
-              className="h-4 w-4 accent-[var(--stripe-accent)]"
-            />
-            Smart confidence fade-out
-          </label>
-          <label className="inline-flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={Boolean(settings.blindRecallDefault)}
-              onChange={(e) => updateWorkspaceSettings({ blindRecallDefault: e.target.checked })}
-              className="h-4 w-4 accent-[var(--stripe-accent)]"
-            />
-            Default to Blind Recall
-          </label>
-          <label className="inline-flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={settings.frqEnabled !== false}
-              onChange={(e) => updateWorkspaceSettings({ frqEnabled: e.target.checked })}
-              className="h-4 w-4 accent-[var(--stripe-accent)]"
-            />
-            Enable FRQ Synthesis mode
-          </label>
-          <label className="inline-flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={settings.shuffleOptions}
-              onChange={(e) => updateWorkspaceSettings({ shuffleOptions: e.target.checked })}
-              className="h-4 w-4 accent-[var(--stripe-accent)]"
-            />
-            Shuffle answer options
-          </label>
-          <label className="inline-flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={settings.rotateVariants}
-              onChange={(e) => updateWorkspaceSettings({ rotateVariants: e.target.checked })}
-              className="h-4 w-4 accent-[var(--stripe-accent)]"
-            />
-            Rotate question variants
-          </label>
+          {/* Uniform On/Off behavior rows */}
+          {(
+            [
+              {
+                key: 'confidenceEnabled',
+                label: 'Confidence rating',
+                desc: 'Ask Guess / Unsure / Sure before revealing the answer.',
+                value: settings.confidenceEnabled,
+                onChange: (v: boolean) => updateWorkspaceSettings({ confidenceEnabled: v }),
+              },
+              {
+                key: 'smartConfidenceFade',
+                label: 'Smart confidence fade-out',
+                desc: 'Skip the prompt once your recall confidence stabilizes.',
+                value: settings.smartConfidenceFade !== false,
+                onChange: (v: boolean) => updateWorkspaceSettings({ smartConfidenceFade: v }),
+              },
+              {
+                key: 'blindRecallDefault',
+                label: 'Default to Blind Recall',
+                desc: 'Cover answer choices until you try recalling first.',
+                value: Boolean(settings.blindRecallDefault),
+                onChange: (v: boolean) => updateWorkspaceSettings({ blindRecallDefault: v }),
+              },
+              {
+                key: 'frqEnabled',
+                label: 'FRQ Synthesis mode',
+                desc: 'Include free-response prompts with rubric grading.',
+                value: settings.frqEnabled !== false,
+                onChange: (v: boolean) => updateWorkspaceSettings({ frqEnabled: v }),
+              },
+              {
+                key: 'shuffleOptions',
+                label: 'Shuffle answer options',
+                desc: 'Randomize choice order on every attempt.',
+                value: settings.shuffleOptions,
+                onChange: (v: boolean) => updateWorkspaceSettings({ shuffleOptions: v }),
+              },
+              {
+                key: 'rotateVariants',
+                label: 'Rotate question variants',
+                desc: 'Alternate phrasing when the same concept returns.',
+                value: settings.rotateVariants,
+                onChange: (v: boolean) => updateWorkspaceSettings({ rotateVariants: v }),
+              },
+            ] as const
+          ).map((toggle) => (
+            <div
+              key={toggle.key}
+              className="flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-[var(--text-primary)]">{toggle.label}</div>
+                <div className="text-[11px] text-[var(--text-muted)]">{toggle.desc}</div>
+              </div>
+              <div
+                className="tactile-track inline-flex shrink-0 gap-0.5 p-0.5"
+                role="group"
+                aria-label={toggle.label}
+              >
+                <button
+                  type="button"
+                  aria-pressed={!toggle.value}
+                  onClick={() => toggle.onChange(false)}
+                  className={`px-3 py-1 text-xs font-medium transition-colors ${
+                    !toggle.value
+                      ? 'tactile-thumb-accent'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Off
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={toggle.value}
+                  onClick={() => toggle.onChange(true)}
+                  className={`px-3 py-1 text-xs font-medium transition-colors ${
+                    toggle.value
+                      ? 'tactile-thumb-accent'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  On
+                </button>
+              </div>
+            </div>
+          ))}
         </div>
       </section>
 
@@ -499,6 +756,102 @@ export function SettingsView() {
             <Copy className="h-3.5 w-3.5" />
             Copy card schema
           </button>
+        </div>
+      </section>
+
+      {/* Offline support & standalone install */}
+      <section className="glass-panel rounded-2xl p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold tracking-tight text-[var(--text-primary)]">
+              Offline &amp; app install
+            </h2>
+            <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+              Your app shell and study data stay cached locally in IndexedDB so Osmosis opens and saves reviews with zero internet connection. Changes sync across tabs automatically.
+            </p>
+          </div>
+          <PWAInstallButton />
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="rounded-xl border border-[var(--glass-line)] bg-[var(--bg-canvas)]/45 p-3.5">
+            <div className="text-[11px] text-[var(--text-muted)]">Connection</div>
+            <div className="mt-1 flex items-center gap-1.5 text-sm font-medium text-[var(--text-primary)]">
+              {isOnline ? (
+                <>
+                  <Wifi className="h-3.5 w-3.5 text-[var(--state-mastered)]" />
+                  Online
+                </>
+              ) : (
+                <>
+                  <WifiOff className="h-3.5 w-3.5 text-[var(--state-learning)]" />
+                  Offline
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-[var(--glass-line)] bg-[var(--bg-canvas)]/45 p-3.5">
+            <div className="text-[11px] text-[var(--text-muted)]">App shell cache</div>
+            <div className="mt-1 text-sm font-medium text-[var(--text-primary)]">
+              {pwaState.offlineReady
+                ? 'Ready offline'
+                : pwaState.registered
+                ? 'Service worker active'
+                : pwaState.supported
+                ? 'Preparing cache...'
+                : 'Browser storage only'}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-[var(--glass-line)] bg-[var(--bg-canvas)]/45 p-3.5">
+            <div className="text-[11px] text-[var(--text-muted)]">Pending sync queue</div>
+            <div className="mt-1 font-mono text-sm font-medium tabular-nums text-[var(--text-primary)]">
+              {user ? `${pendingMutationCount} update${pendingMutationCount === 1 ? '' : 's'}` : 'Local guest mode'}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-3.5 text-xs text-[var(--text-muted)]">
+          <span>
+            {user
+              ? lastSyncedAt
+                ? `Last synced ${new Date(lastSyncedAt).toLocaleString()}`
+                : syncStatus === 'offline'
+                ? 'Waiting for connection to sync'
+                : 'Not synced yet'
+              : 'Guest data is stored locally on this device.'}
+          </span>
+          <div className="flex items-center gap-2">
+            {pwaState.needRefresh && (
+              <button
+                type="button"
+                onClick={() => void applyPWAUpdate()}
+                className="btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--text-primary)]"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Reload update
+              </button>
+            )}
+            {user && (
+              <button
+                type="button"
+                disabled={syncBusy || !isOnline}
+                onClick={async () => {
+                  setSyncBusy(true);
+                  try {
+                    await syncNow();
+                  } finally {
+                    setSyncBusy(false);
+                  }
+                }}
+                className="btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncBusy ? 'animate-spin' : ''}`} />
+                {syncBusy ? 'Syncing...' : 'Sync now'}
+              </button>
+            )}
+          </div>
         </div>
       </section>
 
@@ -789,24 +1142,66 @@ export function SettingsView() {
         )}
       </section>
 
-      {/* Release & Walkthrough */}
-      <section className="glass-panel flex flex-wrap items-center justify-between gap-4 rounded-2xl p-5 sm:p-6">
-        <div>
-          <h2 className="text-base font-semibold tracking-tight text-[var(--text-primary)]">
-            Osmosis {APP_RELEASE_LABEL}
-          </h2>
-          <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-            {APP_RELEASE_CHANNEL} release. Replay the interactive tour anytime, or use the Feedback button to report bugs and ideas.
-          </p>
+      {/* Release, Changelog, Tours & Feedback */}
+      <section className="glass-panel rounded-2xl p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="text-base font-semibold tracking-tight text-[var(--text-primary)]">
+              Release &amp; changelog · <span className="font-mono">{APP_RELEASE_LABEL}</span>
+            </h2>
+            <p className="text-xs text-[var(--text-muted)]">
+              {APP_RELEASE_CHANNEL} build. View release notes, replay walkthroughs, or send feedback inside the Changelog modal.
+            </p>
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)] shrink-0">
+            <input
+              type="checkbox"
+              checked={hideVersion}
+              onChange={(e) => {
+                const next = e.target.checked;
+                setHideVersion(next);
+                writeHideVersion(next);
+              }}
+              className="h-4 w-4 accent-[var(--stripe-accent)]"
+            />
+            Hide version number in sidebar
+          </label>
         </div>
-        <button
-          type="button"
-          onClick={requestWelcomeTour}
-          className="btn-glass inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-        >
-          <Compass className="h-3.5 w-3.5" />
-          Replay walkthrough
-        </button>
+
+        <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-hairline)] pt-4">
+          <button
+            type="button"
+            onClick={() => requestOpenChangelog('changelog')}
+            className="btn-primary inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium whitespace-nowrap"
+          >
+            <FileText className="h-3.5 w-3.5" />
+            Open changelog
+          </button>
+          <button
+            type="button"
+            onClick={() => requestOpenChangelog('feedback')}
+            className="btn-glass inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] whitespace-nowrap"
+          >
+            <MessageSquarePlus className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+            Send feedback
+          </button>
+          <button
+            type="button"
+            onClick={requestUpdateTour}
+            className="btn-glass inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] whitespace-nowrap"
+          >
+            <Search className="h-3.5 w-3.5" />
+            Show me what&apos;s new
+          </button>
+          <button
+            type="button"
+            onClick={requestWelcomeTour}
+            className="btn-glass inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] whitespace-nowrap"
+          >
+            <Compass className="h-3.5 w-3.5" />
+            Replay onboarding
+          </button>
+        </div>
       </section>
 
       <ConfirmDialog
@@ -840,6 +1235,17 @@ export function SettingsView() {
           setPendingBackup(null);
         }}
         onCancel={() => setPendingBackup(null)}
+      />
+
+      <ReviewConfigGuideModal
+        open={guideOpen}
+        onClose={() => setGuideOpen(false)}
+        settings={settings}
+        workspaceName={activeWorkspace.name}
+        onApply={(patch) => {
+          updateWorkspaceSettings(patch);
+          pushToast('Review settings updated from guided setup', 'success');
+        }}
       />
     </div>
   );

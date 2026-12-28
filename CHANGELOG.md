@@ -1,0 +1,42 @@
+# Osmosis Changelog
+
+All notable changes to Osmosis are logged here. This file is parsed directly by the in-app **Changelog & Feedback** viewer so users always see accurate release notes after an update.
+
+## [0.2.0-alpha] - 2026-12-27
+Title: Tabletop decks, fullscreen spreadsheet, guided setup, and Shared Library draft
+
+### Added
+- **In-app Changelog & Update Tour**: Clicking the version number in the sidebar opens the Changelog modal. First-time visitors get the full onboarding walkthrough; returning visitors after an update see release notes and can launch **Show me what's new**.
+- **Show/Hide Version Toggle**: Control whether the version label appears in the sidebar under **Settings -> Release & Changelog**.
+- **Mini Osmosis Screen Picker**: Inside Feedback, navigate an interactive page tree with a live scaled wireframe preview of any Osmosis window to attach screen context or jump straight there and capture it.
+- **Fullscreen Spreadsheet Popout (MCQ & FRQ)**: Switch between **Grouped** and **Spreadsheet** modes in Question Bank to open a full-window database overlay with an **MCQ | FRQ** switcher, compact single-row `fx` formula bar, `Arrow`/`Tab`/`Enter`/`Escape` cell navigation, column letter headers, search/chapter filtering, `+ Add row`, undo, duplicate, bulk delete, and CSV export.
+- **Guided Review Setup & WPM Calibration**: Added an interactive step-by-step setup wizard in **Settings -> Review schedule & defaults** that explains each choice in plain language and includes a live timed reading passage to measure your natural WPM.
+- **Overview Deck Hover Navigation**: Hovering or focusing the Daily Key Points deck on Overview captures `←`, `→`, and `Space` so you can cycle cards directly without clicking buttons.
+- **Shared Library (Draft Marketplace)**: Added a new **Shared Library** page to prepare selective workspace shares (pick exact MCQs, key-point cards, FRQs, figure crops, and chapters to share or hold back), toggle private vs. public draft visibility, and model creator compensation (150%–200% credit payback target plus post-payback commission split). Public catalog sync and token checkout are planned server-side features.
+
+### Changed
+- **Warm Cream Chiseled Light Mode**: Replaced the harsh pure-white Light Mode surfaces with a softer warm cream/parchment palette, tinted chrome rails, stronger bottom-right bevel edges, and deeper tactile shadows for clearer 3D hierarchy.
+- **Daily Key Points Hero Deck**: Replaced the Overview diffusion diagram with an interactive cycling flashcard stack of daily key points right in the hero area, freeing up space on the Overview page.
+- **Key-Point Cards Tabletop Flow**: Simplified away the confusing "Key points vs. Topic briefs" split. Opening Key-Point Cards now lays out each chapter as a stacked deck on a table: pick a chapter, choose topics from its menu, then review one-sided cards Quizlet-style (`←` Still learning, `Space` Cycle, `→` Learned), ending with options to review missed cards, pick more topics, or drill that chapter's questions.
+- **Full Off-Screen Card Animations**: Key-Point Cards pull completely off the left/right edges of the screen (`←` / `→`) or tuck downward (`Space`) with the next card rising from the stack. Advancing to the next question in the Study Runner slides the completed question card off to the left.
+- **Blank New Workspaces**: Creating a new workspace now starts completely empty instead of cloning the Cell biology starter data.
+- **Unified Review Schedule Settings**: Standardized all rows in **Settings -> Review schedule & defaults** to use matching tactile segmented tracks, `- / +` steppers, and uniform On/Off switches instead of mixed native inputs.
+- **Changelog Labels & Icon**: Renamed **What moved tour** to **Show me what's new** with a magnifying-glass icon and renamed **Recent notes** to **Submitted feedback**.
+
+### Moved
+- **Feedback Button -> Changelog Area**: Removed the floating bottom-right Feedback button. Send feedback and view **Submitted feedback** inside the **Changelog & Feedback** modal (click the version number in the sidebar, or open **Settings -> Release & Changelog**).
+- **Window Screen Share -> Mini Osmosis Navigator**: Replaced the unreliable browser Window capture button with the built-in Mini Osmosis window picker and page tree.
+
+### Fixed
+- **MCQ Next-Question Answer Flash**: Cleared per-question feedback and phase synchronously before advancing the study cursor and keyed reveal styling to the active question, eliminating the brief green/red highlight flash on the next question.
+- **Spreadsheet Sticky `#` Column Bleed**: Made the pinned row number (`#`) column and header fully opaque so scrolled cells no longer show through underneath it.
+- **Smoother Scrolling**: Enabled smooth scroll behavior and contained overscroll inside dialogs (including the Changelog viewer) so scrolling feels steady instead of sudden or jerky.
+
+## [0.1.0-alpha.1] - 2026-12-10
+Title: Initial alpha release
+
+### Added
+- Adaptive spaced-repetition study runner with confidence ratings, blind recall, and leech tracking.
+- Free-Response (FRQ) practice with atomic self-graded rubric claims.
+- Question Bank with JSON imports, copyable prompt guides, variant packs, and PDF ingestion.
+- Key-Point Cards, Knowledge Map, Statistics, offline IndexedDB caching, and optional cloud sync.

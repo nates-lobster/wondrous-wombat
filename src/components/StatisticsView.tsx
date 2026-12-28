@@ -189,7 +189,7 @@ export function StatisticsView() {
         <section className="glass-panel rounded-2xl p-5 flex flex-col justify-between">
           <div>
             <h3 className="text-sm font-semibold text-[var(--text-primary)]">Mastery stage distribution</h3>
-            <div className="mt-4 flex h-3 w-full overflow-hidden rounded-full bg-[var(--border-hairline)]">
+            <div className="mt-4 flex h-3 w-full overflow-hidden border border-[var(--border-base)] bg-[var(--bg-canvas)]">
               {STAGES.map(({ id, colorVar }) => {
                 const count = stats.stageCounts[id];
                 if (!count) return null;

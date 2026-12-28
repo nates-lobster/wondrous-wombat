@@ -26,7 +26,7 @@ export function initSchemaAndMigrate(db: DatabaseSync): void {
       password_hash TEXT NOT NULL,
       display_name TEXT NOT NULL,
       theme_mode TEXT NOT NULL DEFAULT 'dark',
-      accent_color TEXT NOT NULL DEFAULT '#ff5757',
+      accent_color TEXT NOT NULL DEFAULT '#9d6edb',
       role TEXT NOT NULL DEFAULT 'user',
       email_verified_at_utc TEXT,
       created_at_utc TEXT NOT NULL,

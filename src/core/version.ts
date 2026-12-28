@@ -1,16 +1,111 @@
 /**
- * Semantic release version metadata (SemVer 2.0.0) for Osmosis.
- * Incrementing APP_VERSION automatically surfaces the updated alpha walkthrough once.
+ * Release version metadata for Osmosis.
+ * Bumping APP_VERSION automatically surfaces the Changelog + Update Tour once
+ * for returning users while keeping the initial Onboarding Tour for first-time users.
+ *
+ * Every user-facing addition, change, move, or fix should be logged in /CHANGELOG.md.
  */
-export const APP_VERSION = '0.1.0-alpha.1';
+export const APP_VERSION = '0.2.0-alpha';
 export const APP_RELEASE_CHANNEL = 'Alpha';
 export const APP_RELEASE_LABEL = `v${APP_VERSION}`;
 
-export const TOUR_STORAGE_KEY = `osmosis:tour_seen:${APP_VERSION}`;
+export const ONBOARDING_SEEN_KEY = 'osmosis:onboarding_seen';
+export const LAST_SEEN_VERSION_KEY = 'osmosis:last_seen_version';
+export const HIDE_VERSION_KEY = 'osmosis:hide_version';
+
 export const TOUR_REPLAY_EVENT = 'osmosis:replay-tour';
+export const UPDATE_TOUR_EVENT = 'osmosis:update-tour';
+export const OPEN_CHANGELOG_EVENT = 'osmosis:open-changelog';
+export const VERSION_VISIBILITY_EVENT = 'osmosis:version-visibility';
+
+export type ChangelogTab = 'changelog' | 'feedback' | 'notes';
+
+export function hasLegacyTourSeen(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith('osmosis:tour_seen:')) {
+        if (window.localStorage.getItem(k) === '1') return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+export function readOnboardingSeen(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (window.localStorage.getItem(ONBOARDING_SEEN_KEY) === '1') return true;
+    return hasLegacyTourSeen();
+  } catch {
+    return false;
+  }
+}
+
+export function writeOnboardingSeen(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(ONBOARDING_SEEN_KEY, '1');
+    window.localStorage.setItem(LAST_SEEN_VERSION_KEY, APP_VERSION);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function readLastSeenVersion(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem(LAST_SEEN_VERSION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function writeLastSeenVersion(version: string = APP_VERSION): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LAST_SEEN_VERSION_KEY, version);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function readHideVersion(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(HIDE_VERSION_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function writeHideVersion(hidden: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(HIDE_VERSION_KEY, hidden ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
+  window.dispatchEvent(new CustomEvent(VERSION_VISIBILITY_EVENT, { detail: { hidden } }));
+}
 
 export function requestWelcomeTour(): void {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(TOUR_REPLAY_EVENT));
+  }
+}
+
+export function requestUpdateTour(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(UPDATE_TOUR_EVENT));
+  }
+}
+
+export function requestOpenChangelog(tab: ChangelogTab = 'changelog'): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(OPEN_CHANGELOG_EVENT, { detail: { tab } }));
   }
 }

@@ -51,20 +51,37 @@ import {
   selectQuestionsForRun,
   updateBaselineWpm,
 } from '../core/engine';
-import { computeGuardedAccent, type GuardedAccent } from '../core/contrast';
+import {
+  computeGuardedAccent,
+  DEFAULT_ACCENT_HEX,
+  LOGO_PALETTE,
+  type GuardedAccent,
+} from '../core/contrast';
 import {
   api,
+  clearCloudCache,
   clearGuestData,
+  createBlankWorkspace,
   createStarterWorkspace,
+  loadCachedUser,
   loadCloudMirror,
   loadGuestData,
+  loadLastSyncedAt,
+  loadLastSyncSeq,
   loadPendingMutations,
+  loadPendingWorkspaceIds,
+  saveCachedUser,
   saveCloudMirror,
   saveGuestData,
+  saveLastSyncedAt,
   saveLastSyncSeq,
   savePendingMutations,
+  savePendingWorkspaceIds,
   setAuthToken,
 } from '../core/storage';
+import { applyRemoteDeltas, mergeWorkspaceLists } from '../core/syncMerge';
+import { SyncChannel } from '../core/syncChannel';
+import { useOnlineStatus } from '../core/useOnlineStatus';
 import { useToast } from '../components/ui/ToastProvider';
 
 const THEME_KEY = 'osmosis-theme-mode';
@@ -105,12 +122,16 @@ interface OsmosisContextValue {
 
   // Auth & Sync
   user: UserAccount | null;
+  isOnline: boolean;
   syncStatus: SyncStatus;
+  lastSyncedAt: string | null;
+  syncConflictCount: number;
   smtpConfigured: boolean;
   geminiConfigured: boolean;
   stripeConfigured: boolean;
   pendingMergeWorkspaces: Workspace[] | null;
   pendingMutationCount: number;
+  syncNow: () => Promise<void>;
   authModalOpen: boolean;
   authModalMode: 'login' | 'register';
   openAuthModal: (mode?: 'login' | 'register') => void;
@@ -262,19 +283,28 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
   const [accentColor, setAccentColorState] = useState<string>(() => {
     try {
       const saved = localStorage.getItem(ACCENT_KEY);
-      if (saved && /^#[0-9a-fA-F]{6}$/.test(saved)) return saved;
+      if (saved && /^#[0-9a-fA-F]{6}$/.test(saved)) {
+        // Migrate legacy crimson default to the logo-extracted Amethyst palette
+        if (saved.toLowerCase() === '#ff5757' || saved.toLowerCase() === '#ff6161') {
+          return DEFAULT_ACCENT_HEX;
+        }
+        return saved;
+      }
     } catch {
       // ignore
     }
-    return '#ff5757';
+    return DEFAULT_ACCENT_HEX;
   });
 
   const isDark = themeMode === 'dark' || (themeMode === 'system' && systemPrefersDark);
   const guardedAccent = useMemo(() => computeGuardedAccent(accentColor, isDark), [accentColor, isDark]);
 
   // Auth & sync state
+  const isOnline = useOnlineStatus();
   const [user, setUser] = useState<UserAccount | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('local');
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [syncConflictCount, setSyncConflictCount] = useState(0);
   const [smtpConfigured, setSmtpConfigured] = useState(false);
   const [geminiConfigured, setGeminiConfigured] = useState(false);
   const [stripeConfigured, setStripeConfigured] = useState(false);
@@ -299,13 +329,17 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
 
   const syncTimersRef = useRef<Map<string, number>>(new Map());
   const pendingMutationsRef = useRef<SyncMutation[]>([]);
+  const pendingWorkspaceIdsRef = useRef<Set<string>>(new Set());
   const flushingMutationsRef = useRef(false);
+  const syncChannelRef = useRef<SyncChannel | null>(null);
   const workspacesRef = useRef<Workspace[]>(workspaces);
   workspacesRef.current = workspaces;
   const userRef = useRef<UserAccount | null>(user);
   userRef.current = user;
   const activeWsIdRef = useRef<string>(activeWorkspaceId);
   activeWsIdRef.current = activeWorkspaceId;
+  const viewRef = useRef<AppView>(view);
+  viewRef.current = view;
 
   // Listen to hash changes for #/share/:token
   useEffect(() => {
@@ -322,19 +356,42 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
     return () => mq.removeEventListener('change', handler);
   }, []);
 
-  // Apply .dark class and guarded Raycast accent CSS vars to :root
+  // Apply .dark class, data-theme attribute, meta theme-color, and logo-matched accent CSS vars
   useEffect(() => {
     const root = document.documentElement;
     root.classList.toggle('dark', isDark);
-    root.style.setProperty('--stripe-accent', guardedAccent.raw);
-    root.style.setProperty('--accent', guardedAccent.accent);
-    root.style.setProperty('--accent-hover', guardedAccent.accent);
-    root.style.setProperty('--accent-text', guardedAccent.accentText);
-    root.style.setProperty('--accent-fg', guardedAccent.accentFg);
-    root.style.setProperty('--accent-soft', hexToRgba(guardedAccent.accent, isDark ? 0.14 : 0.1));
-    root.style.setProperty('--accent-border', hexToRgba(guardedAccent.accent, isDark ? 0.34 : 0.28));
-    root.style.setProperty('--ambient-glow-1', hexToRgba(guardedAccent.raw, isDark ? 0.095 : 0.055));
-  }, [isDark, guardedAccent]);
+    root.setAttribute('data-theme', isDark ? 'dark' : 'light');
+
+    // Use the exact logo mid-ribbon (#64318F) in Warm Lab Paper when on the default accent
+    const isDefaultAccent =
+      accentColor.toLowerCase() === DEFAULT_ACCENT_HEX.toLowerCase() ||
+      accentColor.toLowerCase() === LOGO_PALETTE.accentLight.toLowerCase();
+    const resolvedAccent = isDefaultAccent
+      ? computeGuardedAccent(isDark ? LOGO_PALETTE.accentDark : LOGO_PALETTE.accentLight, isDark)
+      : guardedAccent;
+
+    root.style.setProperty('--stripe-accent', resolvedAccent.accent);
+    root.style.setProperty('--accent', resolvedAccent.accent);
+    root.style.setProperty(
+      '--accent-hover',
+      isDefaultAccent ? (isDark ? LOGO_PALETTE.ribbonPeak : '#532678') : resolvedAccent.accent
+    );
+    root.style.setProperty(
+      '--accent-text',
+      isDefaultAccent ? (isDark ? LOGO_PALETTE.ribbonPeak : LOGO_PALETTE.accentLight) : resolvedAccent.accentText
+    );
+    root.style.setProperty('--accent-fg', isDefaultAccent ? (isDark ? '#090B0E' : '#FFFFFF') : resolvedAccent.accentFg);
+    root.style.setProperty('--accent-soft', hexToRgba(resolvedAccent.accent, isDark ? 0.14 : 0.095));
+    root.style.setProperty('--accent-border', hexToRgba(resolvedAccent.accent, isDark ? 0.55 : 0.45));
+    root.style.setProperty('--cta-bg', resolvedAccent.accent);
+    root.style.setProperty(
+      '--cta-bg-hover',
+      isDefaultAccent ? (isDark ? LOGO_PALETTE.ribbonPeak : '#532678') : resolvedAccent.accent
+    );
+    root.style.setProperty('--cta-fg', isDefaultAccent ? (isDark ? '#090B0E' : '#FFFFFF') : resolvedAccent.accentFg);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', isDark ? '#090B0E' : '#F4F3EF');
+  }, [isDark, accentColor, guardedAccent]);
 
   const activeWorkspace = useMemo(() => {
     return workspaces.find((w) => w.id === activeWorkspaceId) || workspaces[0];
@@ -359,32 +416,128 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
       const res = await saveGuestData(nextWorkspaces, nextActiveId);
       if (!res.ok && res.quotaError) {
         pushToast('Browser storage is full. Export a backup or sign in to sync.', 'warning', 6000);
+      } else if (res.ok) {
+        syncChannelRef.current?.broadcast({
+          type: 'workspaces_updated',
+          scope: 'guest',
+          tabId: syncChannelRef.current.tabId,
+          updatedAt: new Date().toISOString(),
+        });
       }
     },
     [pushToast]
   );
 
-  const flushPendingMutations = useCallback(async () => {
+  const markWorkspaceDirty = useCallback((wsId: string) => {
+    if (!wsId) return;
+    pendingWorkspaceIdsRef.current.add(wsId);
+    void savePendingWorkspaceIds(Array.from(pendingWorkspaceIdsRef.current));
+  }, []);
+
+  const clearWorkspaceDirty = useCallback((wsId: string) => {
+    if (!pendingWorkspaceIdsRef.current.has(wsId)) return;
+    pendingWorkspaceIdsRef.current.delete(wsId);
+    void savePendingWorkspaceIds(Array.from(pendingWorkspaceIdsRef.current));
+  }, []);
+
+  const markSyncedNow = useCallback(async (seq?: number) => {
+    const nowIso = new Date().toISOString();
+    setLastSyncedAt(nowIso);
+    await saveLastSyncedAt(nowIso);
+    if (typeof seq === 'number') await saveLastSyncSeq(seq);
+    syncChannelRef.current?.broadcast({
+      type: 'sync_completed',
+      tabId: syncChannelRef.current.tabId,
+      latestSeq: typeof seq === 'number' ? seq : 0,
+      syncedAt: nowIso,
+    });
+  }, []);
+
+  const flushPendingMutations = useCallback(async (opts?: { pullAfter?: boolean }) => {
     if (!userRef.current || flushingMutationsRef.current) return;
-    if (pendingMutationsRef.current.length === 0) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setSyncStatus('offline');
+      return;
+    }
     flushingMutationsRef.current = true;
     try {
-      const batch = pendingMutationsRef.current.slice(0, 100);
-      const res = await api.pushSync(batch);
-      const sentIds = new Set(batch.map((m) => m.mutationId));
-      pendingMutationsRef.current = pendingMutationsRef.current.filter((m) => !sentIds.has(m.mutationId));
-      setPendingMutationCount(pendingMutationsRef.current.length);
-      await savePendingMutations(pendingMutationsRef.current);
-      if (typeof res.latestSeq === 'number') await saveLastSyncSeq(res.latestSeq);
-      if (syncTimersRef.current.size === 0 && pendingMutationsRef.current.length === 0) {
+      // Reload queued mutations from IDB so concurrent tabs do not clobber each other
+      const storedQueued = await loadPendingMutations();
+      const mergedById = new Map<string, SyncMutation>();
+      for (const m of [...storedQueued, ...pendingMutationsRef.current]) {
+        if (m?.mutationId) mergedById.set(m.mutationId, m);
+      }
+      pendingMutationsRef.current = Array.from(mergedById.values()).slice(-500);
+
+      let latestSeq: number | undefined;
+      let totalConflicts = 0;
+
+      if (pendingMutationsRef.current.length > 0) {
+        setSyncStatus('syncing');
+        const batch = pendingMutationsRef.current.slice(0, 100);
+        const res = await api.pushSync(batch);
+        const sentIds = new Set(batch.map((m) => m.mutationId));
+        pendingMutationsRef.current = pendingMutationsRef.current.filter((m) => !sentIds.has(m.mutationId));
+        setPendingMutationCount(pendingMutationsRef.current.length);
+        await savePendingMutations(pendingMutationsRef.current);
+        syncChannelRef.current?.broadcast({
+          type: 'mutations_updated',
+          tabId: syncChannelRef.current.tabId,
+          count: pendingMutationsRef.current.length,
+        });
+        if (typeof res.latestSeq === 'number') {
+          latestSeq = res.latestSeq;
+          await saveLastSyncSeq(res.latestSeq);
+        }
+      }
+
+      // Push any workspaces marked dirty while offline
+      const dirtyIds = Array.from(pendingWorkspaceIdsRef.current);
+      if (dirtyIds.length > 0) {
+        setSyncStatus('syncing');
+        for (const wsId of dirtyIds) {
+          const ws = workspacesRef.current.find((w) => w.id === wsId);
+          if (!ws) {
+            clearWorkspaceDirty(wsId);
+            continue;
+          }
+          await api.putWorkspace(ws);
+          clearWorkspaceDirty(wsId);
+        }
+      }
+
+      if (opts?.pullAfter) {
+        const since = await loadLastSyncSeq();
+        const pulled = await api.pullSync(since);
+        if (pulled.changes.length > 0) {
+          const applied = applyRemoteDeltas(workspacesRef.current, pulled.changes);
+          if (applied.appliedCount > 0) {
+            setWorkspaces(applied.workspaces);
+            await saveCloudMirror(applied.workspaces);
+            totalConflicts += applied.conflictsResolved;
+          }
+          latestSeq = pulled.latestSeq;
+          await saveLastSyncSeq(pulled.latestSeq);
+        } else if (typeof pulled.latestSeq === 'number') {
+          latestSeq = pulled.latestSeq;
+          await saveLastSyncSeq(pulled.latestSeq);
+        }
+      }
+
+      if (totalConflicts > 0) {
+        setSyncConflictCount((prev) => prev + totalConflicts);
+      }
+
+      if (syncTimersRef.current.size === 0 && pendingMutationsRef.current.length === 0 && pendingWorkspaceIdsRef.current.size === 0) {
         setSyncStatus('synced');
+        await markSyncedNow(latestSeq);
       }
     } catch {
       setSyncStatus('offline');
     } finally {
       flushingMutationsRef.current = false;
     }
-  }, []);
+  }, [clearWorkspaceDirty, markSyncedNow]);
 
   const queueDeltaMutation = useCallback(
     (mutation: Omit<SyncMutation, 'mutationId' | 'updatedAt'> & { updatedAt?: string }) => {
@@ -397,6 +550,15 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
       pendingMutationsRef.current = [...pendingMutationsRef.current, entry].slice(-500);
       setPendingMutationCount(pendingMutationsRef.current.length);
       void savePendingMutations(pendingMutationsRef.current);
+      syncChannelRef.current?.broadcast({
+        type: 'mutations_updated',
+        tabId: syncChannelRef.current.tabId,
+        count: pendingMutationsRef.current.length,
+      });
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setSyncStatus('offline');
+        return;
+      }
       setSyncStatus('syncing');
       void flushPendingMutations();
     },
@@ -406,8 +568,21 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
   const queueCloudSync = useCallback(
     (ws: Workspace) => {
       if (!userRef.current) return;
-      setSyncStatus('syncing');
+      markWorkspaceDirty(ws.id);
       void saveCloudMirror(workspacesRef.current);
+      syncChannelRef.current?.broadcast({
+        type: 'workspaces_updated',
+        scope: 'cloud',
+        tabId: syncChannelRef.current.tabId,
+        updatedAt: ws.updatedAt,
+      });
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setSyncStatus('offline');
+        return;
+      }
+
+      setSyncStatus('syncing');
       const prevTimer = syncTimersRef.current.get(ws.id);
       if (prevTimer) window.clearTimeout(prevTimer);
 
@@ -416,11 +591,13 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
         if (!userRef.current) return;
         try {
           await api.putWorkspace(ws);
+          clearWorkspaceDirty(ws.id);
           await saveCloudMirror(workspacesRef.current);
-          if (pendingMutationsRef.current.length > 0) {
-            await flushPendingMutations();
+          if (pendingMutationsRef.current.length > 0 || pendingWorkspaceIdsRef.current.size > 0) {
+            await flushPendingMutations({ pullAfter: true });
           } else if (syncTimersRef.current.size === 0) {
             setSyncStatus('synced');
+            await markSyncedNow();
           }
         } catch {
           setSyncStatus('offline');
@@ -428,23 +605,101 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
       }, 600);
       syncTimersRef.current.set(ws.id, timer);
     },
-    [flushPendingMutations]
+    [clearWorkspaceDirty, flushPendingMutations, markSyncedNow, markWorkspaceDirty]
   );
 
-  // Flush queued delta mutations automatically when coming back online
+  const syncNow = useCallback(async () => {
+    if (!userRef.current) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setSyncStatus('offline');
+      pushToast('Still offline. Changes remain queued locally.', 'warning');
+      return;
+    }
+    const prevQueued = pendingMutationsRef.current.length;
+    await flushPendingMutations({ pullAfter: true });
+    if (pendingMutationsRef.current.length === 0 && pendingWorkspaceIdsRef.current.size === 0) {
+      pushToast(
+        prevQueued > 0
+          ? `Synced ${prevQueued} queued update${prevQueued === 1 ? '' : 's'} with the cloud.`
+          : 'Everything is up to date.',
+        'success'
+      );
+    }
+  }, [flushPendingMutations, pushToast]);
+
+  // Cross-tab BroadcastChannel sync with LWW conflict resolution
+  useEffect(() => {
+    const channel = new SyncChannel();
+    syncChannelRef.current = channel;
+
+    const unsubscribe = channel.subscribe(async (msg) => {
+      if (msg.type === 'workspaces_updated') {
+        if (msg.scope === 'guest' && !userRef.current) {
+          const guest = await loadGuestData();
+          const merged = mergeWorkspaceLists(workspacesRef.current, guest.workspaces, {
+            activeWorkspaceId: activeWsIdRef.current,
+            preserveActiveDraft: viewRef.current === 'study',
+          });
+          setWorkspaces(merged.workspaces);
+          if (merged.conflictsResolved > 0) {
+            setSyncConflictCount((c) => c + merged.conflictsResolved);
+          }
+        } else if (msg.scope === 'cloud' && userRef.current) {
+          const mirror = await loadCloudMirror();
+          if (mirror.length > 0) {
+            const merged = mergeWorkspaceLists(workspacesRef.current, mirror, {
+              activeWorkspaceId: activeWsIdRef.current,
+              preserveActiveDraft: viewRef.current === 'study',
+            });
+            setWorkspaces(merged.workspaces);
+            if (merged.conflictsResolved > 0) {
+              setSyncConflictCount((c) => c + merged.conflictsResolved);
+            }
+          }
+        }
+      } else if (msg.type === 'mutations_updated' && userRef.current) {
+        const queued = await loadPendingMutations();
+        pendingMutationsRef.current = queued;
+        setPendingMutationCount(queued.length);
+      } else if (msg.type === 'sync_completed' && userRef.current) {
+        setLastSyncedAt(msg.syncedAt);
+        const queued = await loadPendingMutations();
+        pendingMutationsRef.current = queued;
+        setPendingMutationCount(queued.length);
+        if (queued.length === 0) setSyncStatus('synced');
+      }
+    });
+
+    return () => {
+      unsubscribe();
+      channel.close();
+      syncChannelRef.current = null;
+    };
+  }, []);
+
+  // Flush queued delta mutations & pull remote changes automatically on reconnect
   useEffect(() => {
     const onOnline = () => {
-      if (userRef.current) {
-        void flushPendingMutations();
-        const active = workspacesRef.current.find((w) => w.id === activeWsIdRef.current);
-        if (active) queueCloudSync(active);
-      }
+      if (!userRef.current) return;
+      const hadQueued = pendingMutationsRef.current.length > 0 || pendingWorkspaceIdsRef.current.size > 0;
+      void flushPendingMutations({ pullAfter: true }).then(() => {
+        if (hadQueued && pendingMutationsRef.current.length === 0) {
+          pushToast('Back online — queued changes synced.', 'success');
+        }
+      });
+    };
+    const onOffline = () => {
+      if (userRef.current) setSyncStatus('offline');
     };
     window.addEventListener('online', onOnline);
-    return () => window.removeEventListener('online', onOnline);
-  }, [flushPendingMutations, queueCloudSync]);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [flushPendingMutations, pushToast]);
 
-  // Initial bootstrap: health + guest data + existing session cookie check
+  // Initial bootstrap: health + guest data + existing session / offline mirror fallback
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -459,10 +714,17 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
         })
         .catch(() => {});
 
-      const [guest, queued] = await Promise.all([loadGuestData(), loadPendingMutations()]);
+      const [guest, queued, dirtyWsIds, storedLastSynced] = await Promise.all([
+        loadGuestData(),
+        loadPendingMutations(),
+        loadPendingWorkspaceIds(),
+        loadLastSyncedAt(),
+      ]);
       if (cancelled) return;
       pendingMutationsRef.current = queued;
+      pendingWorkspaceIdsRef.current = new Set(dirtyWsIds);
       setPendingMutationCount(queued.length);
+      if (storedLastSynced) setLastSyncedAt(storedLastSynced);
 
       try {
         const { user: existing } = await api.me();
@@ -471,6 +733,7 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
           const boot = await api.bootstrapSync();
           if (cancelled) return;
           setUser(boot.user);
+          await saveCachedUser(boot.user);
           if (typeof boot.latestSeq === 'number') await saveLastSyncSeq(boot.latestSeq);
           if (boot.user.themeMode) {
             setThemeModeState(boot.user.themeMode);
@@ -480,10 +743,18 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
             setAccentColorState(boot.user.accentColor);
             try { localStorage.setItem(ACCENT_KEY, boot.user.accentColor); } catch { /* ignore */ }
           }
+
           if (boot.workspaces.length > 0) {
-            setWorkspaces(boot.workspaces);
-            setActiveWorkspaceId(boot.workspaces[0].id);
-            await saveCloudMirror(boot.workspaces);
+            // Merge any offline local edits saved in mirror before network went down
+            const mirror = await loadCloudMirror();
+            const hasOfflineEdits = queued.length > 0 || dirtyWsIds.length > 0;
+            const resolvedWorkspaces =
+              hasOfflineEdits && mirror.length > 0
+                ? mergeWorkspaceLists(mirror, boot.workspaces).workspaces
+                : boot.workspaces;
+            setWorkspaces(resolvedWorkspaces);
+            setActiveWorkspaceId(resolvedWorkspaces[0].id);
+            await saveCloudMirror(resolvedWorkspaces);
           } else {
             const starter = createStarterWorkspace();
             setWorkspaces([starter]);
@@ -491,21 +762,27 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
             await api.putWorkspace(starter).catch(() => {});
             await saveCloudMirror([starter]);
           }
-          if (queued.length > 0) {
-            void flushPendingMutations();
+
+          if (queued.length > 0 || dirtyWsIds.length > 0) {
+            void flushPendingMutations({ pullAfter: true });
           } else {
             setSyncStatus('synced');
+            await markSyncedNow(boot.latestSeq);
           }
           api.listShares().then(({ shares: list }) => {
             if (!cancelled) setShares(list);
           }).catch(() => {});
           setReady(true);
           return;
+        } else {
+          // Confirmed signed-out online — ensure stale cloud cache is cleared
+          await clearCloudCache();
         }
       } catch {
-        // Offline fallback: if we had a signed-in cloud mirror and pending mutations, keep them safe
-        const mirror = await loadCloudMirror();
-        if (!cancelled && mirror.length > 0 && queued.length > 0) {
+        // Offline reload: restore cached signed-in account and mirror even if queue is empty
+        const [mirror, cachedUser] = await Promise.all([loadCloudMirror(), loadCachedUser()]);
+        if (!cancelled && mirror.length > 0 && cachedUser) {
+          setUser(cachedUser);
           setWorkspaces(mirror);
           setActiveWorkspaceId(mirror[0].id);
           setSyncStatus('offline');
@@ -523,7 +800,7 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [flushPendingMutations]);
+  }, [flushPendingMutations, markSyncedNow]);
 
   const setThemeMode = useCallback(
     (mode: ThemeMode) => {
@@ -592,7 +869,7 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
 
   const createWorkspace = useCallback(
     (name: string) => {
-      const ws = createStarterWorkspace(name.trim() || 'Untitled workspace');
+      const ws = createBlankWorkspace(name.trim() || 'Untitled workspace');
       const next = [...workspacesRef.current, ws];
       setWorkspaces(next);
       setActiveWorkspaceId(ws.id);
@@ -753,17 +1030,28 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
   const acknowledgeLeech = useCallback(
     (questionId: string) => {
       const nowIso = new Date().toISOString();
-      mutateActiveWorkspace((ws) => ({
-        ...ws,
-        questions: ws.questions.map((q) =>
-          q.id === questionId
-            ? { ...q, progress: { ...q.progress, leechAcknowledged: true }, updatedAt: nowIso }
-            : q
-        ),
+      const ws = workspacesRef.current.find((w) => w.id === activeWsIdRef.current) || workspacesRef.current[0];
+      const target = ws?.questions.find((q) => q.id === questionId);
+      const updatedQuestion = target
+        ? { ...target, progress: { ...target.progress, leechAcknowledged: true }, updatedAt: nowIso }
+        : null;
+      mutateActiveWorkspace((prev) => ({
+        ...prev,
+        questions: prev.questions.map((q) => (q.id === questionId && updatedQuestion ? updatedQuestion : q)),
       }));
+      if (ws && updatedQuestion) {
+        queueDeltaMutation({
+          workspaceId: ws.id,
+          entityType: 'question',
+          entityId: questionId,
+          op: 'upsert',
+          payload: updatedQuestion,
+          updatedAt: nowIso,
+        });
+      }
       pushToast('Leech acknowledged. You can review its key-point card anytime.', 'info');
     },
-    [mutateActiveWorkspace, pushToast]
+    [mutateActiveWorkspace, pushToast, queueDeltaMutation]
   );
 
   const recordFrqAttempt = useCallback(
@@ -881,10 +1169,12 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
       setUser(signedUser);
       setAuthModalOpen(false);
 
+      let finalWorkspaces: Workspace[] = boot.workspaces;
       if (isNewAccount) {
         if (guestHasData) {
           // Upload guest workspaces cleanly to brand-new account
           const merged = await api.mergeGuest('upload_new', guestSnapshot);
+          finalWorkspaces = merged.workspaces;
           setWorkspaces(merged.workspaces);
           setActiveWorkspaceId(merged.workspaces[0]?.id || '');
           await clearGuestData();
@@ -894,6 +1184,7 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
           setActiveWorkspaceId(boot.workspaces[0].id);
         } else {
           const starter = createStarterWorkspace();
+          finalWorkspaces = [starter];
           setWorkspaces([starter]);
           setActiveWorkspaceId(starter.id);
           await api.putWorkspace(starter);
@@ -909,6 +1200,7 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
         pushToast(`Signed in as ${signedUser.displayName || signedUser.email}`, 'success');
       } else {
         const merged = await api.mergeGuest('upload_new', guestSnapshot);
+        finalWorkspaces = merged.workspaces;
         setWorkspaces(merged.workspaces);
         setActiveWorkspaceId(merged.workspaces[0]?.id || '');
       }
@@ -921,10 +1213,14 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
         setAccentColorState(signedUser.accentColor);
         try { localStorage.setItem(ACCENT_KEY, signedUser.accentColor); } catch { /* ignore */ }
       }
+      await saveCachedUser(signedUser);
+      await saveCloudMirror(finalWorkspaces);
+      if (typeof boot.latestSeq === 'number') await saveLastSyncSeq(boot.latestSeq);
+      await markSyncedNow(boot.latestSeq);
       setSyncStatus('synced');
       void api.listShares().then(({ shares: list }) => setShares(list)).catch(() => {});
     },
-    [pushToast]
+    [markSyncedNow, pushToast]
   );
 
   const loginWithEmail = useCallback(
@@ -950,6 +1246,7 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
       setWorkspaces(merged);
       setActiveWorkspaceId(merged[0]?.id || '');
       setPendingMergeWorkspaces(null);
+      await saveCloudMirror(merged);
       await clearGuestData();
       setSyncStatus('synced');
       pushToast(
@@ -978,6 +1275,11 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
     setUser(null);
     setShares([]);
     setPendingMergeWorkspaces(null);
+    pendingMutationsRef.current = [];
+    pendingWorkspaceIdsRef.current.clear();
+    setPendingMutationCount(0);
+    setLastSyncedAt(null);
+    await clearCloudCache();
     const guest = await loadGuestData();
     setWorkspaces(guest.workspaces);
     setActiveWorkspaceId(guest.activeWorkspaceId);
@@ -1039,10 +1341,10 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
           : opts.chapters && opts.chapters.length === 1
           ? opts.chapters[0]
           : timeboxed
-          ? `Timed focus (${opts.minutes || 10} min)`
+          ? `Timed loop (${opts.minutes || 10} min)`
           : opts.mode === 'comprehensive'
-          ? 'Comprehensive review'
-          : 'Targeted review');
+          ? 'Weakest first'
+          : 'Smart mix');
 
       const draft: DraftSession = {
         id: `run-${Date.now().toString(36)}`,
@@ -1190,6 +1492,15 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
           : null,
       }));
 
+      const updatedQuestion: Question = { ...q, progress: outcome.progress, updatedAt: nowIso };
+      queueDeltaMutation({
+        workspaceId: ws.id,
+        entityType: 'question',
+        entityId: questionId,
+        op: 'upsert',
+        payload: updatedQuestion,
+        updatedAt: nowIso,
+      });
       queueDeltaMutation({
         workspaceId: ws.id,
         entityType: 'concept',
@@ -1338,12 +1649,21 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
       achievements: earnedMap,
     }));
 
+    queueDeltaMutation({
+      workspaceId: ws.id,
+      entityType: 'session',
+      entityId: session.id,
+      op: 'upsert',
+      payload: session,
+      updatedAt: session.completedAt,
+    });
+
     if (newlyEarned.length > 0) {
       pushToast(`Achievement unlocked: ${newlyEarned.join(', ')}`, 'success', 5000);
     }
 
     return session;
-  }, [mutateActiveWorkspace, pushToast]);
+  }, [mutateActiveWorkspace, pushToast, queueDeltaMutation]);
 
   const saveRunPreset = useCallback(
     (preset: Omit<RunPreset, 'id'> & { id?: string }) => {
@@ -1465,12 +1785,16 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
     setAccentColor,
     guardedAccent,
     user,
+    isOnline,
     syncStatus,
+    lastSyncedAt,
+    syncConflictCount,
     smtpConfigured,
     geminiConfigured,
     stripeConfigured,
     pendingMergeWorkspaces,
     pendingMutationCount,
+    syncNow,
     authModalOpen,
     authModalMode,
     openAuthModal,

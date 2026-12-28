@@ -1,7 +1,8 @@
 import React from 'react';
-import { Menu, Play } from 'lucide-react';
+import { Menu } from 'lucide-react';
 import type { AppView } from '../core/types';
 import { useOsmosis } from '../context/OsmosisContext';
+import { PWAInstallButton } from './PWAInstallButton';
 import { Z_HEADER } from './ui/Portal';
 
 const VIEW_LABELS: Record<AppView, string> = {
@@ -10,6 +11,7 @@ const VIEW_LABELS: Record<AppView, string> = {
   frq: 'FRQ Practice',
   flashcards: 'Key-Point Cards',
   library: 'Question Bank',
+  marketplace: 'Shared Library',
   insights: 'Knowledge Map',
   statistics: 'Statistics',
   settings: 'Settings',
@@ -17,16 +19,30 @@ const VIEW_LABELS: Record<AppView, string> = {
 };
 
 export function TopBar({ onOpenMenu }: { onOpenMenu: () => void }) {
-  const { view, activeWorkspace, syncStatus, openRunSetup } = useOsmosis();
+  const {
+    view,
+    activeWorkspace,
+    user,
+    isOnline,
+    syncStatus,
+    pendingMutationCount,
+    syncNow,
+  } = useOsmosis();
 
-  const syncText =
-    syncStatus === 'syncing'
-      ? 'Syncing'
-      : syncStatus === 'synced'
-      ? 'Synced'
-      : syncStatus === 'offline'
-      ? 'Offline'
-      : 'Local';
+  const isOffline = !isOnline || (Boolean(user) && syncStatus === 'offline');
+  const syncText = isOffline
+    ? pendingMutationCount > 0 && user
+      ? `Offline · ${pendingMutationCount} queued`
+      : 'Offline'
+    : syncStatus === 'syncing'
+    ? 'Syncing'
+    : syncStatus === 'synced'
+    ? pendingMutationCount > 0
+      ? `${pendingMutationCount} queued`
+      : 'Synced'
+    : 'Local';
+
+  const canRetrySync = Boolean(user) && isOnline && (syncStatus === 'offline' || pendingMutationCount > 0);
 
   return (
     <header
@@ -49,22 +65,29 @@ export function TopBar({ onOpenMenu }: { onOpenMenu: () => void }) {
             {VIEW_LABELS[view]}
           </h1>
           <span className="hidden text-xs text-[var(--text-muted)]/60 md:inline" aria-hidden="true">·</span>
-          <span className="hidden text-[12px] text-[var(--text-muted)] md:inline whitespace-nowrap">{syncText}</span>
+          {canRetrySync ? (
+            <button
+              type="button"
+              onClick={() => void syncNow()}
+              title="Retry syncing queued changes"
+              className="hidden text-[12px] text-[var(--state-learning)] hover:underline md:inline whitespace-nowrap"
+            >
+              {syncText}
+            </button>
+          ) : (
+            <span
+              className={`hidden text-[12px] md:inline whitespace-nowrap ${
+                isOffline ? 'text-[var(--state-learning)]' : 'text-[var(--text-muted)]'
+              }`}
+            >
+              {syncText}
+            </span>
+          )}
         </div>
       </div>
 
       <div className="flex items-center gap-2 shrink-0">
-        {view !== 'study' && (
-          <button
-            type="button"
-            data-tour="start-review"
-            onClick={() => openRunSetup()}
-            className="btn-primary inline-flex h-8 items-center gap-1.5 whitespace-nowrap shrink-0 px-3 text-xs"
-          >
-            <Play className="h-3 w-3 fill-current" />
-            <span>Start review</span>
-          </button>
-        )}
+        <PWAInstallButton variant="compact" />
       </div>
     </header>
   );

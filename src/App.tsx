@@ -11,6 +11,7 @@ import { StudyView } from './components/StudyView';
 import { FrqSynthesisView } from './components/FrqSynthesisView';
 import { FlashcardsView } from './components/FlashcardsView';
 import { LibraryView } from './components/LibraryView';
+import { CommunityLibraryView } from './components/CommunityLibraryView';
 import { KnowledgeMapView } from './components/KnowledgeMapView';
 import { StatisticsView } from './components/StatisticsView';
 import { SettingsView } from './components/SettingsView';
@@ -26,6 +27,8 @@ import { Modal } from './components/ui/Modal';
 import { CalendarWidget } from './components/ui/CalendarWidget';
 import { BetaFeedbackWidget } from './components/BetaFeedbackWidget';
 import { WelcomeTour } from './components/WelcomeTour';
+import { OfflineSyncIndicator } from './components/OfflineSyncIndicator';
+import { initPWA } from './core/pwa';
 
 function OsmosisShell() {
   const {
@@ -45,6 +48,17 @@ function OsmosisShell() {
   const [resetToken, setResetToken] = useState<string | null>(null);
   const [newPassword, setNewPassword] = useState('');
   const [resetBusy, setResetBusy] = useState(false);
+
+  useEffect(() => {
+    initPWA({
+      onOfflineReady: () => {
+        pushToast('Osmosis is cached and ready to work offline.', 'success', 4000);
+      },
+      onNeedRefresh: () => {
+        pushToast('A new version of Osmosis is available. Reload to update.', 'info', 6000);
+      },
+    });
+  }, [pushToast]);
 
   useEffect(() => {
     const checkHash = () => {
@@ -106,6 +120,7 @@ function OsmosisShell() {
         <SharePreviewView token={shareToken} />
         <CitationViewerModal />
         <BetaFeedbackWidget />
+        <OfflineSyncIndicator />
       </>
     );
   }
@@ -122,6 +137,7 @@ function OsmosisShell() {
           {view === 'frq' && <FrqSynthesisView />}
           {view === 'flashcards' && <FlashcardsView />}
           {view === 'library' && <LibraryView />}
+          {view === 'marketplace' && <CommunityLibraryView />}
           {view === 'insights' && <KnowledgeMapView />}
           {view === 'statistics' && <StatisticsView />}
           {view === 'settings' && <SettingsView />}
@@ -189,6 +205,7 @@ function OsmosisShell() {
       </Modal>
       <BetaFeedbackWidget />
       <WelcomeTour />
+      <OfflineSyncIndicator />
     </div>
   );
 }

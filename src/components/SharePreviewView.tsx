@@ -3,6 +3,7 @@ import { ArrowLeft, CopyPlus, Link2Off } from 'lucide-react';
 import type { SharedBankSnapshot } from '../core/types';
 import { api } from '../core/storage';
 import { useOsmosis } from '../context/OsmosisContext';
+import { OsmosisLogo } from './ui/OsmosisLogo';
 
 export function SharePreviewView({ token }: { token: string }) {
   const { cloneSharedWorkspace, clearShareRoute } = useOsmosis();
@@ -37,14 +38,22 @@ export function SharePreviewView({ token }: { token: string }) {
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] px-4 py-12 text-[var(--text-primary)]">
       <div className="mx-auto max-w-2xl space-y-5">
-        <button
-          type="button"
-          onClick={clearShareRoute}
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          Back to Osmosis
-        </button>
+        <div className="flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={clearShareRoute}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Back to Osmosis
+          </button>
+          <div className="flex items-center gap-2">
+            <OsmosisLogo size={26} />
+            <span className="font-display text-sm font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+              Osmosis
+            </span>
+          </div>
+        </div>
 
         {loading ? (
           <div className="glass-panel rounded-2xl p-8 text-center text-sm text-[var(--text-muted)]">

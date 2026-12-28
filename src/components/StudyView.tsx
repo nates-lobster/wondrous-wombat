@@ -38,6 +38,7 @@ import { AnchoredPopover } from './ui/AnchoredPopover';
 type StudyPhase = 'selecting' | 'confidence' | 'revealed';
 
 interface FeedbackState {
+  questionKey: string;
   selectedIndex: number;
   correct: boolean;
   triggeredLeech: boolean;
@@ -53,7 +54,6 @@ export function StudyView() {
   const {
     activeWorkspace,
     openRunSetup,
-    startRun,
     submitAnswer,
     advanceRunCursor,
     updateDraftRemaining,
@@ -113,6 +113,8 @@ export function StudyView() {
   const lastTickRef = useRef<number>(Date.now());
   const sessionRemRef = useRef<number>(draft?.remainingMs || 0);
   const totalActiveRef = useRef<number>(draft?.activeDurationMs || 0);
+  const advancingRef = useRef<boolean>(false);
+  const [questionAnim, setQuestionAnim] = useState<'idle' | 'exit' | 'enter'>('idle');
 
   const isOverlayOpen = editOpen || flagOpen || finishConfirmOpen || discardConfirmOpen || askAiOpen;
   const isTimerPaused =
@@ -288,6 +290,7 @@ export function StudyView() {
       });
       if (!outcome) return;
       setFeedback({
+        questionKey: `${currentItem.questionId}:${draft.cursor}`,
         selectedIndex: idx,
         correct: outcome.correct,
         triggeredLeech: outcome.triggeredLeech,
@@ -353,19 +356,42 @@ export function StudyView() {
   );
 
   const handleNext = useCallback(() => {
-    if (!draft) return;
-    if (draft.cursor + 1 >= draft.items.length) {
-      if (draft.timeboxed && sessionRemRef.current > 0) {
-        const extended = extendTimeboxedRun();
-        if (extended) {
-          advanceRunCursor(0);
-          return;
+    if (!draft || advancingRef.current) return;
+    advancingRef.current = true;
+    setQuestionAnim('exit');
+    window.setTimeout(() => {
+      // Clear per-question feedback/phase BEFORE advancing cursor so the next
+      // question never renders a single frame with stale green/red highlights.
+      setPhase('selecting');
+      setSelectedIndex(null);
+      setFirstSelectedIndex(null);
+      setAnswerSwitches(0);
+      setFeedback(null);
+      setPendingSeconds(0);
+      setOptionsRevealed(false);
+      setQuestionElapsedMs(0);
+      setAskAiOpen(false);
+      setMoreMenuOpen(false);
+
+      if (draft.cursor + 1 >= draft.items.length) {
+        if (draft.timeboxed && sessionRemRef.current > 0) {
+          const extended = extendTimeboxedRun();
+          if (extended) {
+            advanceRunCursor(0);
+            setQuestionAnim('enter');
+            advancingRef.current = false;
+            return;
+          }
         }
+        setQuestionAnim('idle');
+        advancingRef.current = false;
+        handleFinishSession();
+        return;
       }
-      handleFinishSession();
-      return;
-    }
-    advanceRunCursor(0);
+      advanceRunCursor(0);
+      setQuestionAnim('enter');
+      advancingRef.current = false;
+    }, 240);
   }, [draft, extendTimeboxedRun, advanceRunCursor, handleFinishSession]);
 
   const openFlagModal = useCallback(() => {
@@ -692,32 +718,26 @@ export function StudyView() {
       <div className="mx-auto max-w-2xl p-4 sm:p-6">
         <div className="glass-panel rounded-2xl p-8 sm:p-10 text-center">
           <h2 className="text-xl font-semibold tracking-tight text-[var(--text-primary)]">
-            Ready for a review session
+            No active session
           </h2>
-          <p className="mt-1.5 text-sm text-[var(--text-secondary)]">
-            {activeWorkspace.questions.length} question{activeWorkspace.questions.length === 1 ? '' : 's'} available
-            using the {effectiveConfig.label} preset.
+          <p className="mt-1.5 text-sm text-[var(--text-secondary)] tabular-nums">
+            {activeWorkspace.questions.length} question{activeWorkspace.questions.length === 1 ? '' : 's'} ready in {activeWorkspace.name}.
           </p>
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <button
               type="button"
-              onClick={() =>
-                startRun({
-                  mode: 'targeted',
-                  count: settings.defaultCount,
-                })
-              }
-              className="btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-sm"
+              onClick={() => openRunSetup()}
+              className="btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-sm whitespace-nowrap shrink-0"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
-              Quick start ({settings.defaultCount === 'all' ? 'All' : `${settings.defaultCount} Q`})
+              Start review
             </button>
             <button
               type="button"
-              onClick={() => openRunSetup()}
-              className="btn-glass px-4 py-2.5 text-sm font-medium text-[var(--text-secondary)]"
+              onClick={() => setView('dashboard')}
+              className="btn-glass px-4 py-2.5 text-sm font-medium text-[var(--text-secondary)] whitespace-nowrap shrink-0"
             >
-              Configure scope &amp; options
+              Back to overview
             </button>
           </div>
         </div>
@@ -861,16 +881,16 @@ export function StudyView() {
       </div>
 
       {/* Hairline progress rail */}
-      <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--border-hairline)]">
+      <div className="h-1.5 w-full overflow-hidden border border-[var(--border-base)] bg-[var(--bg-canvas)]">
         <div
-          className="h-full rounded-full bg-[var(--stripe-accent)] transition-[width] duration-200 ease-out"
+          className="h-full bg-[var(--accent)] transition-[width] duration-200 ease-out"
           style={{ width: `${progressPct}%` }}
         />
       </div>
 
       {/* Leech notice (hidden while paused) */}
       {isLeech && !hideForPause && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--state-due)]/35 bg-[var(--state-due-soft)] px-4 py-2 text-xs text-[var(--state-due)] backdrop-blur-md">
+        <div className="flex flex-wrap items-center justify-between gap-2 border border-[var(--wrong)] bg-[var(--state-due-soft)] px-4 py-2 text-xs text-[var(--wrong)]">
           <span className="inline-flex items-center gap-2">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
             Recurring miss ({currentQuestion.progress.lapses} lapses)
@@ -897,16 +917,16 @@ export function StudyView() {
         </div>
       )}
 
-      {/* Quiet topic brief suggestion */}
+      {/* Quiet key-point card suggestion */}
       {suggestBrief && matchingCardCount > 0 && !isLeech && !hideForPause && (
         <div className="flex items-center justify-between gap-2 px-1 text-xs text-[var(--text-muted)]">
-          <span>Tricky streak in {currentQuestion.topic} — skim the topic brief?</span>
+          <span>Tricky streak in {currentQuestion.topic} — skim the key-point cards?</span>
           <button
             type="button"
             onClick={() => openCardsForTopic(currentQuestion.chapter, currentQuestion.topic)}
             className="font-medium text-[var(--accent-text)] hover:underline"
           >
-            Open briefs →
+            Open cards →
           </button>
         </div>
       )}
@@ -938,7 +958,16 @@ export function StudyView() {
           </button>
         </div>
       ) : (
-        <article className="glass-panel relative overflow-hidden rounded-2xl p-6 sm:p-8">
+        <article
+          key={`${currentQuestion.id}-${draft.cursor}`}
+          className={`glass-panel relative overflow-hidden rounded-2xl p-6 sm:p-8 ${
+            questionAnim === 'exit'
+              ? 'animate-question-exit-left'
+              : questionAnim === 'enter'
+              ? 'animate-question-enter-right'
+              : ''
+          }`}
+        >
           <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
             <span className="truncate">
               {currentQuestion.chapter} · {currentQuestion.topic}
@@ -972,58 +1001,75 @@ export function StudyView() {
           ) : (
             <div className="mt-6 space-y-2.5">
               {currentItem.options.map((opt, idx) => {
+                const isRevealed =
+                  phase === 'revealed' &&
+                  feedback !== null &&
+                  feedback.questionKey === `${currentItem.questionId}:${draft.cursor}`;
                 const isCorrect = idx === currentItem.answer;
-                const isSelected = phase !== 'revealed' && selectedIndex === idx;
-                const isPicked = phase === 'revealed' && feedback?.selectedIndex === idx;
+                const isSelected = !isRevealed && selectedIndex === idx;
+                const isPicked = isRevealed && feedback.selectedIndex === idx;
                 const optExplanation = currentItem.optionExplanations?.[idx];
                 const showFallbackRationale =
-                  phase === 'revealed' && !optExplanation && isCorrect && Boolean(currentItem.explanation);
+                  isRevealed && !optExplanation && isCorrect && Boolean(currentItem.explanation);
 
-                let stateStyle =
-                  'border-[var(--glass-line)] bg-[var(--bg-elevated)]/70 text-[var(--text-primary)] hover:border-[var(--glass-line-hover)] hover:bg-[var(--bg-hover)]/85';
+                let stateStyle = 'study-option-rest';
                 if (isSelected) {
-                  stateStyle =
-                    'border-[var(--stripe-accent)]/80 bg-[var(--accent-soft)] text-[var(--text-primary)] shadow-[0_0_0_1px_var(--accent-border)]';
-                } else if (phase === 'revealed') {
+                  stateStyle = 'study-option-selected';
+                } else if (isRevealed) {
                   if (isCorrect) {
-                    stateStyle =
-                      'border-[var(--state-mastered)]/65 bg-[var(--state-mastered-soft)] text-[var(--text-primary)]';
+                    stateStyle = 'study-option-correct';
                   } else if (isPicked && !isCorrect) {
-                    stateStyle =
-                      'border-[var(--state-due)]/65 bg-[var(--state-due-soft)] text-[var(--text-primary)]';
+                    stateStyle = 'study-option-wrong';
                   } else {
                     stateStyle =
-                      'border-[var(--border-hairline)] bg-[var(--bg-elevated)]/35 text-[var(--text-muted)] opacity-75';
+                      'border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-muted)] opacity-75';
                   }
                 }
 
+                const intervalDays =
+                  isRevealed && isCorrect && currentQuestion.progress.dueAt
+                    ? Math.max(
+                        1,
+                        Math.round(
+                          (Date.parse(currentQuestion.progress.dueAt) - Date.now()) / 86_400_000
+                        )
+                      )
+                    : null;
+
                 return (
-                  <div key={idx} className="space-y-1">
+                  <div key={`${currentItem.questionId}-${draft.cursor}-${idx}`} className="space-y-1">
                     <button
                       type="button"
                       disabled={phase !== 'selecting'}
                       onClick={() => handleSelectOption(idx)}
-                      className={`flex w-full items-start gap-3.5 rounded-xl border px-4 py-3.5 text-left text-sm leading-snug transition-all duration-150 ${stateStyle}`}
+                      className={`flex w-full items-start gap-3.5 border px-4 py-3.5 text-left text-sm leading-snug ${stateStyle}`}
                     >
                       <span className="keycap mt-0.5 shrink-0 font-mono tabular-nums">
                         {idx + 1}
                       </span>
                       <span className="flex-1 pt-0.5">{opt}</span>
-                      {phase === 'revealed' && isCorrect && (
-                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--state-mastered)]" />
+                      {isRevealed && isCorrect && (
+                        <span className="mt-0.5 inline-flex shrink-0 items-center gap-1.5 font-mono text-xs font-medium tabular-nums text-[var(--correct)]">
+                          {intervalDays !== null && (
+                            <span className="tag-rect border-[var(--correct)]/50 bg-[var(--state-mastered-soft)] text-[var(--correct)]">
+                              +{intervalDays}d
+                            </span>
+                          )}
+                          <CheckCircle2 className="h-4 w-4" />
+                        </span>
                       )}
-                      {phase === 'revealed' && isPicked && !isCorrect && (
-                        <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--state-due)]" />
+                      {isRevealed && isPicked && !isCorrect && (
+                        <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--wrong)]" />
                       )}
                     </button>
 
                     {/* Per-choice explanation directly beneath each choice when revealed */}
-                    {phase === 'revealed' && (optExplanation || showFallbackRationale) && (
+                    {isRevealed && (optExplanation || showFallbackRationale) && (
                       <div
-                        className={`ml-10 rounded-lg border-l-2 px-3 py-1.5 text-xs leading-relaxed ${
+                        className={`ml-10 border px-3 py-2 text-xs leading-relaxed ${
                           isCorrect
-                            ? 'border-[var(--state-mastered)]/60 text-[var(--text-secondary)]'
-                            : 'border-[var(--glass-line)] text-[var(--text-muted)]'
+                            ? 'border-[var(--correct)]/40 bg-[var(--state-mastered-soft)] text-[var(--text-primary)]'
+                            : 'border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]'
                         }`}
                       >
                         {optExplanation || currentItem.explanation}
@@ -1056,7 +1102,9 @@ export function StudyView() {
           )}
 
           {/* Post-answer Feedback Footer */}
-          {phase === 'revealed' && feedback && (
+          {phase === 'revealed' &&
+            feedback &&
+            feedback.questionKey === `${currentItem.questionId}:${draft.cursor}` && (
             <div className="mt-6 space-y-4 border-t border-[var(--border-hairline)] pt-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div
@@ -1151,10 +1199,10 @@ export function StudyView() {
               role="dialog"
               aria-modal="true"
               aria-label="Rate your confidence"
-              className="absolute inset-0 z-10 flex items-center justify-center bg-[var(--bg-canvas)]/72 p-5 backdrop-blur-md"
+              className="absolute inset-0 z-10 flex items-center justify-center bg-[var(--modal-scrim)] p-5"
             >
-              <div className="glass-overlay w-full max-w-sm rounded-2xl p-6 text-center shadow-2xl">
-                <p className="text-xs font-medium uppercase tracking-wider text-[var(--text-muted)]">
+              <div className="glass-overlay w-full max-w-sm p-6 text-center">
+                <p className="font-mono text-xs font-medium uppercase tracking-wider text-[var(--text-muted)]">
                   Before reveal · Choice {(selectedIndex ?? 0) + 1}
                 </p>
                 <h3 className="mt-1.5 text-lg font-semibold text-[var(--text-primary)]">
@@ -1170,7 +1218,7 @@ export function StudyView() {
                       key={c.id}
                       type="button"
                       onClick={() => handlePickConfidence(c.id)}
-                      className="btn-glass flex flex-col items-center gap-1.5 rounded-xl px-3 py-3.5 text-sm font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--stripe-accent)]/60 hover:bg-[var(--accent-soft)]"
+                      className="btn-glass flex flex-col items-center gap-1.5 px-3 py-3.5 text-sm font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)]"
                     >
                       <kbd className="keycap font-mono text-[11px]">{c.key}</kbd>
                       <span>{c.label}</span>

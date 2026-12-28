@@ -292,7 +292,7 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       email,
       displayName: String(row.display_name || 'Learner'),
       themeMode: theme === 'light' || theme === 'system' ? theme : 'dark',
-      accentColor: String(row.accent_color || '#ff5757'),
+      accentColor: String(row.accent_color || '#9d6edb'),
       role: isAdmin ? 'admin' : 'user',
       isAdmin,
       emailVerifiedAt: row.email_verified_at_utc ? String(row.email_verified_at_utc) : null,
@@ -877,7 +877,7 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
     const role = adminEmails.has(email) ? 'admin' : 'user';
     db.prepare(
       `INSERT INTO users (id, email, password_hash, display_name, theme_mode, accent_color, role, created_at_utc, updated_at_utc)
-       VALUES (?, ?, ?, ?, 'dark', '#ff5757', ?, ?, ?)`
+       VALUES (?, ?, ?, ?, 'dark', '#9d6edb', ?, ?, ?)`
     ).run(id, email, hashPassword(password), displayName, role, ts, ts);
     billing.ensureBalanceRow(id);
     const session = createSession(id);
@@ -1177,7 +1177,8 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
               `INSERT INTO topic_metadata (workspace_id, scope_key, scope_level, importance, updated_at_utc)
                VALUES (?, ?, ?, ?, ?)
                ON CONFLICT(workspace_id, scope_key) DO UPDATE SET
-                 importance = excluded.importance, updated_at_utc = excluded.updated_at_utc`
+                 importance = CASE WHEN excluded.updated_at_utc >= topic_metadata.updated_at_utc THEN excluded.importance ELSE topic_metadata.importance END,
+                 updated_at_utc = MAX(topic_metadata.updated_at_utc, excluded.updated_at_utc)`
             ).run(wsId, entityId, level, imp, updatedAt);
           }
         } else if (entityType === 'question') {
@@ -1217,6 +1218,96 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
               );
             }
           }
+        } else if (entityType === 'card') {
+          if (op === 'delete') {
+            db.prepare('DELETE FROM cards WHERE workspace_id = ? AND id = ?').run(wsId, entityId);
+          } else {
+            const clean = sanitizeCardsForStorage([{ ...payload, id: entityId, updatedAt }]);
+            if (clean[0]) {
+              const c = clean[0];
+              db.prepare(
+                `INSERT INTO cards (workspace_id, id, concept_id, chapter, topic, point, card_kind, bullets_json, citation_json, reviewed_at_utc, updated_at_utc)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(workspace_id, id) DO UPDATE SET
+                   chapter = CASE WHEN excluded.updated_at_utc >= cards.updated_at_utc THEN excluded.chapter ELSE cards.chapter END,
+                   topic = CASE WHEN excluded.updated_at_utc >= cards.updated_at_utc THEN excluded.topic ELSE cards.topic END,
+                   point = CASE WHEN excluded.updated_at_utc >= cards.updated_at_utc THEN excluded.point ELSE cards.point END,
+                   card_kind = CASE WHEN excluded.updated_at_utc >= cards.updated_at_utc THEN excluded.card_kind ELSE cards.card_kind END,
+                   bullets_json = CASE WHEN excluded.updated_at_utc >= cards.updated_at_utc THEN excluded.bullets_json ELSE cards.bullets_json END,
+                   citation_json = CASE WHEN excluded.updated_at_utc >= cards.updated_at_utc THEN excluded.citation_json ELSE cards.citation_json END,
+                   reviewed_at_utc = COALESCE(
+                     CASE
+                       WHEN excluded.reviewed_at_utc IS NOT NULL AND (cards.reviewed_at_utc IS NULL OR excluded.reviewed_at_utc >= cards.reviewed_at_utc)
+                       THEN excluded.reviewed_at_utc
+                       ELSE cards.reviewed_at_utc
+                     END,
+                     excluded.reviewed_at_utc
+                   ),
+                   updated_at_utc = MAX(cards.updated_at_utc, excluded.updated_at_utc)`
+              ).run(
+                wsId,
+                String(c.id),
+                c.conceptId ? String(c.conceptId) : null,
+                String(c.chapter),
+                String(c.topic),
+                String(c.point),
+                String(c.cardKind || 'keypoint'),
+                JSON.stringify(c.bullets || []),
+                c.citation ? JSON.stringify(c.citation) : null,
+                c.reviewedAt ? String(c.reviewedAt) : null,
+                updatedAt
+              );
+            }
+          }
+        } else if (entityType === 'frq') {
+          if (op === 'delete') {
+            db.prepare('DELETE FROM frq_prompts WHERE workspace_id = ? AND id = ?').run(wsId, entityId);
+          } else {
+            const promptText = clampString(payload.prompt, 4000);
+            if (promptText) {
+              const incomingAttempts = Array.isArray(payload.attempts) ? (payload.attempts as Array<Record<string, unknown>>) : [];
+              const existingRow = db
+                .prepare('SELECT attempts_json, updated_at_utc FROM frq_prompts WHERE workspace_id = ? AND id = ?')
+                .get(wsId, entityId) as { attempts_json: string; updated_at_utc: string } | undefined;
+              const existingAttempts = existingRow
+                ? safeJsonParse<Array<Record<string, unknown>>>(existingRow.attempts_json, [])
+                : [];
+              const attemptMap = new Map<string, Record<string, unknown>>();
+              for (const a of [...existingAttempts, ...incomingAttempts]) {
+                const aid = clampString(a?.id, 128);
+                if (aid && !attemptMap.has(aid)) attemptMap.set(aid, a);
+              }
+              const mergedAttempts = Array.from(attemptMap.values()).sort((a, b) =>
+                String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+              );
+              db.prepare(
+                `INSERT INTO frq_prompts (workspace_id, id, concept_id, chapter, topic, prompt, rubric_claims_json, citation_json, sample_answer, attempts_json, updated_at_utc)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(workspace_id, id) DO UPDATE SET
+                   concept_id = CASE WHEN excluded.updated_at_utc >= frq_prompts.updated_at_utc THEN excluded.concept_id ELSE frq_prompts.concept_id END,
+                   chapter = CASE WHEN excluded.updated_at_utc >= frq_prompts.updated_at_utc THEN excluded.chapter ELSE frq_prompts.chapter END,
+                   topic = CASE WHEN excluded.updated_at_utc >= frq_prompts.updated_at_utc THEN excluded.topic ELSE frq_prompts.topic END,
+                   prompt = CASE WHEN excluded.updated_at_utc >= frq_prompts.updated_at_utc THEN excluded.prompt ELSE frq_prompts.prompt END,
+                   rubric_claims_json = CASE WHEN excluded.updated_at_utc >= frq_prompts.updated_at_utc THEN excluded.rubric_claims_json ELSE frq_prompts.rubric_claims_json END,
+                   citation_json = CASE WHEN excluded.updated_at_utc >= frq_prompts.updated_at_utc THEN excluded.citation_json ELSE frq_prompts.citation_json END,
+                   sample_answer = CASE WHEN excluded.updated_at_utc >= frq_prompts.updated_at_utc THEN excluded.sample_answer ELSE frq_prompts.sample_answer END,
+                   attempts_json = excluded.attempts_json,
+                   updated_at_utc = MAX(frq_prompts.updated_at_utc, excluded.updated_at_utc)`
+              ).run(
+                wsId,
+                entityId,
+                clampString(payload.conceptId, 240, `${entityId}`),
+                clampString(payload.chapter, 200, 'Unsorted'),
+                clampString(payload.topic, 200, 'General'),
+                promptText,
+                JSON.stringify(Array.isArray(payload.rubricClaims) ? payload.rubricClaims : []),
+                payload.citation && typeof payload.citation === 'object' ? JSON.stringify(payload.citation) : null,
+                clampString(payload.sampleAnswer, 8000),
+                JSON.stringify(mergedAttempts),
+                updatedAt
+              );
+            }
+          }
         } else if (entityType === 'session' && op === 'upsert') {
           db.prepare(
             `INSERT INTO study_sessions (id, workspace_id, completed_at_utc, local_date_key, mode, scope_json, preset_used, total_count, correct_count, active_duration_ms, confidence_summary_json)
@@ -1245,7 +1336,9 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
               `INSERT INTO question_overrides (workspace_id, question_id, variant_index, override_json, status, updated_at_utc)
                VALUES (?, ?, ?, ?, ?, ?)
                ON CONFLICT(workspace_id, question_id, variant_index) DO UPDATE SET
-                 override_json = excluded.override_json, status = excluded.status, updated_at_utc = excluded.updated_at_utc`
+                 override_json = CASE WHEN excluded.updated_at_utc >= question_overrides.updated_at_utc THEN excluded.override_json ELSE question_overrides.override_json END,
+                 status = CASE WHEN excluded.updated_at_utc >= question_overrides.updated_at_utc THEN excluded.status ELSE question_overrides.status END,
+                 updated_at_utc = MAX(question_overrides.updated_at_utc, excluded.updated_at_utc)`
             ).run(wsId, qid, vIdx, JSON.stringify(payload), payload.status === 'resolved' ? 'resolved' : 'active', updatedAt);
           }
         }

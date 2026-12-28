@@ -31,12 +31,11 @@ Items intentionally deferred from the current build so they are tracked cleanly 
   - SMTP credentials (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`) for password reset & email verification.
   - `ADMIN_EMAILS` allowlist for Beta Feedback Inbox admin access.
 
-## 5. Full Offline Support (PWA / Service Worker)
-- **Current state**: Local data persistence in **IndexedDB** (with `localStorage` fallback) already works in guest mode, and signed-in accounts queue updates locally for sync.
-- **Next steps**:
-  - Add a Web App Manifest (`manifest.webmanifest`) + app icons for standalone installability.
-  - Add a Service Worker (e.g., via `vite-plugin-pwa` / Workbox) to cache the compiled JS/CSS/font app shell so the app **opens and reloads cleanly with zero internet connection**, not just while a tab stays open.
-  - Add an explicit offline-sync indicator and conflict-resolution verification across multi-tab / reconnect flows (delta sync flush on `online` event).
+## 5. Full Offline Support (PWA / Service Worker) — Implemented
+- **Implemented**:
+  - Web App Manifest (`manifest.webmanifest`) + SVG, `favicon.ico`, `apple-touch-icon.png` (180×180), `pwa-192x192.png`, `pwa-512x512.png`, and padded `pwa-maskable-512x512.png` icons + in-app install prompt (`PWAInstallButton` with iOS Safari instructions modal).
+  - Service Worker via `vite-plugin-pwa` / Workbox precaching the compiled JS/CSS/HTML/SVG/PNG app shell (excluding unused legacy assets and `/api/*` routes) with Google Fonts runtime caching and update prompts.
+  - Persistent offline cloud mirror + cached user profile + dirty workspace tracking in IndexedDB, cross-tab LWW conflict-resolution sync via `BroadcastChannel` (`localStorage` fallback), reconnect delta push/pull (`POST /api/v1/sync/push` + `GET /api/v1/sync/pull` extended with `card` and `frq` entities), floating `OfflineSyncIndicator`, TopBar/Sidebar offline states, and Settings **Offline & app install** panel.
 
 ## 6. Architecture & Distribution (Future)
 - **Marketing site**: Separate repo/project on root domain (`osmosis.com`); host the stateful app on a subdomain (`learn.osmosis.com`).

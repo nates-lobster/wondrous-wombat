@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../core/storage';
 import { useOsmosis } from '../context/OsmosisContext';
 import { Modal } from './ui/Modal';
+import { OsmosisLogo } from './ui/OsmosisLogo';
 
 export function AuthModal() {
   const { authModalOpen, authModalMode, closeAuthModal, loginWithEmail, registerWithEmail, smtpConfigured } = useOsmosis();
@@ -59,15 +60,27 @@ export function AuthModal() {
       size="sm"
     >
       <form onSubmit={handleSubmit} className="space-y-4">
-        <div className="grid grid-cols-2 gap-1 rounded-lg border border-[var(--glass-line)] bg-[var(--bg-canvas)]/70 p-1 text-xs font-medium">
+        <div className="tactile-surface flex items-center gap-3 p-3">
+          <OsmosisLogo size={40} />
+          <div className="min-w-0">
+            <div className="font-display text-sm font-semibold text-[var(--text-primary)]">
+              Osmosis Study Studio
+            </div>
+            <div className="text-xs text-[var(--text-secondary)]">
+              Spaced repetition, active recall, and synced snapshots.
+            </div>
+          </div>
+        </div>
+
+        <div className="tactile-track grid grid-cols-2 gap-1 p-1 text-xs font-medium">
           <button
             type="button"
             onClick={() => {
               setMode('login');
               setError('');
             }}
-            className={`rounded-md py-1.5 transition-colors ${
-              mode === 'login' ? 'bg-[var(--bg-hover)] text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
+            className={`py-1.5 transition-colors ${
+              mode === 'login' ? 'tactile-thumb' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
             }`}
           >
             Sign in
@@ -78,8 +91,8 @@ export function AuthModal() {
               setMode('register');
               setError('');
             }}
-            className={`rounded-md py-1.5 transition-colors ${
-              mode === 'register' ? 'bg-[var(--bg-hover)] text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
+            className={`py-1.5 transition-colors ${
+              mode === 'register' ? 'tactile-thumb' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
             }`}
           >
             Create account

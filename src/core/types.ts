@@ -13,6 +13,7 @@ export type AppView =
   | 'study'
   | 'frq'
   | 'library'
+  | 'marketplace'
   | 'flashcards'
   | 'insights'
   | 'statistics'

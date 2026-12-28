@@ -43,10 +43,8 @@ export function ConfirmDialog({
             type="button"
             data-autofocus
             onClick={onConfirm}
-            className={`whitespace-nowrap shrink-0 rounded-lg px-3.5 py-2 text-sm font-medium transition-colors ${
-              destructive
-                ? 'bg-[#ff6161] text-[#07080a] hover:bg-[#ff7a7a]'
-                : 'btn-primary'
+            className={`whitespace-nowrap shrink-0 px-3.5 py-2 text-sm font-medium ${
+              destructive ? 'btn-danger' : 'btn-primary'
             }`}
           >
             {confirmLabel}

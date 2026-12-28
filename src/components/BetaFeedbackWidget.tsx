@@ -2,22 +2,38 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { domToCanvas } from 'modern-screenshot';
 import {
   Camera,
+  Compass,
   Download,
   ImagePlus,
+  LayoutGrid,
   MessageSquarePlus,
-  MonitorUp,
   PencilRuler,
   Send,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
-import type { BetaFeedbackCategory, BetaFeedbackItem } from '../core/types';
+import type { AppView, BetaFeedbackCategory, BetaFeedbackItem } from '../core/types';
+import {
+  APP_RELEASE_CHANNEL,
+  APP_RELEASE_LABEL,
+  APP_VERSION,
+  OPEN_CHANGELOG_EVENT,
+  readLastSeenVersion,
+  readOnboardingSeen,
+  requestUpdateTour,
+  requestWelcomeTour,
+  writeLastSeenVersion,
+  type ChangelogTab,
+} from '../core/version';
+import { PARSED_CHANGELOG, type ChangelogCategory } from '../core/changelog';
 import { api } from '../core/storage';
 import { useOsmosis } from '../context/OsmosisContext';
 import { useToast } from './ui/ToastProvider';
-import { Portal, Z_DIALOG, Z_FEEDBACK } from './ui/Portal';
+import { Portal, Z_DIALOG } from './ui/Portal';
 import { Modal } from './ui/Modal';
 import { ScreenshotAnnotator } from './ScreenshotAnnotator';
+import { MiniOsmosisPicker, type MiniPickerSelection } from './MiniOsmosisPicker';
 
 const LOCAL_FEEDBACK_KEY = 'osmosis_beta_feedback_local';
 
@@ -40,18 +56,28 @@ const CATEGORY_META: Array<{ id: BetaFeedbackCategory; label: string; placeholde
   {
     id: 'other',
     label: 'Other',
-    placeholder: 'Share anything else on your mind about this beta build.',
+    placeholder: 'Share anything else on your mind about this alpha build.',
   },
 ];
 
 const VIEW_LABELS: Record<string, string> = {
   dashboard: 'Overview',
-  study: 'Practice',
-  flashcards: 'Key-point cards',
-  library: 'Library',
-  insights: 'Knowledge map',
-  statistics: 'Analytics',
+  study: 'Active session',
+  frq: 'FRQ Practice',
+  flashcards: 'Key-Point Cards',
+  library: 'Question Bank',
+  insights: 'Knowledge Map',
+  statistics: 'Statistics',
   settings: 'Settings',
+  admin: 'Admin Inbox',
+};
+
+const SECTION_STYLE: Record<ChangelogCategory, string> = {
+  Added: 'text-[var(--state-mastered)]',
+  Changed: 'text-[var(--state-consolidating)]',
+  Moved: 'text-[var(--state-learning)]',
+  Fixed: 'text-[var(--accent-text)]',
+  Removed: 'text-[var(--state-due)]',
 };
 
 function readLocalReports(): BetaFeedbackItem[] {
@@ -69,7 +95,6 @@ function saveLocalReports(items: BetaFeedbackItem[]) {
   try {
     localStorage.setItem(LOCAL_FEEDBACK_KEY, JSON.stringify(items.slice(0, 15)));
   } catch {
-    // Fallback without screenshots if localStorage quota is tight
     try {
       const stripped = items.slice(0, 15).map((item) => ({ ...item, screenshotDataUrl: null }));
       localStorage.setItem(LOCAL_FEEDBACK_KEY, JSON.stringify(stripped));
@@ -127,14 +152,20 @@ function downloadDataUrl(dataUrl: string, filename: string) {
 }
 
 export function BetaFeedbackWidget() {
-  const { view, activeWorkspace, themeMode, user } = useOsmosis();
+  const { ready, shareToken, view, setView, activeWorkspace, themeMode, user } = useOsmosis();
   const { pushToast } = useToast();
 
   const [open, setOpen] = useState(false);
-  const [tab, setTab] = useState<'compose' | 'recent'>('compose');
+  const [tab, setTab] = useState<ChangelogTab>('changelog');
+  const [isUpdatePrompt, setIsUpdatePrompt] = useState(false);
+
+  // Feedback form state
   const [category, setCategory] = useState<BetaFeedbackCategory>('ui');
   const [message, setMessage] = useState('');
   const [email, setEmail] = useState('');
+  const [targetView, setTargetView] = useState<AppView>(view);
+  const [targetSection, setTargetSection] = useState<string | undefined>(undefined);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [screenshotDataUrl, setScreenshotDataUrl] = useState<string | null>(null);
   const [annotatingUrl, setAnnotatingUrl] = useState<string | null>(null);
   const [capturing, setCapturing] = useState(false);
@@ -153,6 +184,48 @@ export function BetaFeedbackWidget() {
     }
   }, [user?.email, email]);
 
+  // Keep default target view synced when opening feedback
+  useEffect(() => {
+    if (open && !pickerOpen) {
+      setTargetView(view);
+    }
+  }, [open, view, pickerOpen]);
+
+  // Returning user after an update: show Changelog (never full onboarding)
+  useEffect(() => {
+    if (!ready || shareToken) return;
+    if (readOnboardingSeen() && readLastSeenVersion() !== APP_VERSION) {
+      const timer = window.setTimeout(() => {
+        setTab('changelog');
+        setIsUpdatePrompt(true);
+        setOpen(true);
+      }, 320);
+      return () => window.clearTimeout(timer);
+    }
+  }, [ready, shareToken]);
+
+  // Open from sidebar version button or Settings
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<{ tab?: ChangelogTab }>).detail;
+      setTab(detail?.tab || 'changelog');
+      setIsUpdatePrompt(false);
+      setTargetView(view);
+      setTargetSection(undefined);
+      setOpen(true);
+    };
+    window.addEventListener(OPEN_CHANGELOG_EVENT, handler);
+    return () => window.removeEventListener(OPEN_CHANGELOG_EVENT, handler);
+  }, [view]);
+
+  const handleClose = useCallback(() => {
+    if (isUpdatePrompt) {
+      writeLastSeenVersion(APP_VERSION);
+      setIsUpdatePrompt(false);
+    }
+    setOpen(false);
+  }, [isUpdatePrompt]);
+
   const loadRecent = useCallback(async () => {
     setLoadingRecent(true);
     try {
@@ -170,14 +243,14 @@ export function BetaFeedbackWidget() {
   }, [user]);
 
   useEffect(() => {
-    if (open && tab === 'recent') {
+    if (open && tab === 'notes') {
       void loadRecent();
     }
   }, [open, tab, loadRecent]);
 
-  // Handle Ctrl/Cmd+V image paste while modal is open
+  // Handle Ctrl/Cmd+V image paste while feedback tab is open
   useEffect(() => {
-    if (!open || tab !== 'compose' || annotatingUrl) return;
+    if (!open || tab !== 'feedback' || annotatingUrl) return;
     const onPaste = (e: ClipboardEvent) => {
       const items = e.clipboardData?.items;
       if (!items) return;
@@ -229,15 +302,14 @@ export function BetaFeedbackWidget() {
     setAnnotatingUrl(null);
 
     try {
-      // Wait so the feedback modal unmounts completely before capture
       await new Promise<void>((resolve) => {
         requestAnimationFrame(() => {
-          window.setTimeout(resolve, 200);
+          window.setTimeout(resolve, 240);
         });
       });
 
       const bgColor =
-        getComputedStyle(document.documentElement).getPropertyValue('--bg-canvas').trim() || '#060709';
+        getComputedStyle(document.documentElement).getPropertyValue('--bg-canvas').trim() || '#090B0E';
 
       const canvas = await domToCanvas(document.body, {
         scale: Math.min(2, window.devicePixelRatio || 1),
@@ -254,61 +326,34 @@ export function BetaFeedbackWidget() {
       setScreenshotDataUrl(dataUrl);
       setAnnotatingUrl(dataUrl);
     } catch {
-      pushToast('Auto-capture failed in this browser. Try Share window or Upload image.', 'warning');
+      pushToast('Auto-capture failed in this browser. Try Pick screen or Upload image.', 'warning');
+      setTab('feedback');
       setOpen(true);
     } finally {
       setCapturing(false);
     }
   }, [pushToast]);
 
-  const captureDisplayMedia = useCallback(async () => {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
-      pushToast('Window capture is not supported in this browser.', 'warning');
-      return;
-    }
-    setCapturing(true);
-    setOpen(false);
-    try {
-      await new Promise((r) => window.setTimeout(r, 150));
-      let stream: MediaStream;
-      try {
-        stream = await navigator.mediaDevices.getDisplayMedia({
-          video: { preferCurrentTab: true } as MediaTrackConstraints,
-          audio: false,
-        });
-      } catch {
-        stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
-      }
-      const video = document.createElement('video');
-      video.srcObject = stream;
-      video.muted = true;
-      await video.play();
-      await new Promise((r) => requestAnimationFrame(() => r(null)));
+  const handleJumpAndCapture = useCallback(
+    async (sel: MiniPickerSelection) => {
+      setTargetView(sel.view);
+      setTargetSection(sel.section);
+      setPickerOpen(false);
+      setView(sel.view);
+      await capturePageScreenshot();
+    },
+    [setView, capturePageScreenshot]
+  );
 
-      const canvas = document.createElement('canvas');
-      canvas.width = video.videoWidth || 1280;
-      canvas.height = video.videoHeight || 720;
-      const ctx = canvas.getContext('2d');
-      ctx?.drawImage(video, 0, 0, canvas.width, canvas.height);
-      stream.getTracks().forEach((t) => t.stop());
-
-      const dataUrl = compressCanvasToJpeg(canvas, 1600);
-      setScreenshotDataUrl(dataUrl);
-      setAnnotatingUrl(dataUrl);
-    } catch {
-      pushToast('Window capture was canceled or blocked.', 'info');
-      setOpen(true);
-    } finally {
-      setCapturing(false);
-    }
-  }, [pushToast]);
+  const contextRoute =
+    typeof window !== 'undefined' ? window.location.pathname + window.location.search : '/';
 
   const contextMeta = {
-    view,
+    view: targetSection ? `${targetView} (${targetSection})` : targetView,
     workspaceName: activeWorkspace.name,
-    viewport: `${window.innerWidth}×${window.innerHeight}`,
+    viewport: `${typeof window !== 'undefined' ? window.innerWidth : 1280}×${typeof window !== 'undefined' ? window.innerHeight : 720}`,
     themeMode,
-    route: window.location.pathname + window.location.search,
+    route: contextRoute,
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -334,8 +379,9 @@ export function BetaFeedbackWidget() {
 
       setMessage('');
       setScreenshotDataUrl(null);
+      setTargetSection(undefined);
       pushToast('Thanks — feedback saved.', 'success');
-      setTab('recent');
+      setTab('notes');
       await loadRecent();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not send feedback.';
@@ -361,65 +407,58 @@ export function BetaFeedbackWidget() {
   };
 
   const activeCategoryMeta = CATEGORY_META.find((c) => c.id === category) || CATEGORY_META[0];
-  const viewLabel = VIEW_LABELS[view] || view;
+  const targetLabel = `${VIEW_LABELS[targetView] || targetView}${targetSection ? ` · ${targetSection}` : ''}`;
 
   return (
     <>
-      {/* Always-hovering bottom-right feedback button */}
-      <Portal>
-        <button
-          type="button"
-          data-feedback-ignore="true"
-          data-tour="feedback-fab"
-          onClick={() => setOpen(true)}
-          aria-label="Send beta feedback"
-          title="Beta feedback & screenshot annotator"
-          style={{ zIndex: Z_FEEDBACK }}
-          className="feedback-fab fixed bottom-4 right-4 inline-flex h-11 w-11 items-center justify-center rounded-full sm:bottom-6 sm:right-6 sm:w-auto sm:gap-2 sm:px-4"
-        >
-          <span className="relative flex items-center justify-center">
-            <MessageSquarePlus className="h-[18px] w-[18px] text-[var(--accent-text)]" />
-            <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[var(--stripe-accent)] ring-2 ring-[var(--bg-elevated)]" />
-          </span>
-          <span className="hidden text-[13px] font-medium tracking-tight text-[var(--text-primary)] sm:inline">
-            Feedback
-          </span>
-        </button>
-      </Portal>
-
-      {/* Main Feedback Modal */}
       <Modal
         open={open}
-        onClose={() => setOpen(false)}
-        title="Beta feedback"
-        description="Spot something awkward? Capture this screen, mark it up, and send a note."
+        onClose={handleClose}
+        title={isUpdatePrompt ? `What’s new in ${APP_RELEASE_LABEL}` : `Osmosis ${APP_RELEASE_LABEL}`}
+        description={
+          isUpdatePrompt
+            ? 'You’re returning after an update. Review what changed or click "Show me what’s new".'
+            : `${APP_RELEASE_CHANNEL} release history, walkthrough tours, and feedback.`
+        }
         size="lg"
         ignoreScreenshot
       >
         <div className="space-y-4">
-          {/* Tabs */}
-          <div className="flex items-center gap-1 rounded-[10px] border border-[var(--glass-line)] bg-black/20 p-1">
+          {/* Unified Changelog | Feedback | Notes tabs */}
+          <div className="tactile-track flex items-center gap-1 p-1">
             <button
               type="button"
-              onClick={() => setTab('compose')}
-              className={`flex-1 rounded-[7px] px-3 py-1.5 text-xs font-medium transition-colors ${
-                tab === 'compose'
-                  ? 'bg-[var(--bg-subtle)] text-[var(--text-primary)]'
+              onClick={() => setTab('changelog')}
+              className={`flex-1 px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                tab === 'changelog'
+                  ? 'tactile-thumb'
                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
             >
-              Send feedback
+              Changelog
             </button>
             <button
               type="button"
-              onClick={() => setTab('recent')}
-              className={`flex-1 rounded-[7px] px-3 py-1.5 text-xs font-medium transition-colors ${
-                tab === 'recent'
-                  ? 'bg-[var(--bg-subtle)] text-[var(--text-primary)]'
+              onClick={() => setTab('feedback')}
+              className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                tab === 'feedback'
+                  ? 'tactile-thumb'
                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
             >
-              Recent notes
+              <MessageSquarePlus className="h-3.5 w-3.5" />
+              <span>Feedback</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('notes')}
+              className={`flex-1 px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                tab === 'notes'
+                  ? 'tactile-thumb'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              Submitted feedback
               {recentItems.length > 0 && (
                 <span className="ml-1.5 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
                   {recentItems.length}
@@ -428,7 +467,119 @@ export function BetaFeedbackWidget() {
             </button>
           </div>
 
-          {tab === 'compose' ? (
+          {tab === 'changelog' && (
+            <div className="space-y-5">
+              {/* Quick tour actions */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5 border border-[var(--glass-line)] bg-[var(--bg-canvas)]/55 p-3">
+                <div className="min-w-0 text-xs text-[var(--text-secondary)]">
+                  Want a quick visual pointer on what changed or how Osmosis works?
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      writeLastSeenVersion(APP_VERSION);
+                      setIsUpdatePrompt(false);
+                      setOpen(false);
+                      requestUpdateTour();
+                    }}
+                    className="btn-primary inline-flex h-8 items-center gap-1.5 px-3 text-xs font-medium whitespace-nowrap"
+                  >
+                    <Search className="h-3.5 w-3.5" />
+                    Show me what&apos;s new
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      writeLastSeenVersion(APP_VERSION);
+                      setIsUpdatePrompt(false);
+                      setOpen(false);
+                      requestWelcomeTour();
+                    }}
+                    className="btn-glass inline-flex h-8 items-center gap-1.5 px-3 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] whitespace-nowrap"
+                  >
+                    <Compass className="h-3.5 w-3.5" />
+                    Full onboarding
+                  </button>
+                </div>
+              </div>
+
+              {PARSED_CHANGELOG.note && (
+                <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+                  {PARSED_CHANGELOG.note}
+                </p>
+              )}
+
+              {/* Release entries parsed from CHANGELOG.md */}
+              <div className="space-y-6">
+                {PARSED_CHANGELOG.releases.map((rel, idx) => (
+                  <article
+                    key={rel.version}
+                    className={idx > 0 ? 'border-t border-[var(--glass-line)] pt-5' : ''}
+                  >
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <div className="flex flex-wrap items-baseline gap-2">
+                        <h3 className="font-mono text-sm font-semibold text-[var(--text-primary)] tabular-nums">
+                          {rel.version.toLowerCase() === 'unreleased' ? 'Unreleased' : `v${rel.version}`}
+                        </h3>
+                        {rel.title && (
+                          <span className="text-sm font-medium text-[var(--text-secondary)]">
+                            {rel.title}
+                          </span>
+                        )}
+                      </div>
+                      <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                        {rel.version.toLowerCase() === 'unreleased' ? 'Next release draft' : rel.date}
+                      </span>
+                    </div>
+
+                    <div className="mt-3 space-y-3">
+                      {rel.sections.map((section) => (
+                        <div key={section.category} className="space-y-1.5">
+                          <div
+                            className={`font-mono text-[11px] font-medium ${SECTION_STYLE[section.category]}`}
+                          >
+                            {section.category}
+                          </div>
+                          <ul className="space-y-1.5 pl-4 text-[13px] leading-relaxed text-[var(--text-secondary)] list-disc">
+                            {section.items.map((item, bi) => (
+                              <li key={bi}>
+                                {item.lead && (
+                                  <span className="font-medium text-[var(--text-primary)]">
+                                    {item.lead}:{' '}
+                                  </span>
+                                )}
+                                <span>{item.body}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ))}
+                    </div>
+                  </article>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--glass-line)] pt-3">
+                <button
+                  type="button"
+                  onClick={() => setTab('feedback')}
+                  className="text-xs font-medium text-[var(--accent-text)] hover:underline"
+                >
+                  Spot a bug or have an idea? Send feedback →
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClose}
+                  className="btn-glass inline-flex h-8 items-center px-3.5 text-xs font-medium"
+                >
+                  {isUpdatePrompt ? 'Got it' : 'Close'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {tab === 'feedback' && (
             <form onSubmit={handleSubmit} className="space-y-4">
               {/* Category selector */}
               <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
@@ -439,10 +590,10 @@ export function BetaFeedbackWidget() {
                       key={cat.id}
                       type="button"
                       onClick={() => setCategory(cat.id)}
-                      className={`rounded-[9px] border px-2.5 py-2 text-xs font-medium transition-colors ${
+                      className={`px-2.5 py-2 text-xs font-medium transition-colors ${
                         active
-                          ? 'border-[var(--stripe-accent)] bg-[color-mix(in_srgb,var(--stripe-accent)_14%,transparent)] text-[var(--text-primary)]'
-                          : 'border-[var(--glass-line)] bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+                          ? 'tactile-thumb-accent'
+                          : 'btn-glass text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                       }`}
                     >
                       {cat.label}
@@ -467,7 +618,7 @@ export function BetaFeedbackWidget() {
                 />
               </div>
 
-              {/* Screenshot capture & annotation section */}
+              {/* Screenshot capture + Mini Osmosis picker */}
               <div
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -479,10 +630,10 @@ export function BetaFeedbackWidget() {
                   setDragOver(false);
                   handleFileImport(e.dataTransfer.files?.[0]);
                 }}
-                className={`rounded-[12px] border border-dashed p-3 transition-colors ${
+                className={`border border-dashed p-3 transition-colors space-y-3 ${
                   dragOver
                     ? 'border-[var(--stripe-accent)] bg-[color-mix(in_srgb,var(--stripe-accent)_8%,transparent)]'
-                    : 'border-[var(--glass-line-hover)] bg-black/15'
+                    : 'border-[var(--glass-line-hover)] bg-[var(--bg-canvas)]/45'
                 }`}
               >
                 <input
@@ -498,7 +649,7 @@ export function BetaFeedbackWidget() {
 
                 {screenshotDataUrl ? (
                   <div className="space-y-2.5">
-                    <div className="relative overflow-hidden rounded-[9px] border border-[var(--glass-line)] bg-black/40">
+                    <div className="relative overflow-hidden border border-[var(--glass-line)] bg-[var(--bg-canvas)]">
                       <img
                         src={screenshotDataUrl}
                         alt="Attached feedback screenshot"
@@ -517,6 +668,14 @@ export function BetaFeedbackWidget() {
                         >
                           <PencilRuler className="h-3.5 w-3.5" />
                           <span>Annotate</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPickerOpen((o) => !o)}
+                          className="btn-glass inline-flex h-8 items-center gap-1.5 px-2.5 text-xs"
+                        >
+                          <LayoutGrid className="h-3.5 w-3.5" />
+                          <span>Pick screen</span>
                         </button>
                         <button
                           type="button"
@@ -544,7 +703,7 @@ export function BetaFeedbackWidget() {
                       <button
                         type="button"
                         onClick={() => setScreenshotDataUrl(null)}
-                        className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--state-due)]"
+                        className="inline-flex h-8 items-center gap-1 px-2 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--state-due)]"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                         <span>Remove</span>
@@ -555,31 +714,31 @@ export function BetaFeedbackWidget() {
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div className="space-y-0.5">
                       <p className="text-xs font-medium text-[var(--text-primary)]">
-                        Attach a screenshot to mark up changes
+                        Point to a screen or attach a screenshot
                       </p>
                       <p className="text-[11px] text-[var(--text-muted)]">
-                        Auto-capture this page, drop an image, or press Ctrl/Cmd+V to paste.
+                        Pick any screen in mini Osmosis, capture this view, drop an image, or press Ctrl/Cmd+V.
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        onClick={capturePageScreenshot}
-                        disabled={capturing}
-                        className="btn-primary inline-flex h-8 items-center gap-1.5 px-3 text-xs"
+                        onClick={() => setPickerOpen((o) => !o)}
+                        className={`inline-flex h-8 items-center gap-1.5 px-3 text-xs font-medium ${
+                          pickerOpen ? 'tactile-thumb-accent' : 'btn-primary'
+                        }`}
                       >
-                        <Camera className="h-3.5 w-3.5" />
-                        <span>{capturing ? 'Capturing...' : 'Capture screen'}</span>
+                        <LayoutGrid className="h-3.5 w-3.5" />
+                        <span>Pick screen</span>
                       </button>
                       <button
                         type="button"
-                        onClick={captureDisplayMedia}
+                        onClick={capturePageScreenshot}
                         disabled={capturing}
                         className="btn-glass inline-flex h-8 items-center gap-1.5 px-2.5 text-xs"
-                        title="Share browser tab or window"
                       >
-                        <MonitorUp className="h-3.5 w-3.5" />
-                        <span>Window</span>
+                        <Camera className="h-3.5 w-3.5" />
+                        <span>{capturing ? 'Capturing...' : 'Capture'}</span>
                       </button>
                       <button
                         type="button"
@@ -591,6 +750,19 @@ export function BetaFeedbackWidget() {
                       </button>
                     </div>
                   </div>
+                )}
+
+                {pickerOpen && (
+                  <MiniOsmosisPicker
+                    selectedView={targetView}
+                    selectedSection={targetSection}
+                    capturing={capturing}
+                    onSelect={(sel) => {
+                      setTargetView(sel.view);
+                      setTargetSection(sel.section);
+                    }}
+                    onJumpAndCapture={(sel) => void handleJumpAndCapture(sel)}
+                  />
                 )}
               </div>
 
@@ -612,12 +784,12 @@ export function BetaFeedbackWidget() {
               {/* Context line + Submit */}
               <div className="flex flex-col gap-3 border-t border-[var(--glass-line)] pt-3 sm:flex-row sm:items-center sm:justify-between">
                 <p className="font-mono text-[11px] text-[var(--text-muted)]">
-                  {viewLabel} · {contextMeta.viewport} · {themeMode} · {activeWorkspace.name}
+                  {targetLabel} · {contextMeta.viewport} · {themeMode} · {activeWorkspace.name}
                 </p>
                 <div className="flex items-center justify-end gap-2">
                   <button
                     type="button"
-                    onClick={() => setOpen(false)}
+                    onClick={handleClose}
                     className="btn-glass inline-flex h-9 items-center px-3.5 text-xs font-medium"
                   >
                     Close
@@ -633,7 +805,9 @@ export function BetaFeedbackWidget() {
                 </div>
               </div>
             </form>
-          ) : (
+          )}
+
+          {tab === 'notes' && (
             <div className="space-y-3">
               {loadingRecent ? (
                 <p className="py-8 text-center text-sm text-[var(--text-muted)]">Loading notes...</p>
@@ -647,17 +821,18 @@ export function BetaFeedbackWidget() {
               ) : (
                 <div className="space-y-2.5">
                   {recentItems.map((item) => {
-                    const catLabel = CATEGORY_META.find((c) => c.id === item.category)?.label || item.category;
+                    const catLabel =
+                      CATEGORY_META.find((c) => c.id === item.category)?.label || item.category;
                     return (
                       <div
                         key={item.id}
-                        className="flex gap-3 rounded-[11px] border border-[var(--glass-line)] bg-black/15 p-3"
+                        className="flex gap-3 border border-[var(--glass-line)] bg-[var(--bg-canvas)]/45 p-3"
                       >
                         {item.screenshotDataUrl && (
                           <button
                             type="button"
                             onClick={() => setPreviewItem(item)}
-                            className="h-16 w-24 shrink-0 overflow-hidden rounded-md border border-[var(--glass-line)] bg-black/40 transition-transform hover:scale-[1.03]"
+                            className="h-16 w-24 shrink-0 overflow-hidden border border-[var(--glass-line)] bg-[var(--bg-canvas)] transition-transform hover:scale-[1.03]"
                             title="Open annotated screenshot"
                           >
                             <img
@@ -670,7 +845,9 @@ export function BetaFeedbackWidget() {
                         <div className="min-w-0 flex-1">
                           <div className="flex items-start justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-muted)]">
-                              <span className="font-medium text-[var(--text-primary)]">{catLabel}</span>
+                              <span className="font-medium text-[var(--text-primary)]">
+                                {catLabel}
+                              </span>
                               <span>·</span>
                               <span className="font-mono">
                                 {VIEW_LABELS[item.context?.view] || item.context?.view || 'App'}
@@ -684,7 +861,7 @@ export function BetaFeedbackWidget() {
                               type="button"
                               onClick={() => void handleDeleteNote(item.id)}
                               aria-label="Delete report"
-                              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--state-due)]"
+                              className="p-1 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--state-due)]"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
@@ -710,11 +887,13 @@ export function BetaFeedbackWidget() {
           onDone={(annotated) => {
             setScreenshotDataUrl(annotated);
             setAnnotatingUrl(null);
+            setTab('feedback');
             setOpen(true);
             pushToast('Annotated screenshot attached.', 'success');
           }}
           onCancel={() => {
             setAnnotatingUrl(null);
+            setTab('feedback');
             setOpen(true);
           }}
           onRecapture={capturePageScreenshot}
@@ -725,13 +904,13 @@ export function BetaFeedbackWidget() {
       {previewItem && previewItem.screenshotDataUrl && (
         <Portal>
           <div
-            className="fixed inset-0 flex items-center justify-center bg-black/80 p-4 backdrop-blur-md"
+            className="fixed inset-0 flex items-center justify-center bg-[var(--modal-scrim)] p-4"
             style={{ zIndex: Z_DIALOG }}
             data-feedback-ignore="true"
             onClick={() => setPreviewItem(null)}
           >
             <div
-              className="glass-overlay relative max-h-[90vh] max-w-4xl overflow-hidden rounded-2xl p-3"
+              className="glass-overlay relative max-h-[90vh] max-w-4xl overflow-hidden p-3"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="mb-2 flex items-center justify-between gap-3 px-1">
@@ -756,7 +935,7 @@ export function BetaFeedbackWidget() {
                     type="button"
                     onClick={() => setPreviewItem(null)}
                     aria-label="Close preview"
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-white"
+                    className="inline-flex h-8 w-8 items-center justify-center text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -765,7 +944,7 @@ export function BetaFeedbackWidget() {
               <img
                 src={previewItem.screenshotDataUrl}
                 alt="Saved feedback screenshot"
-                className="max-h-[78vh] w-full rounded-xl object-contain"
+                className="max-h-[78vh] w-full object-contain"
               />
             </div>
           </div>

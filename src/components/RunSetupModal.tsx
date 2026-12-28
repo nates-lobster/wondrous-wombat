@@ -1,13 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Bookmark, ChevronDown, Trash2 } from 'lucide-react';
-import type { RunCountOption, RunMode, StrictnessPresetId } from '../core/types';
-import { getScopeImportance, RUN_COUNT_OPTIONS, STRICTNESS_PRESETS } from '../core/engine';
+import type { RunCountOption, RunMode } from '../core/types';
+import { getScopeImportance, resolveEffectiveConfig, RUN_COUNT_OPTIONS } from '../core/engine';
 import { useOsmosis } from '../context/OsmosisContext';
 import { Modal } from './ui/Modal';
 import { AnchoredPopover } from './ui/AnchoredPopover';
 import { PromptDialog } from './ui/PromptDialog';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { Z_POPOVER } from './ui/Portal';
+
+type QuestionOrder = 'targeted' | 'comprehensive';
 
 export function RunSetupModal() {
   const {
@@ -21,13 +23,13 @@ export function RunSetupModal() {
     setView,
   } = useOsmosis();
 
-  const [mode, setMode] = useState<RunMode>('targeted');
+  const [order, setOrder] = useState<QuestionOrder>('targeted');
   const [count, setCount] = useState<RunCountOption>(activeWorkspace.settings.defaultCount);
   const [timed, setTimed] = useState(false);
+  const [loopUntilTimeout, setLoopUntilTimeout] = useState(false);
   const [minutes, setMinutes] = useState(10);
   const [selectedChapters, setSelectedChapters] = useState<string[]>([]);
   const [topic, setTopic] = useState('');
-  const [presetOverride, setPresetOverride] = useState<StrictnessPresetId>(activeWorkspace.settings.strictnessPreset);
   const [blindRecall, setBlindRecall] = useState(Boolean(activeWorkspace.settings.blindRecallDefault));
 
   const [chapterPickerOpen, setChapterPickerOpen] = useState(false);
@@ -38,22 +40,27 @@ export function RunSetupModal() {
 
   useEffect(() => {
     if (!runSetupOpen) return;
-    setMode(runSetupSeed?.mode || 'targeted');
+    const seededTimeboxed = runSetupSeed?.mode === 'timeboxed';
+    setOrder(runSetupSeed?.mode === 'comprehensive' ? 'comprehensive' : 'targeted');
     setCount(runSetupSeed?.count ?? activeWorkspace.settings.defaultCount);
-    setTimed(Boolean(runSetupSeed?.timed || runSetupSeed?.mode === 'timeboxed'));
+    setTimed(Boolean(runSetupSeed?.timed || seededTimeboxed));
+    setLoopUntilTimeout(seededTimeboxed);
     setMinutes(runSetupSeed?.minutes || 10);
     setSelectedChapters(runSetupSeed?.chapters || []);
     setTopic(runSetupSeed?.topic || '');
-    setPresetOverride(runSetupSeed?.presetOverride || activeWorkspace.settings.strictnessPreset);
     setBlindRecall(runSetupSeed?.blindRecall ?? Boolean(activeWorkspace.settings.blindRecallDefault));
     setChapterPickerOpen(false);
   }, [
     runSetupOpen,
     runSetupSeed,
     activeWorkspace.settings.defaultCount,
-    activeWorkspace.settings.strictnessPreset,
     activeWorkspace.settings.blindRecallDefault,
   ]);
+
+  const effectiveConfig = useMemo(
+    () => resolveEffectiveConfig(activeWorkspace.settings),
+    [activeWorkspace.settings]
+  );
 
   const chapters = useMemo(() => {
     return Array.from(new Set(activeWorkspace.questions.map((q) => q.chapter || 'Unsorted'))).sort();
@@ -91,15 +98,16 @@ export function RunSetupModal() {
     setTopic('');
   };
 
+  const resolvedMode: RunMode = timed && loopUntilTimeout ? 'timeboxed' : order;
+
   const handleStart = () => {
     startRun({
-      mode,
-      count,
-      timed: mode === 'timeboxed' ? true : timed,
+      mode: resolvedMode,
+      count: resolvedMode === 'timeboxed' ? 'all' : count,
+      timed,
       minutes,
       chapters: selectedChapters,
       topic,
-      presetOverride,
       blindRecall,
     });
   };
@@ -116,8 +124,10 @@ export function RunSetupModal() {
       <Modal
         open={runSetupOpen}
         onClose={closeRunSetup}
-        title="Configure study session"
-        description={`${matchCount} question${matchCount === 1 ? '' : 's'} currently in scope.`}
+        title="Start a review session"
+        description={`${matchCount} question${matchCount === 1 ? '' : 's'} in scope${
+          daysToExam !== null && daysToExam >= 0 ? ` · Exam in ${daysToExam}d` : ''
+        }`}
         size="md"
         footer={
           <div className="flex w-full items-center justify-between gap-2">
@@ -163,15 +173,16 @@ export function RunSetupModal() {
                     <button
                       type="button"
                       onClick={() => {
-                        setMode(p.mode);
+                        const isLoop = p.mode === 'timeboxed';
+                        setOrder(p.mode === 'comprehensive' ? 'comprehensive' : 'targeted');
                         setCount(p.count);
-                        setTimed(p.timed);
+                        setTimed(p.timed || isLoop);
+                        setLoopUntilTimeout(isLoop);
                         setMinutes(p.minutes);
                         setSelectedChapters(p.chapters);
                         setTopic(p.topic);
-                        if (p.strictnessPreset) setPresetOverride(p.strictnessPreset);
                       }}
-                      className="px-2.5 py-1.5 font-medium text-[var(--text-primary)] hover:opacity-80"
+                      className="px-2.5 py-1.5 font-medium text-[var(--text-primary)] hover:opacity-80 whitespace-nowrap"
                     >
                       {p.name}
                     </button>
@@ -189,138 +200,127 @@ export function RunSetupModal() {
             </div>
           )}
 
+          {/* Question ordering: 2 genuinely distinct choices */}
           <div>
-            <div className="mb-2 text-xs font-medium text-[var(--text-muted)]">Session mode</div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <div className="mb-2 text-xs font-medium text-[var(--text-muted)]">Question order</div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {([
-                { id: 'targeted', title: 'Targeted', desc: 'Prioritizes due & weak items' },
-                { id: 'comprehensive', title: 'Comprehensive', desc: 'Lowest retrievability first' },
-                { id: 'timeboxed', title: 'Timed Focus', desc: 'Loops until time runs out' },
-              ] as Array<{ id: RunMode; title: string; desc: string }>).map((item) => (
+                {
+                  id: 'targeted',
+                  title: 'Smart mix',
+                  desc: `Due and learning items first, plus a light mix of mastered cards (${activeWorkspace.settings.knownMixPct}%).`,
+                },
+                {
+                  id: 'comprehensive',
+                  title: 'Weakest first',
+                  desc: 'Strictly lowest recall and highest-risk questions across your scope—no mastered filler.',
+                },
+              ] as Array<{ id: QuestionOrder; title: string; desc: string }>).map((item) => (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => {
-                    setMode(item.id);
-                    if (item.id === 'timeboxed') setTimed(true);
-                  }}
-                  aria-pressed={mode === item.id}
-                  className={`rounded-lg border p-3 text-left transition-colors ${
-                    mode === item.id
+                  onClick={() => setOrder(item.id)}
+                  aria-pressed={order === item.id}
+                  className={`rounded-lg border p-3.5 text-left transition-colors ${
+                    order === item.id
                       ? 'border-[var(--stripe-accent)]/60 bg-[var(--accent-soft)]'
                       : 'border-[var(--glass-line)] bg-[var(--bg-elevated)]/70 hover:border-[var(--glass-line-hover)]'
                   }`}
                 >
                   <div className="text-sm font-medium text-[var(--text-primary)]">{item.title}</div>
-                  <div className="mt-0.5 text-xs text-[var(--text-muted)]">{item.desc}</div>
+                  <div className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">{item.desc}</div>
                 </button>
               ))}
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            {mode !== 'timeboxed' ? (
-              <label className="block text-sm font-medium text-[var(--text-secondary)]">
-                Question count
-                <select
-                  value={String(count)}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    setCount(v === 'all' ? 'all' : (Number(v) as RunCountOption));
-                  }}
-                  className="glass-input mt-1.5 w-full px-3 py-2 text-sm"
-                >
-                  {RUN_COUNT_OPTIONS.map((opt) => (
-                    <option key={String(opt.value)} value={String(opt.value)}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : (
-              <label className="block text-sm font-medium text-[var(--text-secondary)]">
-                Duration (minutes)
-                <input
-                  type="number"
-                  min={1}
-                  max={180}
-                  value={minutes}
-                  onChange={(e) => setMinutes(Math.max(1, Math.min(180, Number(e.target.value) || 10)))}
-                  className="glass-input mt-1.5 w-full px-3 py-2 text-sm font-mono tabular-nums"
-                />
-              </label>
-            )}
-
-            <label className="block text-sm font-medium text-[var(--text-secondary)]">
-              Mastery strictness
-              <select
-                value={presetOverride}
-                onChange={(e) => setPresetOverride(e.target.value as StrictnessPresetId)}
-                className="glass-input mt-1.5 w-full px-3 py-2 text-sm"
+          {/* Length + always-available time modifier */}
+          <div className="space-y-3">
+            <div>
+              <div className="mb-2 text-xs font-medium text-[var(--text-muted)]">Questions</div>
+              <div
+                className={`tactile-track grid grid-cols-5 gap-1 p-1 ${
+                  timed && loopUntilTimeout ? 'opacity-50' : ''
+                }`}
+                role="group"
+                aria-label="Number of questions"
               >
-                {Object.values(STRICTNESS_PRESETS).map((preset) => (
-                  <option key={preset.id} value={preset.id}>
-                    {preset.label} ({Math.round(preset.targetRetention * 100)}% retention)
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-4">
-              {mode !== 'timeboxed' && (
-                <>
-                  <label className="inline-flex items-center gap-2 text-sm text-[var(--text-secondary)]">
-                    <input
-                      type="checkbox"
-                      checked={timed}
-                      onChange={(e) => setTimed(e.target.checked)}
-                      className="h-4 w-4 accent-[var(--stripe-accent)]"
-                    />
-                    Time limit
-                  </label>
-                  {timed && (
-                    <label className="inline-flex items-center gap-2 text-sm text-[var(--text-secondary)]">
-                      <span>Min</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={180}
-                        value={minutes}
-                        onChange={(e) => setMinutes(Math.max(1, Math.min(180, Number(e.target.value) || 10)))}
-                        className="glass-input w-20 px-2.5 py-1 text-sm font-mono tabular-nums"
-                      />
-                    </label>
-                  )}
-                </>
+                {RUN_COUNT_OPTIONS.map((opt) => {
+                  const active = count === opt.value && !(timed && loopUntilTimeout);
+                  const shortLabel = opt.value === 'all' ? 'All' : String(opt.value);
+                  return (
+                    <button
+                      key={String(opt.value)}
+                      type="button"
+                      disabled={timed && loopUntilTimeout}
+                      aria-pressed={active}
+                      onClick={() => setCount(opt.value)}
+                      className={`py-1.5 text-xs font-medium tabular-nums transition-colors whitespace-nowrap ${
+                        active
+                          ? 'tactile-thumb-accent'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+              {timed && loopUntilTimeout && (
+                <p className="mt-1.5 text-xs text-[var(--text-muted)] tabular-nums">
+                  Pulling all {matchCount} question{matchCount === 1 ? '' : 's'} in scope and looping until time expires.
+                </p>
               )}
-              <label
-                className="inline-flex items-center gap-2 text-sm text-[var(--text-secondary)]"
-                title="Hides choices until you press R on each question. Locked for the full run once started."
-              >
+            </div>
+
+            <div className="rounded-lg border border-[var(--glass-line)] bg-[var(--bg-elevated)]/40 px-3.5 py-3">
+              <label className="flex cursor-pointer items-center justify-between gap-3">
+                <div>
+                  <span className="text-sm font-medium text-[var(--text-primary)]">Time limit</span>
+                  <span className="ml-2 text-xs text-[var(--text-muted)]">Optional countdown for any session</span>
+                </div>
                 <input
                   type="checkbox"
-                  checked={blindRecall}
-                  onChange={(e) => setBlindRecall(e.target.checked)}
-                  className="h-4 w-4 accent-[var(--stripe-accent)]"
+                  checked={timed}
+                  onChange={(e) => {
+                    setTimed(e.target.checked);
+                    if (!e.target.checked) setLoopUntilTimeout(false);
+                  }}
+                  className="h-4 w-4 shrink-0 accent-[var(--stripe-accent)]"
                 />
-                <span>
-                  Blind Recall
-                  <span className="ml-1.5 text-xs text-[var(--text-muted)]">(press R per question)</span>
-                </span>
               </label>
+
+              {timed && (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--glass-line)] pt-3">
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)]">
+                    <span>Minutes</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={180}
+                      value={minutes}
+                      onChange={(e) => setMinutes(Math.max(1, Math.min(180, Number(e.target.value) || 10)))}
+                      className="glass-input w-20 px-2.5 py-1 text-sm font-mono tabular-nums"
+                    />
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[var(--text-secondary)]">
+                    <input
+                      type="checkbox"
+                      checked={loopUntilTimeout}
+                      onChange={(e) => setLoopUntilTimeout(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-[var(--stripe-accent)]"
+                    />
+                    <span>Loop questions until time runs out</span>
+                  </label>
+                </div>
+              )}
             </div>
-            {daysToExam !== null && daysToExam >= 0 && (
-              <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
-                Exam in {daysToExam}d · intervals capped
-              </span>
-            )}
           </div>
 
+          {/* Scope filters */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <span className="block text-sm font-medium text-[var(--text-secondary)]">Chapters</span>
+              <span className="block text-xs font-medium text-[var(--text-muted)]">Chapters</span>
               <button
                 ref={chapterBtnRef}
                 type="button"
@@ -368,8 +368,8 @@ export function RunSetupModal() {
                           />
                           <span className={`truncate ${imp === 'skip' ? 'line-through opacity-60' : ''}`}>{ch}</span>
                         </span>
-                        <span className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                          {imp}
+                        <span className="text-[11px] text-[var(--text-muted)] capitalize">
+                          {imp === 'core' ? 'Focus' : imp === 'glue' ? 'Light' : 'Hidden'}
                         </span>
                       </label>
                     );
@@ -378,12 +378,12 @@ export function RunSetupModal() {
               </AnchoredPopover>
             </div>
 
-            <label className="block text-sm font-medium text-[var(--text-secondary)]">
+            <label className="block text-xs font-medium text-[var(--text-muted)]">
               Topic (optional)
               <select
                 value={topic}
                 onChange={(e) => setTopic(e.target.value)}
-                className="glass-input mt-1.5 w-full px-3 py-2 text-sm"
+                className="glass-input mt-1.5 w-full px-3 py-2 text-sm font-normal text-[var(--text-primary)]"
               >
                 <option value="">All topics in scope</option>
                 {topicsInScope.map((tp) => (
@@ -395,21 +395,51 @@ export function RunSetupModal() {
             </label>
           </div>
 
-          {activeWorkspace.settings.frqEnabled !== false && (
-            <div className="flex items-center justify-between border-t border-[var(--glass-line)] pt-3 text-xs text-[var(--text-muted)]">
-              <span>Want free-response synthesis practice instead?</span>
+          {/* Blind Recall option */}
+          <label
+            className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-[var(--glass-line)] px-3.5 py-2.5 text-sm text-[var(--text-secondary)]"
+            title="Hides choices until you press R on each question. Locked for the full run once started."
+          >
+            <div>
+              <span className="font-medium text-[var(--text-primary)]">Blind Recall</span>
+              <span className="ml-2 text-xs text-[var(--text-muted)]">Hide choices until you press R</span>
+            </div>
+            <input
+              type="checkbox"
+              checked={blindRecall}
+              onChange={(e) => setBlindRecall(e.target.checked)}
+              className="h-4 w-4 shrink-0 accent-[var(--stripe-accent)]"
+            />
+          </label>
+
+          {/* Quiet context footer */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--glass-line)] pt-3 text-xs text-[var(--text-muted)]">
+            <span className="tabular-nums">
+              Review pace: {effectiveConfig.label} ({Math.round(effectiveConfig.targetRetention * 100)}% target recall){' '}
+              <button
+                type="button"
+                onClick={() => {
+                  closeRunSetup();
+                  setView('settings');
+                }}
+                className="font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline"
+              >
+                Adjust in Settings
+              </button>
+            </span>
+            {activeWorkspace.settings.frqEnabled !== false && (
               <button
                 type="button"
                 onClick={() => {
                   closeRunSetup();
                   setView('frq');
                 }}
-                className="font-medium text-[var(--accent-text)] hover:underline"
+                className="font-medium text-[var(--accent-text)] hover:underline whitespace-nowrap"
               >
-                Open FRQ Synthesis →
+                Open FRQ Practice →
               </button>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </Modal>
 
@@ -422,13 +452,12 @@ export function RunSetupModal() {
         onConfirm={(name) => {
           saveRunPreset({
             name,
-            mode,
-            count,
+            mode: resolvedMode,
+            count: resolvedMode === 'timeboxed' ? 'all' : count,
             timed,
             minutes,
             chapters: selectedChapters,
             topic,
-            strictnessPreset: presetOverride,
           });
           setSavePromptOpen(false);
         }}

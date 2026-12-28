@@ -46,7 +46,7 @@ interface ScreenshotAnnotatorProps {
   onRecapture?: () => void;
 }
 
-const COLORS = ['#ff5757', '#ffc533', '#59d499', '#57c1ff', '#f4f5f8'];
+const COLORS = ['#9d6edb', '#fb7185', '#fbbf24', '#4ade80', '#38bdf8', '#f1f5f9'];
 const SIZES: Array<{ label: string; value: number; dot: number }> = [
   { label: 'Thin', value: 2, dot: 5 },
   { label: 'Medium', value: 4, dot: 8 },
@@ -589,14 +589,14 @@ export function ScreenshotAnnotator({
   return (
     <Portal>
       <div
-        className="fixed inset-0 flex flex-col bg-[#050608]/95 backdrop-blur-md"
+        className="fixed inset-0 flex flex-col bg-[#090B0E]/96"
         style={{ zIndex: Z_ANNOTATOR }}
         data-feedback-ignore="true"
         role="dialog"
         aria-modal="true"
         aria-label="Screenshot annotation studio"
       >
-        {/* Top smoked-glass toolbar */}
+        {/* Top instrument toolbar */}
         <header className="glass-overlay flex flex-wrap items-center justify-between gap-2 border-x-0 border-t-0 px-3 py-2.5 sm:px-4">
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <div className="flex items-center gap-0.5 rounded-[10px] border border-[var(--glass-line)] bg-black/25 p-1">
@@ -766,7 +766,7 @@ export function ScreenshotAnnotator({
 
             {pendingText && (
               <div
-                className="absolute z-10 flex items-center gap-1 rounded-lg border bg-[#0c0e13]/95 p-1 shadow-xl backdrop-blur-md"
+                className="absolute z-10 flex items-center gap-1 border bg-[#101318] p-1"
                 style={{
                   left: Math.max(8, pendingText.clientLeft),
                   top: Math.max(8, pendingText.clientTop),

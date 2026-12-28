@@ -7,15 +7,18 @@ import {
   Download,
   FileJson,
   FileText,
+  List,
   Pencil,
   Play,
   Plus,
   Search,
   Share2,
   Sparkles,
+  Table2,
   Trash2,
   Upload,
 } from 'lucide-react';
+import { QuestionSpreadsheet } from './QuestionSpreadsheet';
 import type {
   FrqPrompt,
   FrqRubricClaim,
@@ -94,6 +97,8 @@ export function LibraryView() {
 
   const [search, setSearch] = useState('');
   const [chapterFilter, setChapterFilter] = useState('');
+  const [mcqViewMode, setMcqViewMode] = useState<'grouped' | 'spreadsheet'>('grouped');
+  const [editUndoStack, setEditUndoStack] = useState<Array<{ id: string; prev: Question }>>([]);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
 
   // Unified Add modal
@@ -523,6 +528,100 @@ export function LibraryView() {
     pushToast(`Set ${keys.size} topic(s) to ${SCOPE_IMPORTANCE_LABELS[imp]}.`, 'success');
   };
 
+  const handleSpreadsheetUpdate = (id: string, patch: Partial<Question>) => {
+    const existing = activeWorkspace.questions.find((q) => q.id === id);
+    if (!existing) return;
+    setEditUndoStack((prev) => [...prev.slice(-24), { id, prev: existing }]);
+    const now = new Date().toISOString();
+    mutateActiveWorkspace((ws) => ({
+      ...ws,
+      questions: ws.questions.map((q) => (q.id === id ? { ...q, ...patch, updatedAt: now } : q)),
+    }));
+  };
+
+  const handleSpreadsheetUndo = () => {
+    const last = editUndoStack[editUndoStack.length - 1];
+    if (!last) return;
+    setEditUndoStack((prev) => prev.slice(0, -1));
+    mutateActiveWorkspace((ws) => ({
+      ...ws,
+      questions: ws.questions.map((q) => (q.id === last.id ? last.prev : q)),
+    }));
+    pushToast(`Reverted ${last.id}`, 'info');
+  };
+
+  const handleSpreadsheetAddRow = (created: Question) => {
+    mutateActiveWorkspace((ws) => ({ ...ws, questions: [created, ...ws.questions] }));
+    pushToast('Added new row', 'success');
+  };
+
+  const handleDuplicateSelected = (ids: string[]) => {
+    const idSet = new Set(ids);
+    const now = new Date().toISOString();
+    const copies: Question[] = activeWorkspace.questions
+      .filter((q) => idSet.has(q.id))
+      .map((q) => ({
+        ...q,
+        id: `${q.id}-copy-${Math.random().toString(36).slice(2, 5)}`,
+        options: [...q.options],
+        keywords: [...q.keywords],
+        variants: q.variants.map((v) => ({ ...v, options: [...v.options] })),
+        progress: createInitialProgress(),
+        updatedAt: now,
+      }));
+    if (!copies.length) return;
+    mutateActiveWorkspace((ws) => ({ ...ws, questions: [...copies, ...ws.questions] }));
+    setSelectedIds(new Set());
+    pushToast(`Duplicated ${copies.length} question(s).`, 'success');
+  };
+
+  const handleExportCsv = (rows: Question[]) => {
+    const maxOpts = Math.max(4, ...rows.map((r) => r.options.length));
+    const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    const headers = [
+      'ID',
+      'Chapter',
+      'Topic',
+      'Question',
+      ...Array.from({ length: maxOpts }, (_, i) => `Option ${letters[i] || i + 1}`),
+      'Answer',
+      'Explanation',
+      'Keywords',
+      'Page',
+    ];
+    const escape = (v: string | number | undefined) => {
+      const s = v === undefined || v === null ? '' : String(v);
+      return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const lines = [
+      headers.map(escape).join(','),
+      ...rows.map((r) =>
+        [
+          r.id,
+          r.chapter,
+          r.topic,
+          r.question,
+          ...Array.from({ length: maxOpts }, (_, i) => r.options[i] || ''),
+          letters[r.answer] || String(r.answer + 1),
+          r.explanation,
+          r.keywords.join('; '),
+          r.citation?.pageNum ?? '',
+        ]
+          .map(escape)
+          .join(',')
+      ),
+    ];
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const slug = activeWorkspace.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    a.download = `osmosis-questions-${slug}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    pushToast(`Exported ${rows.length} rows to CSV.`, 'success');
+  };
+
   const commitQuestionImport = (items: Question[], strategy: DuplicateStrategy) => {
     mutateActiveWorkspace((ws) => {
       if (strategy === 'replace') {
@@ -752,8 +851,8 @@ export function LibraryView() {
         </div>
       )}
 
-      {/* Search & chapter filter */}
-      <div className="flex flex-col gap-3 sm:flex-row">
+      {/* Search, chapter filter & MCQ view toggle */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
         <label className="relative flex-1">
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
           <input
@@ -782,9 +881,73 @@ export function LibraryView() {
             </option>
           ))}
         </select>
+        <div
+          data-tour="library-view-toggle"
+          className="tactile-track inline-flex h-11 shrink-0 items-center gap-0.5 p-1"
+          role="group"
+          aria-label="Question bank layout"
+        >
+          <button
+            type="button"
+            aria-pressed={mcqViewMode === 'grouped'}
+            onClick={() => setMcqViewMode('grouped')}
+            className={`inline-flex h-full items-center gap-1.5 px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+              mcqViewMode === 'grouped'
+                ? 'tactile-thumb-accent'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <List className="h-3.5 w-3.5" />
+            Grouped
+          </button>
+          <button
+            type="button"
+            aria-pressed={mcqViewMode === 'spreadsheet'}
+            onClick={() => setMcqViewMode('spreadsheet')}
+            className={`inline-flex h-full items-center gap-1.5 px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+              mcqViewMode === 'spreadsheet'
+                ? 'tactile-thumb-accent'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Table2 className="h-3.5 w-3.5" />
+            Spreadsheet
+          </button>
+        </div>
       </div>
 
-      {/* MCQ List */}
+      {/* MCQ & FRQ Spreadsheet Fullscreen Popout */}
+      {mcqViewMode === 'spreadsheet' && (
+        <QuestionSpreadsheet
+          initialEntity={tab}
+          questions={activeWorkspace.questions}
+          frqPrompts={allFrqs}
+          allChapters={chapters}
+          effectiveConfig={effectiveConfig}
+          selectedIds={selectedIds}
+          onToggleSelect={toggleSelectId}
+          onSelectAll={(ids) => setSelectedIds(new Set(ids))}
+          onUpdateQuestion={handleSpreadsheetUpdate}
+          onAddQuestion={handleSpreadsheetAddRow}
+          onDuplicateQuestions={handleDuplicateSelected}
+          onDeleteSelected={() => setBulkDeleteOpen(true)}
+          onOpenFullEditor={(q) => openEditor(q)}
+          onDeleteQuestion={(q) => setDeleteTarget(q)}
+          onUpdateFrq={(prompt) => upsertFrqPrompt(prompt)}
+          onAddFrq={(prompt) => {
+            upsertFrqPrompt(prompt);
+            pushToast('Added new FRQ row', 'success');
+          }}
+          onOpenFullFrqEditor={(prompt) => openFrqEditor(prompt)}
+          onDeleteFrq={(prompt) => setFrqDeleteTarget(prompt)}
+          onUndoLast={handleSpreadsheetUndo}
+          canUndo={editUndoStack.length > 0}
+          onExportCsv={handleExportCsv}
+          onClose={() => setMcqViewMode('grouped')}
+        />
+      )}
+
+      {/* MCQ Grouped List */}
       {tab === 'mcq' &&
         (groupedMcqs.length === 0 ? (
           <div className="glass-panel rounded-2xl p-10 text-center space-y-3">
@@ -1162,7 +1325,7 @@ export function LibraryView() {
                     Process PDF
                   </div>
                   <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-                    Auto-generates grounded MCQs, topic briefs, and FRQ rubrics straight from your textbook or slides with page citations.
+                    Auto-generates grounded MCQs, key-point cards, and FRQ rubrics straight from your textbook or slides with page citations.
                   </p>
                 </div>
               </button>

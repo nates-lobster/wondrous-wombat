@@ -26,7 +26,13 @@ import {
   STRICTNESS_PRESETS,
   updateBaselineWpm,
 } from '../src/core/engine';
-import { computeGuardedAccent, contrastRatio, SURFACE_HEX } from '../src/core/contrast';
+import {
+  computeGuardedAccent,
+  contrastRatio,
+  LOGO_PALETTE,
+  SURFACE_HEX,
+  verifyThemeContrast,
+} from '../src/core/contrast';
 import type { ConceptMasteryRecord, MasteryStage, Question, Workspace } from '../src/core/types';
 
 function makeQuestion(id: string, overrides: Partial<Question> = {}): Question {
@@ -295,12 +301,24 @@ describe('Latency, exam compression, smart confidence, overrides & concept rollu
   });
 });
 
-describe('WCAG contrast guard against smoked-glass SURFACE_HEX', () => {
-  it('ensures guarded accents meet >= 4.5:1 on both dark and light smoked-glass surfaces', () => {
+describe('WCAG contrast guard across Dark Slate and Warm Lab Paper themes', () => {
+  it('ensures guarded accents meet >= 4.5:1 on both dark and light surfaces', () => {
     const dark = computeGuardedAccent('#1e293b', true);
     assert.ok(contrastRatio(dark.accentText, SURFACE_HEX.dark.surface) >= 4.5);
     const light = computeGuardedAccent('#fef08a', false);
     assert.ok(contrastRatio(light.accentText, SURFACE_HEX.light.surface) >= 4.5);
+  });
+
+  it('passes WCAG AA for all locked Dark Slate and Warm Lab Paper token pairs and logo-extracted accents', () => {
+    const results = verifyThemeContrast();
+    const failures = results.filter((r) => !r.pass);
+    assert.equal(
+      failures.length,
+      0,
+      `Contrast failures: ${failures.map((f) => `${f.theme} ${f.pair} (${f.ratio}:1 < ${f.minRatio}:1)`).join(', ')}`
+    );
+    assert.ok(contrastRatio(LOGO_PALETTE.accentLight, SURFACE_HEX.light.surface) >= 4.5);
+    assert.ok(contrastRatio(LOGO_PALETTE.accentDark, SURFACE_HEX.dark.surface) >= 4.5);
   });
 });
 

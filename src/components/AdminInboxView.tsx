@@ -305,7 +305,7 @@ export function AdminInboxView() {
             role="dialog"
             aria-modal="true"
             aria-label="Screenshot preview"
-            className="fixed inset-0 flex items-center justify-center bg-black/85 p-6 backdrop-blur-sm"
+            className="fixed inset-0 flex items-center justify-center bg-[var(--modal-scrim)] p-6"
             style={{ zIndex: Z_MODAL + 10 }}
             onClick={() => setLightboxUrl(null)}
           >

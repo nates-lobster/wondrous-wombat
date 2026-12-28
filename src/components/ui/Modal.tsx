@@ -113,7 +113,7 @@ export function Modal({
         data-feedback-ignore={ignoreScreenshot ? 'true' : undefined}
       >
         <div
-          className="fixed inset-0 bg-black/68 backdrop-blur-[4px] transition-opacity duration-150"
+          className="fixed inset-0 bg-[var(--modal-scrim)] transition-opacity duration-150"
           aria-hidden="true"
           onClick={() => onCloseRef.current()}
         />
@@ -124,7 +124,7 @@ export function Modal({
           aria-labelledby={titleId}
           aria-describedby={description ? descId : undefined}
           tabIndex={-1}
-          className={`glass-overlay relative w-full ${SIZE_CLASSES[size]} max-h-[88vh] flex flex-col rounded-2xl text-[var(--text-primary)] outline-none`}
+          className={`glass-overlay relative w-full ${SIZE_CLASSES[size]} max-h-[88vh] flex flex-col text-[var(--text-primary)] outline-none`}
         >
           <div className="flex items-start justify-between gap-4 border-b border-[var(--glass-line)] px-5 py-4 shrink-0">
             <div className="min-w-0">
@@ -148,7 +148,7 @@ export function Modal({
               </button>
             )}
           </div>
-          <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
+          <div className="smooth-scroll flex-1 overflow-y-auto px-5 py-4">{children}</div>
           {footer && (
             <div className="flex items-center justify-end gap-2.5 border-t border-[var(--glass-line)] px-5 py-3.5 shrink-0">
               {footer}
