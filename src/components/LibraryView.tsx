@@ -22,12 +22,21 @@ import { QuestionSpreadsheet } from './QuestionSpreadsheet';
 import type {
   FrqPrompt,
   FrqRubricClaim,
+  KeyPointCard,
   Question,
   QuestionVariant,
   ScopeImportance,
 } from '../core/types';
-import { createInitialProgress, QUESTION_AUTHORING_SCHEMA } from '../core/seed';
-import { validateFrqImport, validateQuestionImport } from '../core/validators';
+import {
+  createInitialProgress,
+  FLASHCARD_AUTHORING_SCHEMA,
+  QUESTION_AUTHORING_SCHEMA,
+} from '../core/seed';
+import {
+  validateCardImport,
+  validateFrqImport,
+  validateQuestionImport,
+} from '../core/validators';
 import { FRQ_PROMPT_GUIDE_MD, MCQ_PROMPT_GUIDE_MD } from '../core/promptGuides';
 import { api } from '../core/storage';
 import {
@@ -42,7 +51,7 @@ import { useToast } from './ui/ToastProvider';
 import { Modal } from './ui/Modal';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 
-type BankTab = 'mcq' | 'frq';
+type BankTab = 'mcq' | 'frq' | 'cards';
 type DuplicateStrategy = 'skip' | 'update' | 'replace';
 type AddModalStep = 'choose' | 'json';
 
@@ -85,7 +94,7 @@ export function LibraryView() {
   const [tab, setTab] = useState<BankTab>(() => {
     try {
       const pending = window.sessionStorage.getItem('osmosis:libraryTab');
-      if (pending === 'frq' || pending === 'mcq') {
+      if (pending === 'frq' || pending === 'mcq' || pending === 'cards') {
         window.sessionStorage.removeItem('osmosis:libraryTab');
         return pending;
       }
@@ -114,6 +123,7 @@ export function LibraryView() {
   const [importDuplicates, setImportDuplicates] = useState<string[]>([]);
   const [pendingReplaceMcqs, setPendingReplaceMcqs] = useState<Question[] | null>(null);
   const [pendingReplaceFrqs, setPendingReplaceFrqs] = useState<FrqPrompt[] | null>(null);
+  const [pendingReplaceCards, setPendingReplaceCards] = useState<KeyPointCard[] | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // MCQ editor modal
@@ -137,6 +147,14 @@ export function LibraryView() {
   const [frqDraft, setFrqDraft] = useState<FrqPrompt | null>(null);
   const [frqDeleteTarget, setFrqDeleteTarget] = useState<FrqPrompt | null>(null);
 
+  // Key-point card editor modal
+  const [cardEditorOpen, setCardEditorOpen] = useState(false);
+  const [editingCard, setEditingCard] = useState<KeyPointCard | null>(null);
+  const [cardChapter, setCardChapter] = useState('');
+  const [cardTopic, setCardTopic] = useState('');
+  const [cardContent, setCardContent] = useState('');
+  const [cardDeleteTarget, setCardDeleteTarget] = useState<KeyPointCard | null>(null);
+
   // Bulk selection (MCQs)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
@@ -150,14 +168,17 @@ export function LibraryView() {
   );
 
   const allFrqs = activeWorkspace.frqPrompts || [];
+  const allCards = activeWorkspace.cards || [];
 
   const chapters = useMemo(() => {
     const source =
       tab === 'mcq'
         ? activeWorkspace.questions.map((q) => q.chapter || 'Unsorted')
-        : allFrqs.map((f) => f.chapter || 'Unsorted');
+        : tab === 'frq'
+        ? allFrqs.map((f) => f.chapter || 'Unsorted')
+        : allCards.map((c) => c.chapter || 'Unsorted');
     return Array.from(new Set(source)).sort();
-  }, [tab, activeWorkspace.questions, allFrqs]);
+  }, [tab, activeWorkspace.questions, allFrqs, allCards]);
 
   // Filtered MCQs
   const filteredMcqs = useMemo(() => {
@@ -213,6 +234,93 @@ export function LibraryView() {
     );
   }, [filteredFrqs]);
 
+  // Filtered key-point cards
+  const filteredCards = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return allCards.filter((item) => {
+      if (chapterFilter && (item.chapter || 'Unsorted') !== chapterFilter) return false;
+      if (!q) return true;
+      const haystack = `${item.id} ${item.chapter} ${item.topic} ${item.point} ${(item.bullets || []).join(' ')}`.toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [allCards, chapterFilter, search]);
+
+  const groupedCards = useMemo(() => {
+    const map = new Map<string, { chapter: string; items: KeyPointCard[] }>();
+    for (const c of filteredCards) {
+      const ch = c.chapter || 'Unsorted';
+      const k = `cards::${ch}`;
+      if (!map.has(k)) map.set(k, { chapter: ch, items: [] });
+      map.get(k)!.items.push(c);
+    }
+    return Array.from(map.entries()).sort((a, b) => a[1].chapter.localeCompare(b[1].chapter));
+  }, [filteredCards]);
+
+  const openCardEditor = (card: KeyPointCard | null) => {
+    if (card) {
+      setEditingCard(card);
+      setCardChapter(card.chapter);
+      setCardTopic(card.topic);
+      setCardContent(card.bullets && card.bullets.length > 0 ? card.bullets.join('\n') : card.point);
+    } else {
+      setEditingCard(null);
+      setCardChapter(chapterFilter || '');
+      setCardTopic('');
+      setCardContent('');
+    }
+    setCardEditorOpen(true);
+  };
+
+  const handleSaveCard = (e: React.FormEvent) => {
+    e.preventDefault();
+    const lines = cardContent
+      .split('\n')
+      .map((s) => s.replace(/^[-•*]\s*/, '').trim())
+      .filter(Boolean);
+    if (!lines.length) return;
+    const isMultiLine = lines.length > 1;
+    const pointText = isMultiLine ? lines.join(' · ') : lines[0];
+    const bullets = isMultiLine ? lines.slice(0, 6) : undefined;
+    const now = new Date().toISOString();
+
+    if (editingCard) {
+      mutateActiveWorkspace((ws) => ({
+        ...ws,
+        cards: ws.cards.map((c) =>
+          c.id === editingCard.id
+            ? {
+                ...c,
+                chapter: cardChapter.trim() || 'Unsorted',
+                topic: cardTopic.trim() || 'General',
+                point: pointText,
+                bullets,
+                cardKind: 'keypoint',
+                updatedAt: now,
+              }
+            : c
+        ),
+      }));
+      pushToast('Card updated', 'success');
+    } else {
+      const card: KeyPointCard = {
+        id: `card-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+        chapter: cardChapter.trim() || 'Unsorted',
+        topic: cardTopic.trim() || 'General',
+        point: pointText,
+        bullets,
+        cardKind: 'keypoint',
+        reviewedAt: null,
+        updatedAt: now,
+      };
+      mutateActiveWorkspace((ws) => ({ ...ws, cards: [...ws.cards, card] }));
+      pushToast('Key-point card added', 'success');
+    }
+    setTab('cards');
+    setCardEditorOpen(false);
+    setEditingCard(null);
+    setCardContent('');
+  };
+
   const toggleGroup = (key: string) => {
     setExpanded((prev) => {
       const next = new Set(prev);
@@ -232,6 +340,7 @@ export function LibraryView() {
   };
 
   const handleCopyPromptGuide = async (kind: BankTab) => {
+    if (kind === 'cards') return;
     const text = kind === 'mcq' ? MCQ_PROMPT_GUIDE_MD : FRQ_PROMPT_GUIDE_MD;
     try {
       await navigator.clipboard.writeText(text);
@@ -461,6 +570,23 @@ export function LibraryView() {
 
   const exportActiveJson = () => {
     const slug = activeWorkspace.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    if (tab === 'cards') {
+      const payload = {
+        formatVersion: 1,
+        exportedAt: new Date().toISOString(),
+        workspaceName: activeWorkspace.name,
+        cards: allCards,
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `osmosis-cards-${slug}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      pushToast(`Exported ${allCards.length} card${allCards.length === 1 ? '' : 's'}.`, 'success');
+      return;
+    }
     if (tab === 'frq') {
       const payload = {
         formatVersion: 1,
@@ -673,7 +799,43 @@ export function LibraryView() {
     pushToast(`Imported ${items.length} FRQ prompt${items.length === 1 ? '' : 's'}`, 'success');
   };
 
+  const commitCardImport = (items: KeyPointCard[], strategy: DuplicateStrategy) => {
+    mutateActiveWorkspace((ws) => {
+      if (strategy === 'replace') return { ...ws, cards: items };
+      const map = new Map(ws.cards.map((c) => [c.id, c]));
+      for (const c of items) {
+        if (map.has(c.id)) {
+          if (strategy === 'skip') continue;
+          const existing = map.get(c.id)!;
+          map.set(c.id, { ...c, reviewedAt: existing.reviewedAt });
+        } else {
+          map.set(c.id, c);
+        }
+      }
+      return { ...ws, cards: Array.from(map.values()) };
+    });
+    setTab('cards');
+    setAddOpen(false);
+    setImportText('');
+    setImportErrors([]);
+    setImportDuplicates([]);
+    pushToast(`Imported ${items.length} key-point card${items.length === 1 ? '' : 's'}`, 'success');
+  };
+
   const handleValidateImport = () => {
+    if (addKind === 'cards') {
+      const existingIds = new Set(allCards.map((c) => c.id));
+      const res = validateCardImport(importText, existingIds);
+      setImportErrors(res.errors);
+      setImportDuplicates(res.duplicateIds);
+      if (res.errors.length > 0 || res.items.length === 0) return;
+      if (importStrategy === 'replace') {
+        setPendingReplaceCards(res.items);
+        return;
+      }
+      commitCardImport(res.items, importStrategy);
+      return;
+    }
     if (addKind === 'frq') {
       const existingIds = new Set(allFrqs.map((f) => f.id));
       const res = validateFrqImport(importText, existingIds);
@@ -712,7 +874,9 @@ export function LibraryView() {
           <p className="text-xs text-[var(--text-muted)] tabular-nums">
             {tab === 'mcq'
               ? `${filteredMcqs.length} shown of ${activeWorkspace.questions.length} MCQs`
-              : `${filteredFrqs.length} shown of ${allFrqs.length} FRQ prompts`}
+              : tab === 'frq'
+              ? `${filteredFrqs.length} shown of ${allFrqs.length} prompts`
+              : `${filteredCards.length} shown of ${allCards.length} cards`}
           </p>
         </div>
 
@@ -735,6 +899,7 @@ export function LibraryView() {
           </button>
           <button
             type="button"
+            data-tour="library-add"
             onClick={() => openAddModal(tab)}
             className="btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium"
           >
@@ -785,8 +950,26 @@ export function LibraryView() {
               : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
           }`}
         >
-          <span>Free-Response (FRQ)</span>
+          <span>Free Response</span>
           <span className="font-mono text-[11px] tabular-nums opacity-75">{allFrqs.length}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'cards'}
+          onClick={() => {
+            setTab('cards');
+            setChapterFilter('');
+            setSelectedIds(new Set());
+          }}
+          className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors ${
+            tab === 'cards'
+              ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-sm'
+              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          <span>Key-Point Cards</span>
+          <span className="font-mono text-[11px] tabular-nums opacity-75">{allCards.length}</span>
         </button>
       </div>
 
@@ -862,7 +1045,9 @@ export function LibraryView() {
             placeholder={
               tab === 'mcq'
                 ? 'Search stems, options, explanations, keywords, IDs, or variants...'
-                : 'Search FRQ prompts, rubric claims, chapters, or sample answers...'
+                : tab === 'frq'
+                ? 'Search prompts, rubric claims, chapters, or sample answers...'
+                : 'Search key-point cards, chapters, or topics...'
             }
             aria-label="Search question bank"
             className="glass-input h-11 w-full rounded-xl pl-10 pr-3.5 text-sm"
@@ -881,43 +1066,45 @@ export function LibraryView() {
             </option>
           ))}
         </select>
-        <div
-          data-tour="library-view-toggle"
-          className="tactile-track inline-flex h-11 shrink-0 items-center gap-0.5 p-1"
-          role="group"
-          aria-label="Question bank layout"
-        >
-          <button
-            type="button"
-            aria-pressed={mcqViewMode === 'grouped'}
-            onClick={() => setMcqViewMode('grouped')}
-            className={`inline-flex h-full items-center gap-1.5 px-3 text-xs font-medium transition-colors whitespace-nowrap ${
-              mcqViewMode === 'grouped'
-                ? 'tactile-thumb-accent'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-            }`}
+        {tab !== 'cards' && (
+          <div
+            data-tour="library-view-toggle"
+            className="tactile-track inline-flex h-11 shrink-0 items-center gap-0.5 p-1"
+            role="group"
+            aria-label="Question bank layout"
           >
-            <List className="h-3.5 w-3.5" />
-            Grouped
-          </button>
-          <button
-            type="button"
-            aria-pressed={mcqViewMode === 'spreadsheet'}
-            onClick={() => setMcqViewMode('spreadsheet')}
-            className={`inline-flex h-full items-center gap-1.5 px-3 text-xs font-medium transition-colors whitespace-nowrap ${
-              mcqViewMode === 'spreadsheet'
-                ? 'tactile-thumb-accent'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <Table2 className="h-3.5 w-3.5" />
-            Spreadsheet
-          </button>
-        </div>
+            <button
+              type="button"
+              aria-pressed={mcqViewMode === 'grouped'}
+              onClick={() => setMcqViewMode('grouped')}
+              className={`inline-flex h-full items-center gap-1.5 px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                mcqViewMode === 'grouped'
+                  ? 'tactile-thumb-accent'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <List className="h-3.5 w-3.5" />
+              Grouped
+            </button>
+            <button
+              type="button"
+              aria-pressed={mcqViewMode === 'spreadsheet'}
+              onClick={() => setMcqViewMode('spreadsheet')}
+              className={`inline-flex h-full items-center gap-1.5 px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                mcqViewMode === 'spreadsheet'
+                  ? 'tactile-thumb-accent'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Table2 className="h-3.5 w-3.5" />
+              Spreadsheet
+            </button>
+          </div>
+        )}
       </div>
 
       {/* MCQ & FRQ Spreadsheet Fullscreen Popout */}
-      {mcqViewMode === 'spreadsheet' && (
+      {mcqViewMode === 'spreadsheet' && tab !== 'cards' && (
         <QuestionSpreadsheet
           initialEntity={tab}
           questions={activeWorkspace.questions}
@@ -1206,6 +1393,98 @@ export function LibraryView() {
           </div>
         ))}
 
+      {/* Key-Point Cards List */}
+      {tab === 'cards' &&
+        (groupedCards.length === 0 ? (
+          <div className="glass-panel rounded-2xl p-10 text-center space-y-3">
+            <p className="text-sm text-[var(--text-muted)]">
+              {allCards.length === 0
+                ? 'No key-point cards yet. Add one manually or import JSON.'
+                : 'No key-point cards match your search.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => openAddModal('cards')}
+              className="btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add key-point cards
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {groupedCards.map(([key, group]) => {
+              const isOpen = expanded.has(key) || search.trim().length > 0 || groupedCards.length <= 2;
+              return (
+                <section key={key} className="glass-panel overflow-hidden rounded-2xl">
+                  <button
+                    type="button"
+                    onClick={() => toggleGroup(key)}
+                    aria-expanded={isOpen}
+                    className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-[var(--bg-hover)]/45"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      {isOpen ? (
+                        <ChevronDown className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                      ) : (
+                        <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                      )}
+                      <span className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                        {group.chapter}
+                      </span>
+                    </div>
+                    <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
+                      {group.items.length} card{group.items.length === 1 ? '' : 's'}
+                    </span>
+                  </button>
+
+                  {isOpen && (
+                    <div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
+                      {group.items.map((card) => (
+                        <div
+                          key={card.id}
+                          className="flex items-start justify-between gap-4 px-4 py-3.5 transition-colors hover:bg-[var(--bg-hover)]/35"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-[var(--text-muted)]">
+                              <span>{card.topic}</span>
+                              {card.reviewedAt && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="text-[var(--state-mastered)]">Learned</span>
+                                </>
+                              )}
+                            </div>
+                            <p className="mt-1 text-sm text-[var(--text-primary)]">{card.point}</p>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              aria-label="Edit card"
+                              onClick={() => openCardEditor(card)}
+                              className="rounded-lg p-1.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="Delete card"
+                              onClick={() => setCardDeleteTarget(card)}
+                              className="rounded-lg p-1.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--state-due-soft)] hover:text-[var(--state-due)]"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              );
+            })}
+          </div>
+        ))}
+
       {/* Unified Add Modal (Free JSON + Prompt Guides / Process PDF Credits / Manual) */}
       <Modal
         open={addOpen}
@@ -1213,12 +1492,12 @@ export function LibraryView() {
         title={
           addStep === 'choose'
             ? 'Add to Question Bank'
-            : `Import ${addKind === 'mcq' ? 'MCQs' : 'FRQ prompts'} (JSON · Free)`
+            : `Import ${addKind === 'mcq' ? 'MCQs' : addKind === 'frq' ? 'Free Response prompts' : 'Key-Point Cards'} (JSON · Free)`
         }
         description={
           addStep === 'choose'
-            ? 'Choose how you want to add multiple-choice questions or free-response prompts.'
-            : 'Paste JSON from any external AI agent or upload a .json file. Copy the prompt guide below to generate compatible output for free.'
+            ? 'Choose how you want to add multiple-choice questions, free-response prompts, or key-point cards.'
+            : 'Paste JSON or load a .json file.'
         }
         size="lg"
         footer={
@@ -1275,7 +1554,18 @@ export function LibraryView() {
                       : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  FRQs
+                  Free Response
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAddKind('cards')}
+                  className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                    addKind === 'cards'
+                      ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Cards
                 </button>
               </div>
             </div>
@@ -1299,7 +1589,7 @@ export function LibraryView() {
                     Upload JSON
                   </div>
                   <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-                    Import {addKind === 'mcq' ? 'MCQs' : 'FRQ prompts'} you already have, or copy our Markdown prompt guide to generate them in any AI tool for free.
+                    Import {addKind === 'mcq' ? 'MCQs' : addKind === 'frq' ? 'Free Response prompts' : 'key-point cards'} from a JSON file or pasted text.
                   </p>
                 </div>
               </button>
@@ -1337,26 +1627,29 @@ export function LibraryView() {
                 onClick={() => {
                   setAddOpen(false);
                   if (addKind === 'frq') openFrqEditor(null);
+                  else if (addKind === 'cards') openCardEditor(null);
                   else openEditor(null);
                 }}
                 className="text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
-                + Write a single {addKind === 'mcq' ? 'MCQ' : 'FRQ prompt'} manually
+                + Write a single {addKind === 'mcq' ? 'MCQ' : addKind === 'frq' ? 'prompt' : 'card'} manually
               </button>
-              <button
-                type="button"
-                onClick={() => void handleCopyPromptGuide(addKind)}
-                className="btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)]"
-              >
-                {copiedGuide === addKind ? (
-                  <Check className="h-3.5 w-3.5 text-[var(--state-mastered)]" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )}
-                {copiedGuide === addKind
-                  ? 'Prompt guide copied'
-                  : `Copy ${addKind === 'mcq' ? 'MCQ' : 'FRQ'} prompt guide`}
-              </button>
+              {addKind !== 'cards' && (
+                <button
+                  type="button"
+                  onClick={() => void handleCopyPromptGuide(addKind)}
+                  className="btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)]"
+                >
+                  {copiedGuide === addKind ? (
+                    <Check className="h-3.5 w-3.5 text-[var(--state-mastered)]" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  {copiedGuide === addKind
+                    ? 'Prompt guide copied'
+                    : `Copy ${addKind === 'mcq' ? 'MCQ' : 'Free Response'} prompt guide`}
+                </button>
+              )}
             </div>
           </div>
         ) : (
@@ -1392,22 +1685,39 @@ export function LibraryView() {
                       : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  FRQs
+                  Free Response
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddKind('cards');
+                    setImportErrors([]);
+                    setImportDuplicates([]);
+                  }}
+                  className={`rounded-md px-2.5 py-1 font-medium ${
+                    addKind === 'cards'
+                      ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Cards
                 </button>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void handleCopyPromptGuide(addKind)}
-                  className="btn-glass inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[var(--accent-text)]"
-                >
-                  {copiedGuide === addKind ? (
-                    <Check className="h-3.5 w-3.5 text-[var(--state-mastered)]" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                  {copiedGuide === addKind ? 'Copied!' : 'Copy Markdown prompt'}
-                </button>
+                {addKind !== 'cards' && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyPromptGuide(addKind)}
+                    className="btn-glass inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[var(--accent-text)]"
+                  >
+                    {copiedGuide === addKind ? (
+                      <Check className="h-3.5 w-3.5 text-[var(--state-mastered)]" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    {copiedGuide === addKind ? 'Copied!' : 'Copy Markdown prompt'}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
@@ -1455,7 +1765,7 @@ export function LibraryView() {
                   onChange={() => setImportStrategy('replace')}
                   className="accent-[var(--stripe-accent)]"
                 />
-                Replace entire {addKind === 'mcq' ? 'MCQ' : 'FRQ'} bank
+                Replace entire {addKind === 'mcq' ? 'MCQ' : addKind === 'frq' ? 'Free Response' : 'cards'} bank
               </label>
             </div>
 
@@ -1466,6 +1776,8 @@ export function LibraryView() {
               placeholder={
                 addKind === 'mcq'
                   ? JSON.stringify(QUESTION_AUTHORING_SCHEMA, null, 2)
+                  : addKind === 'cards'
+                  ? JSON.stringify(FLASHCARD_AUTHORING_SCHEMA, null, 2)
                   : JSON.stringify(
                       {
                         frqPrompts: [
@@ -2003,6 +2315,101 @@ export function LibraryView() {
           setBulkDeleteOpen(false);
         }}
         onCancel={() => setBulkDeleteOpen(false)}
+      />
+
+      {/* Add / Edit Key-Point Card Modal */}
+      <Modal
+        open={cardEditorOpen}
+        onClose={() => {
+          setCardEditorOpen(false);
+          setEditingCard(null);
+        }}
+        title={editingCard ? 'Edit key-point card' : 'Add key-point card'}
+        description="Write a crisp takeaway. Use multiple lines for bullet points."
+        size="sm"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setCardEditorOpen(false);
+                setEditingCard(null);
+              }}
+              className="btn-glass px-3.5 py-2 text-sm font-medium text-[var(--text-secondary)]"
+            >
+              Cancel
+            </button>
+            <button type="submit" form="bank-card-form" className="btn-primary px-4 py-2 text-sm">
+              {editingCard ? 'Save changes' : 'Save card'}
+            </button>
+          </>
+        }
+      >
+        <form id="bank-card-form" onSubmit={handleSaveCard} className="space-y-3.5">
+          <label className="block text-sm font-medium text-[var(--text-secondary)]">
+            Chapter
+            <input
+              type="text"
+              value={cardChapter}
+              onChange={(e) => setCardChapter(e.target.value)}
+              placeholder="e.g. Cell Biology"
+              className="glass-input mt-1 w-full px-3 py-2 text-sm"
+            />
+          </label>
+          <label className="block text-sm font-medium text-[var(--text-secondary)]">
+            Topic
+            <input
+              type="text"
+              value={cardTopic}
+              onChange={(e) => setCardTopic(e.target.value)}
+              placeholder="e.g. Membranes & Transport"
+              className="glass-input mt-1 w-full px-3 py-2 text-sm"
+            />
+          </label>
+          <label className="block text-sm font-medium text-[var(--text-secondary)]">
+            Key takeaway
+            <textarea
+              required
+              rows={5}
+              value={cardContent}
+              onChange={(e) => setCardContent(e.target.value)}
+              placeholder="One crisp idea worth retaining (or one bullet per line)..."
+              className="glass-input mt-1 w-full px-3 py-2 text-sm"
+            />
+          </label>
+        </form>
+      </Modal>
+
+      <ConfirmDialog
+        open={Boolean(cardDeleteTarget)}
+        title="Delete key-point card"
+        message={`Delete "${cardDeleteTarget?.point.slice(0, 60) || ''}..."?`}
+        confirmLabel="Delete card"
+        destructive
+        onConfirm={() => {
+          if (cardDeleteTarget) {
+            mutateActiveWorkspace((ws) => ({
+              ...ws,
+              cards: ws.cards.filter((c) => c.id !== cardDeleteTarget.id),
+            }));
+            pushToast('Key-point card deleted.', 'info');
+          }
+          setCardDeleteTarget(null);
+        }}
+        onCancel={() => setCardDeleteTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingReplaceCards)}
+        title="Replace all key-point cards"
+        message={`Replace all ${allCards.length} existing cards with ${pendingReplaceCards?.length || 0} imported card(s)? This cannot be undone.`}
+        confirmLabel="Replace cards"
+        destructive
+        onConfirm={() => {
+          if (pendingReplaceCards) commitCardImport(pendingReplaceCards, 'replace');
+          setPendingReplaceCards(null);
+        }}
+        onCancel={() => setPendingReplaceCards(null)}
       />
     </div>
   );

@@ -5,7 +5,7 @@
  *
  * Every user-facing addition, change, move, or fix should be logged in /CHANGELOG.md.
  */
-export const APP_VERSION = '0.2.0-alpha';
+export const APP_VERSION = '0.3.0-alpha';
 export const APP_RELEASE_CHANNEL = 'Alpha';
 export const APP_RELEASE_LABEL = `v${APP_VERSION}`;
 

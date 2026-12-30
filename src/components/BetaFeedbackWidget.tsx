@@ -63,10 +63,9 @@ const CATEGORY_META: Array<{ id: BetaFeedbackCategory; label: string; placeholde
 const VIEW_LABELS: Record<string, string> = {
   dashboard: 'Overview',
   study: 'Active session',
-  frq: 'FRQ Practice',
+  frq: 'Free Response',
   flashcards: 'Key-Point Cards',
   library: 'Question Bank',
-  insights: 'Knowledge Map',
   statistics: 'Statistics',
   settings: 'Settings',
   admin: 'Admin Inbox',

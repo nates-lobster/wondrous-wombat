@@ -407,7 +407,7 @@ export function SettingsView() {
             <div className="min-w-0">
               <div className="text-xs font-medium text-[var(--text-primary)]">Known-question mix</div>
               <div className="text-[11px] text-[var(--text-muted)]">
-                Share of mastered questions sprinkled into Smart mix runs (0%–50%).
+                Share of mastered questions mixed into Recommended runs (0%–50%).
               </div>
             </div>
             <div className="tactile-track inline-flex shrink-0 items-center p-0.5">
@@ -479,9 +479,9 @@ export function SettingsView() {
           {/* Leech threshold */}
           <div className="flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0">
-              <div className="text-xs font-medium text-[var(--text-primary)]">Leech threshold</div>
+              <div className="text-xs font-medium text-[var(--text-primary)]">Frequently missed threshold</div>
               <div className="text-[11px] text-[var(--text-muted)]">
-                Lapses before Osmosis highlights a stubbornly missed item.
+                Misses before Osmosis flags a question for extra attention.
               </div>
             </div>
             <div className="tactile-track inline-flex shrink-0 items-center p-0.5">
@@ -652,15 +652,15 @@ export function SettingsView() {
               },
               {
                 key: 'blindRecallDefault',
-                label: 'Default to Blind Recall',
-                desc: 'Cover answer choices until you try recalling first.',
+                label: 'Hide choices first by default',
+                desc: 'Cover answer choices until you press R to reveal them.',
                 value: Boolean(settings.blindRecallDefault),
                 onChange: (v: boolean) => updateWorkspaceSettings({ blindRecallDefault: v }),
               },
               {
                 key: 'frqEnabled',
-                label: 'FRQ Synthesis mode',
-                desc: 'Include free-response prompts with rubric grading.',
+                label: 'Free Response',
+                desc: 'Show Free Response in Overview and navigation.',
                 value: settings.frqEnabled !== false,
                 onChange: (v: boolean) => updateWorkspaceSettings({ frqEnabled: v }),
               },

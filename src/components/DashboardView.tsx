@@ -6,10 +6,10 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Layers,
   Play,
   RotateCcw,
   Search,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { useOsmosis } from '../context/OsmosisContext';
 import {
@@ -27,7 +27,7 @@ import { ConfirmDialog } from './ui/ConfirmDialog';
 
 const STAGE_META: Array<{ key: MasteryStage; colorVar: string }> = [
   { key: 'mastered', colorVar: 'var(--state-mastered)' },
-  { key: 'consolidating', colorVar: 'var(--state-consolidating)' },
+  { key: 'consolidating', colorVar: 'var(--state-learning)' },
   { key: 'learning', colorVar: 'var(--state-learning)' },
   { key: 'due', colorVar: 'var(--state-due)' },
   { key: 'unseen', colorVar: 'var(--state-unseen)' },
@@ -165,11 +165,11 @@ function DailyKeyPointsDeck({
             : 'translate-x-0 opacity-100'
         }`}
       >
-        <div className="flex items-baseline justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-          <span className="font-medium text-[var(--text-secondary)]">Daily key points</span>
-          <span className="flex items-center gap-2 font-mono tabular-nums">
+        <div className="flex items-baseline justify-between gap-2 text-[11.5px] text-[var(--text-secondary)]">
+          <span className="font-medium text-[var(--text-primary)]">Daily key points</span>
+          <span className="flex items-center gap-2 font-mono tabular-nums text-[var(--text-secondary)]">
             {activeCapture && cards.length > 1 && (
-              <span className="text-[10px] text-[var(--accent-text)]">← → Space</span>
+              <span className="text-[10.5px] text-[var(--accent-text)]">← → Space</span>
             )}
             <span>
               {safeIndex + 1} / {cards.length}
@@ -181,20 +181,20 @@ function DailyKeyPointsDeck({
         <button
           type="button"
           onClick={() => onOpenDeck(active.chapter, active.topic)}
-          className="group my-3 min-w-0 flex-1 text-left"
-          title="Open this chapter deck in Key-Point Cards"
+          className="group my-3 min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent)]"
+          title="Open this deck in Key-Point Cards"
         >
-          <div className="truncate text-[11px] text-[var(--text-muted)]">
+          <div className="truncate text-[11.5px] text-[var(--text-muted)]">
             {active.chapter} · {active.topic}
           </div>
           {displayBullets ? (
-            <ul className="mt-1.5 space-y-1 text-[13px] leading-snug text-[var(--text-primary)] group-hover:text-[var(--accent-text)] transition-colors list-disc pl-4">
+            <ul className="mt-2 space-y-1 text-[13.5px] leading-snug text-[var(--text-primary)] group-hover:text-[var(--accent-text)] transition-colors list-disc pl-4">
               {displayBullets.slice(0, 3).map((b, i) => (
                 <li key={i} className="line-clamp-1">{b}</li>
               ))}
             </ul>
           ) : (
-            <p className="mt-1.5 text-[13.5px] font-medium leading-relaxed text-[var(--text-primary)] group-hover:text-[var(--accent-text)] transition-colors line-clamp-3">
+            <p className="mt-2 text-[14px] font-medium leading-relaxed text-[var(--text-primary)] group-hover:text-[var(--accent-text)] transition-colors line-clamp-3">
               {active.point}
             </p>
           )}
@@ -204,32 +204,32 @@ function DailyKeyPointsDeck({
           <button
             type="button"
             onClick={() => onToggleLearned(active)}
-            className={`inline-flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium transition-colors ${
               active.reviewedAt
                 ? 'text-[var(--state-mastered)]'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
             <CheckCircle2 className="h-3.5 w-3.5" />
             <span>{active.reviewedAt ? 'Learned' : 'Mark learned'}</span>
           </button>
 
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => step(-1)}
               aria-label="Previous daily key point"
-              className="btn-glass inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)]"
+              className="btn-glass inline-flex h-8 w-8 items-center justify-center text-[var(--text-primary)]"
             >
-              <ChevronLeft className="h-3.5 w-3.5" />
+              <ChevronLeft className="h-4 w-4" />
             </button>
             <button
               type="button"
               onClick={() => step(1)}
               aria-label="Next daily key point"
-              className="btn-glass inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)]"
+              className="btn-glass inline-flex h-8 w-8 items-center justify-center text-[var(--text-primary)]"
             >
-              <ChevronRight className="h-3.5 w-3.5" />
+              <ChevronRight className="h-4 w-4" />
             </button>
           </div>
         </div>
@@ -252,6 +252,7 @@ export function DashboardView() {
   } = useOsmosis();
 
   const [query, setQuery] = useState('');
+  const [chaptersMode, setChaptersMode] = useState<'mcq' | 'frq'>('mcq');
   const [expandedChapters, setExpandedChapters] = useState<Set<string>>(() => new Set());
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
 
@@ -293,6 +294,48 @@ export function DashboardView() {
     return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]));
   }, [topicRows, query]);
 
+  const frqPrompts = activeWorkspace.frqPrompts || [];
+  const showFrqSection = activeWorkspace.settings.frqEnabled !== false || frqPrompts.length > 0;
+
+  const frqCountByChapter = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of frqPrompts) {
+      const ch = p.chapter || 'Unsorted';
+      map.set(ch, (map.get(ch) || 0) + 1);
+    }
+    return map;
+  }, [frqPrompts]);
+
+  const frqChapters = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const map = new Map<string, typeof frqPrompts>();
+    for (const p of frqPrompts) {
+      const ch = p.chapter || 'Unsorted';
+      if (q && !`${ch} ${p.topic} ${p.prompt}`.toLowerCase().includes(q)) continue;
+      if (!map.has(ch)) map.set(ch, []);
+      map.get(ch)!.push(p);
+    }
+    return Array.from(map.entries())
+      .map(([chapter, items]) => ({
+        chapter,
+        items,
+        attempted: items.filter((p) => p.attempts.length > 0).length,
+      }))
+      .sort((a, b) => a.chapter.localeCompare(b.chapter));
+  }, [frqPrompts, query]);
+
+  const launchFrqChapter = (chapter: string) => {
+    try {
+      window.sessionStorage.setItem(
+        'osmosis:frqLaunch',
+        JSON.stringify({ chapters: [chapter], count: 'all' })
+      );
+    } catch {
+      // ignore storage errors
+    }
+    setView('frq');
+  };
+
   const toggleChapter = (ch: string) => {
     setExpandedChapters((prev) => {
       const next = new Set(prev);
@@ -316,19 +359,14 @@ export function DashboardView() {
     }).filter((s) => s.count > 0);
   }, [stats.stageCounts, totalQ]);
 
-  const recentSessions = useMemo(
-    () => [...activeWorkspace.sessions].reverse().slice(0, 6),
-    [activeWorkspace.sessions]
-  );
-
   const readinessHeadline =
     totalQ === 0
-      ? 'Load a deck to start building memory'
+      ? 'Add questions to start studying'
       : stats.stageCounts.due > 0
-      ? `${stats.stageCounts.due} concept${stats.stageCounts.due === 1 ? '' : 's'} slipping past threshold`
+      ? `${stats.stageCounts.due} due for review`
       : stats.stageCounts.unseen > 0
-      ? `${stats.stageCounts.unseen} fresh question${stats.stageCounts.unseen === 1 ? '' : 's'} waiting to absorb`
-      : 'Everything is in equilibrium';
+      ? `${stats.stageCounts.unseen} new question${stats.stageCounts.unseen === 1 ? '' : 's'} ready`
+      : 'All caught up';
 
   const targetExamDate = activeWorkspace.settings.targetExamDate || activeWorkspace.settings.examDate || null;
   const daysToExam = useMemo(() => {
@@ -340,10 +378,10 @@ export function DashboardView() {
 
   const readinessSubline =
     totalQ === 0
-      ? 'Import JSON or add cards to map your first study membrane.'
+      ? 'Import a deck or add questions to get started.'
       : stats.stageCounts.due > 0
-      ? `Review overdue items before recall fades further${daysToExam !== null && daysToExam >= 0 ? ` · ${daysToExam}d to exam` : ''}${stats.skippedCount > 0 ? ` · ${stats.skippedCount} skipped` : ''}.`
-      : `${totalQ} questions across ${chapters.length} chapter${chapters.length === 1 ? '' : 's'} · ${Math.round(effectiveConfig.targetRetention * 100)}% target retention${daysToExam !== null && daysToExam >= 0 ? ` · ${daysToExam}d to exam` : ''}${stats.skippedCount > 0 ? ` · ${stats.skippedCount} skipped` : ''}`;
+      ? `Review these before you forget them${daysToExam !== null && daysToExam >= 0 ? ` · ${daysToExam}d to exam` : ''}${stats.skippedCount > 0 ? ` · ${stats.skippedCount} hidden` : ''}.`
+      : `${totalQ} questions across ${chapters.length} chapter${chapters.length === 1 ? '' : 's'} · ${effectiveConfig.passesToMaster} pass${effectiveConfig.passesToMaster === 1 ? '' : 'es'} to master${daysToExam !== null && daysToExam >= 0 ? ` · ${daysToExam}d to exam` : ''}${stats.skippedCount > 0 ? ` · ${stats.skippedCount} hidden` : ''}`;
 
   const activeDraft = activeWorkspace.activeDraft;
 
@@ -402,25 +440,15 @@ export function DashboardView() {
                   </button>
                 </>
               ) : (
-                <>
-                  <button
-                    type="button"
-                    data-tour="start-review"
-                    onClick={() => openRunSetup()}
-                    className="btn-primary inline-flex items-center gap-2 px-4 py-2.5 text-[13.5px] whitespace-nowrap shrink-0"
-                  >
-                    <Play className="h-3.5 w-3.5 fill-current" />
-                    Start review
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setView('flashcards')}
-                    className="btn-glass inline-flex items-center gap-2 px-4 py-2.5 text-[13.5px] font-medium text-[var(--text-primary)] whitespace-nowrap shrink-0"
-                  >
-                    <Layers className="h-4 w-4" />
-                    Key-point cards
-                  </button>
-                </>
+                <button
+                  type="button"
+                  data-tour="start-review"
+                  onClick={() => openRunSetup()}
+                  className="btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-[13.5px] whitespace-nowrap shrink-0"
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  Start session
+                </button>
               )}
             </div>
           </div>
@@ -435,22 +463,31 @@ export function DashboardView() {
         </div>
       </section>
 
-      {/* Architectural Hairline Metrics Ribbon (replaces 4 generic floating shadcn KPI cards) */}
-      <section className="glass-panel grid grid-cols-2 overflow-hidden rounded-[14px] lg:grid-cols-4 divide-y divide-[var(--glass-line)] lg:divide-y-0 lg:divide-x">
+      {/* Hairline Metrics Ribbon */}
+      <section className="glass-panel grid grid-cols-2 overflow-hidden lg:grid-cols-4 divide-y divide-[var(--glass-line)] lg:divide-y-0 lg:divide-x">
         <button
           type="button"
-          onClick={() => setView('insights')}
+          onClick={() =>
+            stats.stageCounts.due > 0
+              ? startRun({
+                  mode: 'targeted',
+                  count: 'all',
+                  prioritizeUnmastered: true,
+                  label: 'Due review',
+                })
+              : openRunSetup()
+          }
           className="flex flex-col justify-between p-4 sm:p-5 text-left transition-colors hover:bg-[var(--bg-hover)]/45 border-r border-[var(--glass-line)] lg:border-r-0"
         >
-          <span className="text-[12px] text-[var(--text-muted)]">Due for recall</span>
+          <span className="text-xs font-medium text-[var(--text-secondary)]">Due now</span>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="font-display text-3xl font-semibold tracking-[-0.03em] tabular-nums text-[var(--state-due)]">
               {stats.stageCounts.due}
             </span>
-            <span className="text-[11px] text-[var(--text-muted)]">items</span>
+            <span className="text-xs text-[var(--text-muted)]">items</span>
           </div>
-          <span className="mt-1.5 text-[11.5px] text-[var(--text-muted)]">
-            {stats.todayDurationMs > 0 ? `${formatDuration(stats.todayDurationMs)} today` : 'No runs yet today'}
+          <span className="mt-1.5 text-xs text-[var(--text-muted)]">
+            {stats.todayDurationMs > 0 ? `${formatDuration(stats.todayDurationMs)} today` : 'No sessions today'}
           </span>
         </button>
 
@@ -459,15 +496,15 @@ export function DashboardView() {
           onClick={() => setView('statistics')}
           className="flex flex-col justify-between p-4 sm:p-5 text-left transition-colors hover:bg-[var(--bg-hover)]/45"
         >
-          <span className="text-[12px] text-[var(--text-muted)]">In motion</span>
+          <span className="text-xs font-medium text-[var(--text-secondary)]">In progress</span>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="font-display text-3xl font-semibold tracking-[-0.03em] tabular-nums text-[var(--state-learning)]">
               {stats.stageCounts.learning + stats.stageCounts.consolidating}
             </span>
-            <span className="text-[11px] text-[var(--text-muted)]">active</span>
+            <span className="text-xs text-[var(--text-muted)]">active</span>
           </div>
-          <span className="mt-1.5 text-[11.5px] text-[var(--text-muted)]">
-            Learning &amp; consolidating
+          <span className="mt-1.5 text-xs text-[var(--text-muted)]">
+            Learning &amp; almost there
           </span>
         </button>
 
@@ -476,32 +513,32 @@ export function DashboardView() {
           onClick={() => setView('statistics')}
           className="flex flex-col justify-between p-4 sm:p-5 text-left transition-colors hover:bg-[var(--bg-hover)]/45 border-r border-[var(--glass-line)] lg:border-r-0"
         >
-          <span className="text-[12px] text-[var(--text-muted)]">Mastered</span>
+          <span className="text-xs font-medium text-[var(--text-secondary)]">Mastered</span>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="font-display text-3xl font-semibold tracking-[-0.03em] tabular-nums text-[var(--state-mastered)]">
               {stats.stageCounts.mastered}
             </span>
-            <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+            <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
               / {totalQ}
             </span>
           </div>
-          <span className="mt-1.5 text-[11.5px] text-[var(--text-muted)]">
+          <span className="mt-1.5 text-xs text-[var(--text-muted)]">
             {stats.accuracyPct}% overall accuracy
           </span>
         </button>
 
         <button
           type="button"
-          onClick={() => setView('insights')}
+          onClick={() => setView('statistics')}
           className="flex items-center justify-between gap-3 p-4 sm:p-5 text-left transition-colors hover:bg-[var(--bg-hover)]/45"
         >
           <div className="min-w-0">
-            <span className="text-[12px] text-[var(--text-muted)]">Equilibrium</span>
+            <span className="text-xs font-medium text-[var(--text-secondary)]">Progress</span>
             <div className="mt-2 font-display text-3xl font-semibold tracking-[-0.03em] tabular-nums text-[var(--text-primary)]">
               {masteredPct}%
             </div>
-            <span className="mt-1.5 block text-[11.5px] text-[var(--text-muted)] truncate">
-              Open knowledge map →
+            <span className="mt-1.5 block text-xs text-[var(--text-muted)] truncate">
+              View statistics →
             </span>
           </div>
           <div className="relative h-[68px] w-[68px] shrink-0">
@@ -525,33 +562,145 @@ export function DashboardView() {
         </button>
       </section>
 
-      {/* Main Split: Generous Deck Structure + Compact Study Rhythm */}
+      {/* Main Split: Generous Chapters & Topics + Compact Study Streak */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.95fr)_minmax(276px,0.8fr)] lg:items-start">
         {/* Chapter / Topic Accordions */}
-        <section className="glass-panel rounded-[14px] overflow-hidden">
+        <section className="glass-panel overflow-hidden">
           <div className="flex flex-col gap-3 border-b border-[var(--glass-line)] px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h3 className="font-display text-[15px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
-                Deck structure
-              </h3>
-              <p className="text-xs text-[var(--text-muted)] tabular-nums">
-                {chapters.length} chapter{chapters.length === 1 ? '' : 's'} · {topicRows.length} topic{topicRows.length === 1 ? '' : 's'}
-              </p>
+            <div className="flex flex-wrap items-center gap-3">
+              <div>
+                <h3 className="font-display text-[15px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+                  Chapters &amp; topics
+                </h3>
+                <p className="text-xs text-[var(--text-muted)] tabular-nums">
+                  {chaptersMode === 'mcq'
+                    ? `${chapters.length} chapter${chapters.length === 1 ? '' : 's'} · ${topicRows.length} topic${topicRows.length === 1 ? '' : 's'}`
+                    : `${frqChapters.length} chapter${frqChapters.length === 1 ? '' : 's'} · ${frqPrompts.length} prompt${frqPrompts.length === 1 ? '' : 's'}`}
+                </p>
+              </div>
+              {showFrqSection && (
+                <div
+                  className="tactile-track inline-flex items-center gap-0.5 p-0.5 text-[11px]"
+                  role="group"
+                  aria-label="Chapter content type"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={chaptersMode === 'mcq'}
+                    onClick={() => setChaptersMode('mcq')}
+                    className={`px-2.5 py-1 leading-none transition-colors whitespace-nowrap ${
+                      chaptersMode === 'mcq'
+                        ? 'tactile-thumb-accent font-medium'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    Multiple choice
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={chaptersMode === 'frq'}
+                    onClick={() => setChaptersMode('frq')}
+                    className={`px-2.5 py-1 leading-none transition-colors whitespace-nowrap ${
+                      chaptersMode === 'frq'
+                        ? 'tactile-thumb-accent font-medium'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    Free Response{frqPrompts.length > 0 ? ` (${frqPrompts.length})` : ''}
+                  </button>
+                </div>
+              )}
             </div>
-            <label className="relative block w-full sm:w-60">
+            <label className="relative block w-full sm:w-56">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
               <input
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Filter topics..."
+                placeholder={chaptersMode === 'mcq' ? 'Filter topics...' : 'Filter prompts...'}
                 aria-label="Filter chapters or topics"
                 className="glass-input w-full py-1.5 pl-8 pr-3 text-sm"
               />
             </label>
           </div>
 
-          {chapters.length === 0 ? (
+          {chaptersMode === 'frq' ? (
+            frqChapters.length === 0 ? (
+              <div className="p-10 text-center space-y-3 text-sm text-[var(--text-muted)]">
+                <p>No free-response prompts yet.</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      window.sessionStorage.setItem('osmosis:libraryTab', 'frq');
+                    } catch {
+                      // ignore storage errors
+                    }
+                    setView('library');
+                  }}
+                  className="btn-glass px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)]"
+                >
+                  Add in Question Bank
+                </button>
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--glass-line)]">
+                {frqChapters.map(({ chapter, items, attempted }) => {
+                  const pct = items.length > 0 ? Math.round((attempted / items.length) * 100) : 0;
+                  return (
+                    <div
+                      key={chapter}
+                      className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 hover:bg-[var(--bg-subtle)]/40 transition-colors"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[14px] font-medium text-[var(--text-primary)]">
+                          {chapter}
+                        </div>
+                        <div className="mt-0.5 text-xs text-[var(--text-muted)] tabular-nums">
+                          {attempted}/{items.length} attempted
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="tactile-track hidden h-2.5 w-20 overflow-hidden md:flex">
+                          {pct > 0 && (
+                            <div
+                              className="h-full bg-[var(--state-mastered)]"
+                              style={{ width: `${pct}%` }}
+                            />
+                          )}
+                        </div>
+                        <span className="w-9 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
+                          {pct}%
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => launchFrqChapter(chapter)}
+                          className="btn-glass px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] whitespace-nowrap"
+                        >
+                          Practice
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Session options for ${chapter}`}
+                          title="Session options"
+                          onClick={() =>
+                            openRunSetup({
+                              sessionType: 'frq',
+                              chapters: [chapter],
+                              label: chapter,
+                            })
+                          }
+                          className="btn-glass inline-flex h-8 w-8 items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] shrink-0"
+                        >
+                          <SlidersHorizontal className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )
+          ) : chapters.length === 0 ? (
             <div className="p-10 text-center text-sm text-[var(--text-muted)]">No matching topics found.</div>
           ) : (
             <div className="divide-y divide-[var(--glass-line)]">
@@ -559,9 +708,13 @@ export function DashboardView() {
                 const isOpen = expandedChapters.has(chapter) || query.trim().length > 0;
                 const chTotal = rows.reduce((n, r) => n + r.total, 0);
                 const chMastered = rows.reduce((n, r) => n + r.mastered, 0);
+                const chLearning = rows.reduce((n, r) => n + r.learning + r.consolidating, 0);
                 const chDue = rows.reduce((n, r) => n + r.due, 0);
                 const chPct = chTotal > 0 ? Math.round((chMastered / chTotal) * 100) : 0;
+                const chLearningPct = chTotal > 0 ? Math.round((chLearning / chTotal) * 100) : 0;
+                const chDuePct = chTotal > 0 ? Math.round((chDue / chTotal) * 100) : 0;
                 const chImportance = getScopeImportance(activeWorkspace.topicMeta, chapter);
+                const chFrqCount = frqCountByChapter.get(chapter) || 0;
 
                 return (
                   <div key={chapter} className={chImportance === 'skip' ? 'opacity-60' : ''}>
@@ -573,20 +726,21 @@ export function DashboardView() {
                         className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                       >
                         {isOpen ? (
-                          <ChevronDown className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                          <ChevronDown className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
                         ) : (
-                          <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                          <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
                         )}
                         <span className="truncate text-[14px] font-medium text-[var(--text-primary)]">{chapter}</span>
-                        <span className="hidden text-xs text-[var(--text-muted)] sm:inline tabular-nums">
-                          {chMastered}/{chTotal}{chDue > 0 ? ` · ${chDue} due` : ''}
+                        <span className="hidden text-xs text-[var(--text-muted)] sm:inline tabular-nums whitespace-nowrap">
+                          {chMastered}/{chTotal}{chDue > 0 ? ` · ${chDue} due` : ''}{chFrqCount > 0 ? ` · ${chFrqCount} FRQ` : ''}
                         </span>
                       </button>
                       <div className="flex items-center gap-2 shrink-0">
+                        {/* Tactile 3D scope control */}
                         <div
-                          className="tactile-track hidden sm:inline-flex items-center gap-0.5 p-0.5 text-[10.5px]"
+                          className="tactile-track hidden sm:inline-flex items-center gap-0.5 p-0.5 text-[11px]"
                           role="group"
-                          aria-label={`Importance for ${chapter}`}
+                          aria-label={`Priority for ${chapter}`}
                         >
                           {(['core', 'glue', 'skip'] as ScopeImportance[]).map((imp) => (
                             <button
@@ -594,25 +748,34 @@ export function DashboardView() {
                               type="button"
                               aria-pressed={chImportance === imp}
                               onClick={() => setScopeImportance('chapter', chapter, imp)}
-                              className={`px-2 py-0.5 capitalize transition-colors ${
+                              className={`px-2 py-1 leading-none transition-colors whitespace-nowrap ${
                                 chImportance === imp
                                   ? imp === 'skip'
                                     ? 'tactile-thumb font-medium'
                                     : imp === 'glue'
                                     ? 'tactile-thumb-learning font-medium'
                                     : 'tactile-thumb-accent font-medium'
-                                  : 'border border-transparent text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+                                  : 'border border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                               }`}
                             >
                               {SCOPE_IMPORTANCE_LABELS[imp]}
                             </button>
                           ))}
                         </div>
-                        <div className="tactile-track hidden h-2 w-16 overflow-hidden md:block">
-                          <div
-                            className="h-full bg-[var(--state-mastered)]"
-                            style={{ width: `${chPct}%` }}
-                          />
+                        {/* High-contrast multi-segment chapter bar: green mastered, yellow in progress, red due */}
+                        <div
+                          className="tactile-track hidden h-2.5 w-20 overflow-hidden md:flex"
+                          title={`${chMastered} mastered · ${chLearning} in progress · ${chDue} due`}
+                        >
+                          {chPct > 0 && (
+                            <div className="h-full bg-[var(--state-mastered)]" style={{ width: `${chPct}%` }} />
+                          )}
+                          {chLearningPct > 0 && (
+                            <div className="h-full bg-[var(--state-learning)]" style={{ width: `${chLearningPct}%` }} />
+                          )}
+                          {chDuePct > 0 && (
+                            <div className="h-full bg-[var(--state-due)]" style={{ width: `${chDuePct}%` }} />
+                          )}
                         </div>
                         <span className="w-9 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
                           {chPct}%
@@ -621,26 +784,60 @@ export function DashboardView() {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
+                            startRun({
+                              mode: 'targeted',
+                              count: 'all',
+                              chapters: [chapter],
+                              prioritizeUnmastered: true,
+                              label: chapter,
+                            });
+                          }}
+                          className="btn-glass px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] whitespace-nowrap shrink-0"
+                        >
+                          {chDue > 0 ? 'Review' : 'Practice'}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Session options for ${chapter}`}
+                          title="Session options"
+                          onClick={(e) => {
+                            e.stopPropagation();
                             openRunSetup({
                               chapters: [chapter],
                               label: chapter,
                             });
                           }}
-                          className="btn-glass px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] whitespace-nowrap shrink-0"
+                          className="btn-glass inline-flex h-8 w-8 items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] shrink-0"
                         >
-                          Drill
+                          <SlidersHorizontal className="h-3.5 w-3.5" />
                         </button>
                       </div>
                     </div>
 
                     {isOpen && (
-                      <div className="divide-y divide-[var(--glass-line)] border-t border-[var(--glass-line)] bg-[var(--bg-canvas)]/40">
+                      <div className="divide-y divide-[var(--glass-line)] border-t border-[var(--glass-line)] bg-[var(--bg-canvas)]/45">
                         <div className="flex items-center justify-between gap-3 py-2 pl-12 pr-5 text-xs text-[var(--text-muted)]">
-                          <span>{rows.length} topic{rows.length === 1 ? '' : 's'} in this chapter</span>
+                          <span>{rows.length} topic{rows.length === 1 ? '' : 's'}</span>
+                          <span>{effectiveConfig.passesToMaster} pass{effectiveConfig.passesToMaster === 1 ? '' : 'es'} to master</span>
                         </div>
                         {rows.map((row) => {
-                          const rowMasterPct = row.total > 0 ? Math.round((row.mastered / row.total) * 100) : 0;
-                          const rowExpPct = row.total > 0 ? Math.round(((row.total - row.unseen) / row.total) * 100) : 0;
+                          const total = Math.max(1, row.total);
+                          const masterPct = (row.mastered / total) * 100;
+                          const almostPct = (row.consolidating / total) * 100;
+                          const learningPct = (row.learning / total) * 100;
+                          const duePct = (row.due / total) * 100;
+
+                          const stageParts: string[] = [`${row.mastered}/${row.total} mastered`];
+                          if (row.consolidating > 0) {
+                            stageParts.push(
+                              `${row.consolidating} at 1/${effectiveConfig.passesToMaster}`
+                            );
+                          }
+                          if (row.learning > 0) stageParts.push(`${row.learning} learning`);
+                          if (row.due > 0) stageParts.push(`${row.due} due`);
+                          if (row.unseen > 0) stageParts.push(`${row.unseen} new`);
+                          if (row.leechCount > 0) stageParts.push(`${row.leechCount} missed often`);
+
                           return (
                             <div
                               key={row.key}
@@ -649,25 +846,34 @@ export function DashboardView() {
                               <div className="min-w-0 flex-1">
                                 <div className="font-medium text-[var(--text-primary)]">{row.topic}</div>
                                 <div className="mt-0.5 text-xs text-[var(--text-muted)] tabular-nums">
-                                  {row.total} Q · {row.mastered} mastered · {Math.round(row.avgRetrievability * 100)}% recall
-                                  {row.leechCount > 0 ? ` · ${row.leechCount} leech` : ''}
+                                  {stageParts.join(' · ')}
                                 </div>
-                                <div className="tactile-track relative mt-2 h-1.5 w-full max-w-[240px] overflow-hidden">
-                                  <div
-                                    className="absolute inset-y-0 left-0 bg-[var(--state-due)]/80"
-                                    style={{ width: `${rowExpPct}%` }}
-                                  />
-                                  <div
-                                    className="absolute inset-y-0 left-0 bg-[var(--state-mastered)]"
-                                    style={{ width: `${rowMasterPct}%` }}
-                                  />
+                                {/* High-contrast multi-segment stage bar: green mastered, yellow in progress, red due */}
+                                <div
+                                  className="tactile-track mt-2 flex h-2 w-full max-w-[260px] overflow-hidden"
+                                  role="img"
+                                  aria-label={stageParts.join(', ')}
+                                >
+                                  {masterPct > 0 && (
+                                    <div className="h-full bg-[var(--state-mastered)]" style={{ width: `${masterPct}%` }} />
+                                  )}
+                                  {almostPct + learningPct > 0 && (
+                                    <div
+                                      className="h-full bg-[var(--state-learning)]"
+                                      style={{ width: `${almostPct + learningPct}%` }}
+                                    />
+                                  )}
+                                  {duePct > 0 && (
+                                    <div className="h-full bg-[var(--state-due)]" style={{ width: `${duePct}%` }} />
+                                  )}
                                 </div>
                               </div>
                               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                {/* Tactile 3D priority toggle */}
                                 <div
-                                  className="tactile-track inline-flex items-center gap-0.5 p-0.5 text-[10.5px]"
+                                  className="tactile-track inline-flex items-center gap-0.5 p-0.5 text-[11px]"
                                   role="group"
-                                  aria-label={`Importance for ${row.topic}`}
+                                  aria-label={`Priority for ${row.topic}`}
                                 >
                                   {(['core', 'glue', 'skip'] as ScopeImportance[]).map((imp) => (
                                     <button
@@ -675,14 +881,14 @@ export function DashboardView() {
                                       type="button"
                                       aria-pressed={row.importance === imp}
                                       onClick={() => setScopeImportance('topic', row.key, imp)}
-                                      className={`px-2 py-0.5 capitalize transition-colors ${
+                                      className={`px-2 py-1 leading-none transition-colors whitespace-nowrap ${
                                         row.importance === imp
                                           ? imp === 'skip'
                                             ? 'tactile-thumb font-medium'
                                             : imp === 'glue'
                                             ? 'tactile-thumb-learning font-medium'
                                             : 'tactile-thumb-accent font-medium'
-                                          : 'border border-transparent text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+                                          : 'border border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                                       }`}
                                     >
                                       {SCOPE_IMPORTANCE_LABELS[imp]}
@@ -693,9 +899,9 @@ export function DashboardView() {
                                   <button
                                     type="button"
                                     onClick={() => openCardsForTopic(row.chapter, row.topic)}
-                                    className="px-2 py-1 text-xs font-medium text-[var(--wrong)] hover:bg-[var(--state-due-soft)]"
+                                    className="px-2 py-1.5 text-xs font-medium text-[var(--wrong)] hover:bg-[var(--state-due-soft)] whitespace-nowrap"
                                   >
-                                    Review card
+                                    Study cards
                                   </button>
                                 )}
                                 <button
@@ -706,12 +912,13 @@ export function DashboardView() {
                                       count: 'all',
                                       chapters: [row.chapter],
                                       topic: row.topic,
+                                      prioritizeUnmastered: true,
                                       label: row.topic,
                                     })
                                   }
-                                  className="btn-glass px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] whitespace-nowrap"
+                                  className="btn-glass px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] whitespace-nowrap"
                                 >
-                                  Drill
+                                  {row.due > 0 ? 'Review' : 'Practice'}
                                 </button>
                               </div>
                             </div>
@@ -728,12 +935,12 @@ export function DashboardView() {
 
         {/* Right Side Rail */}
         <div className="space-y-5">
-          <section className="glass-panel rounded-[14px] p-5">
-            <div className="mb-2 flex items-baseline justify-between">
+          <section className="glass-panel p-5">
+            <div className="mb-3 flex items-baseline justify-between">
               <h3 className="font-display text-[15px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
-                Study rhythm
+                Study streak
               </h3>
-              <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+              <span className="font-mono text-xs text-[var(--text-secondary)] tabular-nums">
                 {stats.streak.studyDays}d total
               </span>
             </div>
@@ -742,66 +949,13 @@ export function DashboardView() {
               <div className="mt-4 flex items-center gap-2 border-t border-[var(--glass-line)] pt-3 text-xs text-[var(--state-due)]">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                 <span className="tabular-nums">
-                  {stats.leechCount} recurring leech question{stats.leechCount === 1 ? '' : 's'} flagged.
+                  {stats.leechCount} frequently missed question{stats.leechCount === 1 ? '' : 's'}.
                 </span>
               </div>
             )}
           </section>
         </div>
       </div>
-
-      {/* Recent Real Sessions */}
-      <section className="glass-panel rounded-[14px] overflow-hidden">
-        <div className="flex items-center justify-between border-b border-[var(--glass-line)] px-5 py-3.5">
-          <h3 className="font-display text-[15px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
-            Recent sessions
-          </h3>
-          <button
-            type="button"
-            onClick={() => setView('statistics')}
-            className="text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            View statistics →
-          </button>
-        </div>
-        {recentSessions.length === 0 ? (
-          <div className="p-8 text-center text-sm text-[var(--text-muted)]">
-            Completed study runs will appear here with active time and accuracy.
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b border-[var(--glass-line)] text-xs text-[var(--text-muted)]">
-                <tr>
-                  <th className="px-5 py-2.5 font-medium">Date</th>
-                  <th className="px-5 py-2.5 font-medium">Focus</th>
-                  <th className="px-5 py-2.5 font-medium text-right">Score</th>
-                  <th className="px-5 py-2.5 font-medium text-right">Active time</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--glass-line)]">
-                {recentSessions.map((s) => {
-                  const pct = s.totalCount > 0 ? Math.round((s.correctCount / s.totalCount) * 100) : 0;
-                  return (
-                    <tr key={s.id} className="hover:bg-[var(--bg-subtle)]/40 transition-colors">
-                      <td className="whitespace-nowrap px-5 py-2.5 font-mono text-xs tabular-nums text-[var(--text-muted)]">
-                        {s.localDateKey}
-                      </td>
-                      <td className="px-5 py-2.5 text-[var(--text-primary)]">{s.mode}</td>
-                      <td className="whitespace-nowrap px-5 py-2.5 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
-                        {s.correctCount}/{s.totalCount} ({pct}%)
-                      </td>
-                      <td className="whitespace-nowrap px-5 py-2.5 text-right font-mono text-xs tabular-nums text-[var(--text-muted)]">
-                        {formatDuration(s.activeDurationMs)}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
 
       <ConfirmDialog
         open={discardConfirmOpen}

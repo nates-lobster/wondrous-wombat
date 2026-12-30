@@ -17,9 +17,10 @@ import {
   Sparkles,
   XCircle,
 } from 'lucide-react';
-import type { ConfidenceLevel, QuestionOverride, StudySession } from '../core/types';
+import type { ConfidenceLevel, QuestionOverride, RunCountOption, StudySession } from '../core/types';
 import {
   computeLatencyLogRatio,
+  computeTopicStats,
   computeWordCount,
   formatDuration,
   formatTimerClock,
@@ -54,6 +55,7 @@ export function StudyView() {
   const {
     activeWorkspace,
     openRunSetup,
+    startRun,
     submitAnswer,
     advanceRunCursor,
     updateDraftRemaining,
@@ -86,13 +88,15 @@ export function StudyView() {
   const [optionsRevealed, setOptionsRevealed] = useState(false);
   const [completedSession, setCompletedSession] = useState<StudySession | null>(null);
   const [completedResults, setCompletedResults] = useState<
-    Array<{ chapter: string; topic: string; correct: boolean }>
+    Array<{ questionId: string; chapter: string; topic: string; correct: boolean }>
   >([]);
 
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [finishConfirmOpen, setFinishConfirmOpen] = useState(false);
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
   const [askAiOpen, setAskAiOpen] = useState(false);
+  const [relevantCardsOpen, setRelevantCardsOpen] = useState(false);
+  const [relevantCardIdx, setRelevantCardIdx] = useState(0);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
 
   // Inline editor modal (only accessible after answer is revealed)
@@ -116,7 +120,8 @@ export function StudyView() {
   const advancingRef = useRef<boolean>(false);
   const [questionAnim, setQuestionAnim] = useState<'idle' | 'exit' | 'enter'>('idle');
 
-  const isOverlayOpen = editOpen || flagOpen || finishConfirmOpen || discardConfirmOpen || askAiOpen;
+  const isOverlayOpen =
+    editOpen || flagOpen || finishConfirmOpen || discardConfirmOpen || askAiOpen || relevantCardsOpen;
   const isTimerPaused =
     manualPaused || autoPauseReason !== null || phase !== 'selecting' || isOverlayOpen;
   const hideForPause = (manualPaused || autoPauseReason !== null) && phase !== 'revealed';
@@ -127,11 +132,12 @@ export function StudyView() {
     return activeWorkspace.questions.find((q) => q.id === currentItem.questionId) || null;
   }, [activeWorkspace.questions, currentItem]);
 
-  const matchingCardCount = useMemo(() => {
-    if (!currentQuestion) return 0;
+  const matchingCards = useMemo(() => {
+    if (!currentQuestion) return [];
     const key = topicCompositeKey(currentQuestion.chapter, currentQuestion.topic);
-    return activeWorkspace.cards.filter((c) => topicCompositeKey(c.chapter, c.topic) === key).length;
+    return activeWorkspace.cards.filter((c) => topicCompositeKey(c.chapter, c.topic) === key);
   }, [activeWorkspace.cards, currentQuestion]);
+  const matchingCardCount = matchingCards.length;
 
   const effectiveConfig = useMemo(
     () => resolveEffectiveConfig(settings, draft?.presetUsed),
@@ -205,6 +211,7 @@ export function StudyView() {
     if (!draft) return;
     updateDraftRemaining(sessionRemRef.current, totalActiveRef.current);
     const snapResults = draft.results.map((r) => ({
+      questionId: r.questionId,
       chapter: r.chapter,
       topic: r.topic,
       correct: r.correct,
@@ -602,6 +609,10 @@ export function StudyView() {
       completedSession.totalCount > 0
         ? Math.round((completedSession.correctCount / completedSession.totalCount) * 100)
         : 0;
+    const missedIds = Array.from(
+      new Set(completedResults.filter((r) => !r.correct).map((r) => r.questionId))
+    );
+    const missedCount = completedSession.totalCount - completedSession.correctCount;
     const byTopic = new Map<string, { chapter: string; topic: string; total: number; correct: number }>();
     for (const r of completedResults) {
       const k = topicCompositeKey(r.chapter, r.topic);
@@ -614,34 +625,90 @@ export function StudyView() {
       .map((t) => ({ ...t, pct: Math.round((t.correct / t.total) * 100) }))
       .sort((a, b) => a.pct - b.pct);
 
+    const scopedChapters = completedSession.scope?.chapters || [];
+    const scopedTopic = completedSession.scope?.topic || '';
+    const retryLabel = scopedTopic
+      ? `Retry ${scopedTopic}`
+      : scopedChapters.length === 1
+      ? `Retry ${scopedChapters[0]}`
+      : 'Retry session';
+
+    // Find next unfinished topic/chapter in sorted order
+    const allTopicRows = computeTopicStats(activeWorkspace)
+      .filter((r) => r.importance !== 'skip' && r.mastered < r.total)
+      .sort((a, b) => a.chapter.localeCompare(b.chapter) || a.topic.localeCompare(b.topic));
+
+    let nextTarget: { label: string; chapters: string[]; topic?: string } | null = null;
+    if (scopedTopic && scopedChapters.length === 1) {
+      const currentKey = topicCompositeKey(scopedChapters[0], scopedTopic);
+      const otherInChapter = allTopicRows.find(
+        (r) => r.chapter === scopedChapters[0] && r.key !== currentKey
+      );
+      const nextAny = otherInChapter || allTopicRows.find((r) => r.key !== currentKey);
+      if (nextAny) {
+        nextTarget = {
+          label: nextAny.topic,
+          chapters: [nextAny.chapter],
+          topic: nextAny.topic,
+        };
+      }
+    } else if (scopedChapters.length === 1) {
+      const unfinishedChapters = Array.from(
+        new Set(allTopicRows.map((r) => r.chapter))
+      ).filter((ch) => ch !== scopedChapters[0]);
+      if (unfinishedChapters.length > 0) {
+        nextTarget = { label: unfinishedChapters[0], chapters: [unfinishedChapters[0]] };
+      }
+    } else if (allTopicRows.length > 0) {
+      const firstUnfinished = allTopicRows[0];
+      nextTarget = {
+        label: firstUnfinished.topic,
+        chapters: [firstUnfinished.chapter],
+        topic: firstUnfinished.topic,
+      };
+    }
+
+    const modeLabel =
+      completedSession.mode === 'comprehensive'
+        ? 'Missed & weakest'
+        : completedSession.mode === 'timeboxed'
+        ? 'Timed session'
+        : 'Review';
+
     return (
       <div className="mx-auto max-w-2xl space-y-6 p-4 sm:p-6">
-        <div className="glass-panel rounded-2xl p-6 sm:p-7">
-          <p className="text-xs font-medium uppercase tracking-wider text-[var(--text-muted)]">
-            Session complete · {completedSession.mode}
+        <div className="glass-panel p-6 sm:p-7">
+          <p className="text-xs font-medium text-[var(--text-muted)]">
+            Session complete · {modeLabel}
           </p>
-          <h2 className="mt-1.5 text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+          <h2 className="mt-1.5 font-display text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
             {completedSession.correctCount} of {completedSession.totalCount} correct ({pct}%)
           </h2>
           <p className="mt-1 text-sm text-[var(--text-secondary)] tabular-nums">
-            Active time: {formatDuration(completedSession.activeDurationMs)} · Checkpoint saved automatically
+            {missedIds.length > 0
+              ? `${missedCount} missed · Review them now while they're fresh.`
+              : 'All questions answered correctly.'}
           </p>
 
-          <div className="mt-5 grid grid-cols-3 gap-3 border-t border-[var(--border-hairline)] pt-5">
+          <div className="mt-5 grid grid-cols-3 gap-4 border-t border-[var(--border-hairline)] pt-5">
             <div>
-              <div className="text-xs text-[var(--text-muted)]">Accuracy</div>
+              <div className="text-xs text-[var(--text-muted)]">Score</div>
               <div className="mt-0.5 font-mono text-xl font-semibold tabular-nums text-[var(--text-primary)]">
                 {pct}%
               </div>
             </div>
             <div>
-              <div className="text-xs text-[var(--text-muted)]">Questions</div>
-              <div className="mt-0.5 font-mono text-xl font-semibold tabular-nums text-[var(--text-primary)]">
-                {completedSession.totalCount}
+              <div className="text-xs text-[var(--text-muted)]">Missed</div>
+              <div
+                className={`mt-0.5 font-mono text-xl font-semibold tabular-nums ${
+                  missedCount > 0 ? 'text-[var(--state-due)]' : 'text-[var(--state-mastered)]'
+                }`}
+              >
+                {missedCount}
               </div>
             </div>
             <div>
-              <div className="text-xs text-[var(--text-muted)]">Active duration</div>
+              <div className="text-xs text-[var(--text-muted)]">Time</div>
               <div className="mt-0.5 font-mono text-xl font-semibold tabular-nums text-[var(--text-primary)]">
                 {formatDuration(completedSession.activeDurationMs)}
               </div>
@@ -650,7 +717,7 @@ export function StudyView() {
 
           {weakTopics.length > 0 && (
             <div className="mt-6 border-t border-[var(--border-hairline)] pt-5">
-              <h3 className="text-sm font-semibold text-[var(--text-primary)]">Topic breakdown</h3>
+              <h3 className="text-sm font-semibold text-[var(--text-primary)]">Topics in this session</h3>
               <div className="mt-2 divide-y divide-[var(--border-hairline)]">
                 {weakTopics.map((t) => (
                   <div
@@ -662,7 +729,11 @@ export function StudyView() {
                       <span className="ml-2 text-xs text-[var(--text-muted)]">{t.chapter}</span>
                     </div>
                     <div className="flex items-center gap-3 shrink-0">
-                      <span className="font-mono text-xs tabular-nums text-[var(--text-secondary)]">
+                      <span
+                        className={`font-mono text-xs tabular-nums ${
+                          t.pct < 70 ? 'text-[var(--state-due)]' : 'text-[var(--text-secondary)]'
+                        }`}
+                      >
                         {t.correct}/{t.total} ({t.pct}%)
                       </span>
                       {t.pct < 70 && (
@@ -670,11 +741,18 @@ export function StudyView() {
                           type="button"
                           onClick={() => {
                             setCompletedSession(null);
-                            openCardsForTopic(t.chapter, t.topic);
+                            startRun({
+                              mode: 'targeted',
+                              count: 'all',
+                              chapters: [t.chapter],
+                              topic: t.topic,
+                              prioritizeUnmastered: true,
+                              label: t.topic,
+                            });
                           }}
-                          className="text-xs font-medium text-[var(--accent-text)] hover:underline"
+                          className="text-xs font-medium text-[var(--accent-text)] hover:underline whitespace-nowrap"
                         >
-                          Key points
+                          Practice
                         </button>
                       )}
                     </div>
@@ -685,24 +763,114 @@ export function StudyView() {
           )}
 
           <div className="mt-6 flex flex-wrap items-center gap-2.5 border-t border-[var(--border-hairline)] pt-5">
+            {missedIds.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setCompletedSession(null);
+                  startRun({
+                    mode: 'comprehensive',
+                    count: 'all',
+                    questionIds: missedIds,
+                    chapters: scopedChapters,
+                    topic: scopedTopic,
+                    label: `Missed questions (${missedIds.length})`,
+                  });
+                }}
+                className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm whitespace-nowrap shrink-0"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Review missed ({missedIds.length})
+              </button>
+            ) : nextTarget ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setCompletedSession(null);
+                  startRun({
+                    mode: 'targeted',
+                    count: 'all',
+                    chapters: nextTarget!.chapters,
+                    topic: nextTarget!.topic,
+                    prioritizeUnmastered: true,
+                    label: nextTarget!.label,
+                  });
+                }}
+                className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm whitespace-nowrap shrink-0"
+              >
+                <ArrowRight className="h-3.5 w-3.5" />
+                Next: {nextTarget.label}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setCompletedSession(null);
+                  openRunSetup();
+                }}
+                className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm whitespace-nowrap shrink-0"
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                New session
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
                 setCompletedSession(null);
-                openRunSetup();
+                const retryCount: RunCountOption =
+                  scopedChapters.length || scopedTopic
+                    ? 'all'
+                    : completedSession.totalCount === 5 ||
+                      completedSession.totalCount === 10 ||
+                      completedSession.totalCount === 20 ||
+                      completedSession.totalCount === 50
+                    ? completedSession.totalCount
+                    : 'all';
+                startRun({
+                  mode: 'targeted',
+                  count: retryCount,
+                  chapters: scopedChapters,
+                  topic: scopedTopic,
+                  prioritizeUnmastered: false,
+                  label: scopedTopic || (scopedChapters.length === 1 ? scopedChapters[0] : 'Retry session'),
+                });
               }}
-              className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm"
+              className="btn-glass inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-[var(--text-primary)] whitespace-nowrap shrink-0"
             >
-              <Play className="h-3.5 w-3.5 fill-current" />
-              Start another run
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span className="truncate max-w-[180px]">{retryLabel}</span>
             </button>
+
+            {missedIds.length > 0 && nextTarget && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCompletedSession(null);
+                  startRun({
+                    mode: 'targeted',
+                    count: 'all',
+                    chapters: nextTarget!.chapters,
+                    topic: nextTarget!.topic,
+                    prioritizeUnmastered: true,
+                    label: nextTarget!.label,
+                  });
+                }}
+                className="btn-glass inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] whitespace-nowrap shrink-0"
+              >
+                <ArrowRight className="h-3.5 w-3.5" />
+                <span className="truncate max-w-[180px]">Next: {nextTarget.label}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
                 setCompletedSession(null);
                 setView('dashboard');
               }}
-              className="btn-glass px-4 py-2 text-sm font-medium text-[var(--text-secondary)]"
+              className="ml-auto px-3 py-2 text-sm font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] whitespace-nowrap shrink-0"
             >
               Back to overview
             </button>
@@ -730,7 +898,7 @@ export function StudyView() {
               className="btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-sm whitespace-nowrap shrink-0"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
-              Start review
+              Start session
             </button>
             <button
               type="button"
@@ -893,13 +1061,16 @@ export function StudyView() {
         <div className="flex flex-wrap items-center justify-between gap-2 border border-[var(--wrong)] bg-[var(--state-due-soft)] px-4 py-2 text-xs text-[var(--wrong)]">
           <span className="inline-flex items-center gap-2">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-            Recurring miss ({currentQuestion.progress.lapses} lapses)
+            Frequently missed ({currentQuestion.progress.lapses}×)
           </span>
           <div className="flex items-center gap-3">
             {matchingCardCount > 0 && (
               <button
                 type="button"
-                onClick={() => openCardsForTopic(currentQuestion.chapter, currentQuestion.topic)}
+                onClick={() => {
+                  setRelevantCardIdx(0);
+                  setRelevantCardsOpen(true);
+                }}
                 className="inline-flex items-center gap-1 font-medium underline underline-offset-2 hover:opacity-80"
               >
                 <Layers className="h-3.5 w-3.5" />
@@ -909,7 +1080,7 @@ export function StudyView() {
             <button
               type="button"
               onClick={() => acknowledgeLeech(currentQuestion.id)}
-              className="rounded-md border border-[var(--state-due)]/40 px-2 py-0.5 font-medium hover:bg-[var(--state-due)]/15"
+              className="border border-[var(--state-due)]/50 px-2.5 py-0.5 font-medium hover:bg-[var(--state-due)]/15"
             >
               Dismiss
             </button>
@@ -920,13 +1091,16 @@ export function StudyView() {
       {/* Quiet key-point card suggestion */}
       {suggestBrief && matchingCardCount > 0 && !isLeech && !hideForPause && (
         <div className="flex items-center justify-between gap-2 px-1 text-xs text-[var(--text-muted)]">
-          <span>Tricky streak in {currentQuestion.topic} — skim the key-point cards?</span>
+          <span>Missed a few in {currentQuestion.topic} — check the key card?</span>
           <button
             type="button"
-            onClick={() => openCardsForTopic(currentQuestion.chapter, currentQuestion.topic)}
+            onClick={() => {
+              setRelevantCardIdx(0);
+              setRelevantCardsOpen(true);
+            }}
             className="font-medium text-[var(--accent-text)] hover:underline"
           >
-            Open cards →
+            View card →
           </button>
         </div>
       )}
@@ -1026,15 +1200,24 @@ export function StudyView() {
                   }
                 }
 
-                const intervalDays =
+                const rawHours =
                   isRevealed && isCorrect && currentQuestion.progress.dueAt
-                    ? Math.max(
-                        1,
-                        Math.round(
-                          (Date.parse(currentQuestion.progress.dueAt) - Date.now()) / 86_400_000
-                        )
-                      )
+                    ? (Date.parse(currentQuestion.progress.dueAt) - Date.now()) / 3_600_000
                     : null;
+                const nextReviewBadge =
+                  rawHours === null
+                    ? null
+                    : feedback?.correct
+                    ? {
+                        label: `Next in ${Math.max(1, Math.round(rawHours / 24))}d`,
+                        title: 'When this question is next scheduled for review',
+                        tone: 'border-[var(--correct)]/50 bg-[var(--state-mastered-soft)] text-[var(--correct)]',
+                      }
+                    : {
+                        label: rawHours < 18 ? 'Review soon' : `Retry in ${Math.round(rawHours / 24)}d`,
+                        title: 'Because this was missed, it will come back sooner',
+                        tone: 'border-[var(--state-due)]/40 bg-[var(--state-due-soft)] text-[var(--state-due)]',
+                      };
 
                 return (
                   <div key={`${currentItem.questionId}-${draft.cursor}-${idx}`} className="space-y-1">
@@ -1050,9 +1233,12 @@ export function StudyView() {
                       <span className="flex-1 pt-0.5">{opt}</span>
                       {isRevealed && isCorrect && (
                         <span className="mt-0.5 inline-flex shrink-0 items-center gap-1.5 font-mono text-xs font-medium tabular-nums text-[var(--correct)]">
-                          {intervalDays !== null && (
-                            <span className="tag-rect border-[var(--correct)]/50 bg-[var(--state-mastered-soft)] text-[var(--correct)]">
-                              +{intervalDays}d
+                          {nextReviewBadge !== null && (
+                            <span
+                              title={nextReviewBadge.title}
+                              className={`tag-rect ${nextReviewBadge.tone}`}
+                            >
+                              {nextReviewBadge.label}
                             </span>
                           )}
                           <CheckCircle2 className="h-4 w-4" />
@@ -1168,6 +1354,20 @@ export function StudyView() {
                     <Sparkles className="h-3.5 w-3.5 text-[var(--stripe-accent)]" />
                     Ask AI
                   </button>
+
+                  {matchingCardCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRelevantCardIdx(0);
+                        setRelevantCardsOpen(true);
+                      }}
+                      className="btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)]"
+                    >
+                      <Layers className="h-3.5 w-3.5" />
+                      Card{matchingCardCount > 1 ? `s (${matchingCardCount})` : ''}
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -1328,6 +1528,70 @@ export function StudyView() {
             </button>
           )}
         </div>
+      </Modal>
+
+      {/* Relevant Key-Point Cards Pop-up (keeps user inside Study tab) */}
+      <Modal
+        open={relevantCardsOpen}
+        onClose={() => setRelevantCardsOpen(false)}
+        title={`Key-point card${matchingCards.length === 1 ? '' : 's'}`}
+        description={`${currentQuestion.chapter} · ${currentQuestion.topic}`}
+        size="sm"
+        footer={
+          <div className="flex w-full items-center justify-between gap-2">
+            {matchingCards.length > 1 ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setRelevantCardIdx((i) => (i - 1 + matchingCards.length) % matchingCards.length)
+                  }
+                  className="btn-glass px-2.5 py-1.5 text-xs text-[var(--text-secondary)]"
+                >
+                  Prev
+                </button>
+                <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
+                  {(relevantCardIdx % matchingCards.length) + 1} / {matchingCards.length}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setRelevantCardIdx((i) => (i + 1) % matchingCards.length)}
+                  className="btn-glass px-2.5 py-1.5 text-xs text-[var(--text-secondary)]"
+                >
+                  Next
+                </button>
+              </div>
+            ) : (
+              <span />
+            )}
+            <button
+              type="button"
+              onClick={() => setRelevantCardsOpen(false)}
+              className="btn-primary px-4 py-2 text-sm"
+            >
+              Back to question
+            </button>
+          </div>
+        }
+      >
+        {matchingCards.length > 0 && (() => {
+          const card = matchingCards[relevantCardIdx % matchingCards.length];
+          return (
+            <div className="space-y-3">
+              {card.bullets && card.bullets.length > 0 ? (
+                <ul className="list-disc space-y-2 pl-5 text-sm leading-relaxed text-[var(--text-primary)]">
+                  {card.bullets.map((b, i) => (
+                    <li key={i}>{b}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-sm font-medium leading-relaxed text-[var(--text-primary)]">
+                  {card.point}
+                </p>
+              )}
+            </div>
+          );
+        })()}
       </Modal>
 
       {/* Inline Editor Modal (only reachable after reveal) */}

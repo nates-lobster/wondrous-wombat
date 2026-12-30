@@ -6,7 +6,6 @@ import {
   ChevronsUpDown,
   Cloud,
   CloudOff,
-  Compass,
   FileText,
   FolderPlus,
   Globe,
@@ -41,19 +40,26 @@ import {
 } from '../core/version';
 import { Z_DRAWER } from './ui/Portal';
 
-type NavEntry = { id: AppView; label: string; icon: React.ComponentType<{ className?: string }> };
+type NavSection = 'Study' | 'Content' | 'System';
+type NavEntry = {
+  id: AppView;
+  label: string;
+  section: NavSection;
+  icon: React.ComponentType<{ className?: string }>;
+};
+
+const NAV_SECTIONS: NavSection[] = ['Study', 'Content', 'System'];
 
 const BASE_NAV_ITEMS: NavEntry[] = [
-  { id: 'dashboard', label: 'Overview', icon: LayoutDashboard },
-  { id: 'study', label: 'Active session', icon: Play },
-  { id: 'frq', label: 'FRQ Practice', icon: FileText },
-  { id: 'flashcards', label: 'Key-Point Cards', icon: Layers },
-  { id: 'library', label: 'Question Bank', icon: BookOpen },
-  { id: 'marketplace', label: 'Shared Library', icon: Globe },
-  { id: 'insights', label: 'Knowledge Map', icon: Compass },
-  { id: 'statistics', label: 'Statistics', icon: BarChart3 },
-  { id: 'settings', label: 'Settings', icon: Settings },
-  { id: 'admin', label: 'Admin Inbox', icon: Inbox },
+  { id: 'dashboard', label: 'Overview', section: 'Study', icon: LayoutDashboard },
+  { id: 'study', label: 'Active session', section: 'Study', icon: Play },
+  { id: 'frq', label: 'Free Response', section: 'Study', icon: FileText },
+  { id: 'flashcards', label: 'Key-Point Cards', section: 'Study', icon: Layers },
+  { id: 'library', label: 'Question Bank', section: 'Content', icon: BookOpen },
+  { id: 'marketplace', label: 'Shared Library', section: 'Content', icon: Globe },
+  { id: 'statistics', label: 'Statistics', section: 'System', icon: BarChart3 },
+  { id: 'settings', label: 'Settings', section: 'System', icon: Settings },
+  { id: 'admin', label: 'Admin Inbox', section: 'System', icon: Inbox },
 ];
 
 interface SidebarProps {
@@ -184,39 +190,57 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
         </button>
       </div>
 
-      {/* Primary navigation dock */}
-      <nav className="flex-1 overflow-y-auto px-2.5 py-4 space-y-0.5" aria-label="Primary navigation">
-        {navItems.map(({ id, label, icon: Icon }, idx) => {
-          const active = view === id;
+      {/* Grouped primary navigation dock */}
+      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5" aria-label="Primary navigation">
+        {NAV_SECTIONS.map((section) => {
+          const items = navItems.filter((item) => item.section === section);
+          if (!items.length) return null;
           return (
-            <button
-              key={id}
-              type="button"
-              data-tour={`nav-${id}`}
-              onClick={() => handleNav(id)}
-              aria-current={active ? 'page' : undefined}
-              className={`group flex w-full items-center gap-2.5 rounded-[10px] border px-3 py-2 text-[13px] font-medium transition-all duration-150 whitespace-nowrap ${
-                active
-                  ? 'nav-item-active'
-                  : 'border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]/55 hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <Icon className={`h-4 w-4 shrink-0 transition-colors ${active ? 'text-[var(--accent-text)]' : 'text-[var(--text-muted)] group-hover:text-[var(--text-secondary)]'}`} />
-              <span className="truncate">{label}</span>
-              {id === 'study' && activeWorkspace.activeDraft ? (
-                <span className="ml-auto font-mono text-[11px] tabular-nums text-[var(--accent-text)]">
-                  {activeWorkspace.activeDraft.cursor + 1}/{activeWorkspace.activeDraft.items.length}
-                </span>
-              ) : (
-                <span
-                  aria-hidden="true"
-                  title={`${modAria}+${idx + 1}`}
-                  className="ml-auto hidden font-mono text-[10px] text-[var(--text-muted)]/60 opacity-0 transition-opacity group-hover:opacity-100 lg:inline"
-                >
-                  {modLabel}{idx + 1}
-                </span>
-              )}
-            </button>
+            <div key={section} className="space-y-1">
+              <div className="px-2.5 pb-1 text-[11px] font-medium tracking-[0.04em] text-[var(--text-muted)]/85">
+                {section}
+              </div>
+              {items.map(({ id, label, icon: Icon }) => {
+                const active = view === id;
+                const flatIdx = navItems.findIndex((x) => x.id === id);
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    data-tour={`nav-${id}`}
+                    onClick={() => handleNav(id)}
+                    aria-current={active ? 'page' : undefined}
+                    className={`group flex w-full items-center gap-2.5 border px-2.5 py-2 text-[13px] font-medium transition-colors duration-150 whitespace-nowrap focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent)] ${
+                      active
+                        ? 'nav-item-active'
+                        : 'border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]/60 hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <Icon
+                      className={`h-4 w-4 shrink-0 transition-colors ${
+                        active
+                          ? 'text-[var(--accent-text)]'
+                          : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
+                      }`}
+                    />
+                    <span className="truncate">{label}</span>
+                    {id === 'study' && activeWorkspace.activeDraft ? (
+                      <span className="ml-auto font-mono text-[11px] tabular-nums text-[var(--accent-text)]">
+                        {activeWorkspace.activeDraft.cursor + 1}/{activeWorkspace.activeDraft.items.length}
+                      </span>
+                    ) : (
+                      <span
+                        aria-hidden="true"
+                        title={`${modAria}+${flatIdx + 1}`}
+                        className="ml-auto hidden font-mono text-[10px] text-[var(--text-muted)]/75 opacity-0 transition-opacity group-hover:opacity-100 lg:inline"
+                      >
+                        {modLabel}{flatIdx + 1}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           );
         })}
       </nav>

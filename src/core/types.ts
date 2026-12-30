@@ -15,7 +15,6 @@ export type AppView =
   | 'library'
   | 'marketplace'
   | 'flashcards'
-  | 'insights'
   | 'statistics'
   | 'settings'
   | 'admin';
@@ -398,6 +397,7 @@ export interface TopicStatsRow {
   consolidating: number;
   mastered: number;
   due: number;
+  onePassCount?: number;
   leechCount: number;
   avgRetrievability: number;
   avgDifficulty: number;

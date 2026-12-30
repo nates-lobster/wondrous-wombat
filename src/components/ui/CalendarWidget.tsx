@@ -84,30 +84,30 @@ export function CalendarWidget({ sessions, compact = false, onSelectDate }: Cale
         <span className="text-sm font-medium text-[var(--text-primary)]">
           {MONTH_NAMES[cursorMonth]} {cursorYear}
         </span>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={goPrev}
             aria-label="Previous month"
-            className="btn-glass inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)]"
+            className="btn-glass inline-flex h-8 w-8 items-center justify-center text-[var(--text-primary)]"
           >
-            <ChevronLeft className="h-3.5 w-3.5" />
+            <ChevronLeft className="h-4 w-4" />
           </button>
           <button
             type="button"
             onClick={goNext}
             disabled={isCurrentOrFutureMonth}
             aria-label="Next month"
-            className="btn-glass inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)]"
+            className="btn-glass inline-flex h-8 w-8 items-center justify-center text-[var(--text-primary)] disabled:opacity-35"
           >
-            <ChevronRight className="h-3.5 w-3.5" />
+            <ChevronRight className="h-4 w-4" />
           </button>
         </div>
       </div>
 
       <div className="mb-1.5 grid grid-cols-7 gap-1 text-center">
         {WEEKDAYS.map((wd) => (
-          <div key={wd} className="text-[11px] font-medium text-[var(--text-muted)]">
+          <div key={wd} className="text-[11px] font-medium text-[var(--text-secondary)]">
             {compact ? wd.slice(0, 2) : wd}
           </div>
         ))}
@@ -132,16 +132,16 @@ export function CalendarWidget({ sessions, compact = false, onSelectDate }: Cale
               onClick={() => handleSelect(cell.key!)}
               aria-label={`${cell.key}${info ? `, ${info.count} session${info.count > 1 ? 's' : ''}, ${info.totalQ} questions` : ', no study activity'}`}
               aria-pressed={isSelected}
-              className={`relative flex ${compact ? 'h-7 text-[11px]' : 'h-10 text-xs'} items-center justify-center rounded-md border tabular-nums transition-colors ${
+              className={`relative flex ${compact ? 'h-8 text-[11.5px]' : 'h-10 text-xs'} items-center justify-center border tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent)] ${
                 heavy
-                  ? 'border-[var(--state-mastered)]/50 bg-[var(--state-mastered)] text-[#07080a] font-semibold'
+                  ? 'border-[var(--state-mastered)]/60 bg-[var(--state-mastered)] text-[#07080a] font-semibold'
                   : practiced
-                  ? 'border-[var(--state-mastered)]/30 bg-[var(--state-mastered-soft)] text-[var(--state-mastered)] font-medium'
+                  ? 'border-[var(--state-mastered)]/40 bg-[var(--state-mastered-soft)] text-[var(--state-mastered)] font-medium'
                   : isToday
-                  ? 'border-[var(--stripe-accent)]/70 bg-[var(--bg-elevated)] text-[var(--text-primary)] font-medium'
-                  : 'border-[var(--glass-line)] bg-[var(--bg-elevated)]/70 text-[var(--text-secondary)]'
-              } ${isSelected ? 'ring-1 ring-[var(--text-primary)]/70' : ''} ${
-                cell.future ? 'cursor-not-allowed opacity-25' : 'hover:border-[var(--glass-line-hover)]'
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)] font-semibold'
+                  : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)]/80 text-[var(--text-secondary)]'
+              } ${isSelected && !isToday ? 'ring-1 ring-[var(--text-primary)]/70' : ''} ${
+                cell.future ? 'cursor-not-allowed opacity-35' : 'hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
               }`}
             >
               {cell.day}
@@ -154,12 +154,12 @@ export function CalendarWidget({ sessions, compact = false, onSelectDate }: Cale
         <span className="font-mono tabular-nums text-[var(--text-secondary)]">{selectedKey}</span>
         {selectedData ? (
           <span className="tabular-nums text-[var(--text-secondary)]">
-            {selectedData.count} run{selectedData.count > 1 ? 's' : ''} · {selectedData.totalQ} Q ·{' '}
+            {selectedData.count} session{selectedData.count > 1 ? 's' : ''} · {selectedData.totalQ} Q ·{' '}
             {selectedData.totalQ > 0 ? Math.round((selectedData.correctQ / selectedData.totalQ) * 100) : 0}% ·{' '}
             {formatDuration(selectedData.durationMs)}
           </span>
         ) : (
-          <span>No real sessions logged</span>
+          <span>No sessions logged</span>
         )}
       </div>
     </div>

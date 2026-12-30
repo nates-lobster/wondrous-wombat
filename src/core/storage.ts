@@ -8,7 +8,7 @@ import type {
   UserAccount,
   Workspace,
 } from './types';
-import { buildSeedCards, buildSeedQuestions } from './seed';
+import { buildSeedCards, buildSeedFrqs, buildSeedQuestions } from './seed';
 import { DEFAULT_WORKSPACE_SETTINGS } from './engine';
 
 const IDB_NAME = 'osmosis_guest_v2';
@@ -29,6 +29,7 @@ export function createStarterWorkspace(name = 'Cell biology (starter)'): Workspa
     achievements: {},
     questions: buildSeedQuestions(),
     cards: buildSeedCards(),
+    frqPrompts: buildSeedFrqs(),
     sessions: [],
     checkpoints: [],
     recoveryEvents: [],

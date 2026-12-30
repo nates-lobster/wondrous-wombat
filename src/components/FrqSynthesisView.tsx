@@ -1,44 +1,37 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
+  ArrowRight,
   BookOpen,
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   FileText,
-  MoreHorizontal,
+  Layers,
   Pencil,
+  Play,
   Plus,
+  RotateCcw,
   Sparkles,
   Trash2,
 } from 'lucide-react';
 import { useOsmosis } from '../context/OsmosisContext';
 import { api } from '../core/storage';
-import { getScopeImportance, SCOPE_IMPORTANCE_LABELS } from '../core/engine';
+import { getScopeImportance, SCOPE_IMPORTANCE_LABELS, topicCompositeKey } from '../core/engine';
 import { getShortcutDigit } from '../core/platform';
 import type { FrqAttempt, FrqPrompt, FrqRubricClaim } from '../core/types';
 import { useToast } from './ui/ToastProvider';
 import { Modal } from './ui/Modal';
 import { ConfirmDialog } from './ui/ConfirmDialog';
-import { AnchoredPopover } from './ui/AnchoredPopover';
 
-function makeEmptyPrompt(defaultChapter = 'Cell Biology', defaultTopic = 'Synthesis'): FrqPrompt {
-  const id = `frq-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-  const conceptId = `${defaultChapter}:${defaultTopic}`.toLowerCase().replace(/\s+/g, '-');
-  return {
-    id,
-    conceptId,
-    chapter: defaultChapter,
-    topic: defaultTopic,
-    prompt: '',
-    rubricClaims: [
-      { id: 'c1', label: '', weight: 1, conceptId },
-      { id: 'c2', label: '', weight: 1, conceptId },
-      { id: 'c3', label: '', weight: 1, conceptId },
-    ],
-    sampleAnswer: '',
-    attempts: [],
-    updatedAt: new Date().toISOString(),
-  };
+type FrqViewMode = 'browse' | 'session' | 'done';
+
+interface FrqSessionResult {
+  promptId: string;
+  earned: number;
+  total: number;
+  mode: 'ai' | 'self';
 }
 
 export function FrqSynthesisView() {
@@ -55,41 +48,42 @@ export function FrqSynthesisView() {
   } = useOsmosis();
   const { pushToast } = useToast();
 
-  const prompts = useMemo(() => {
-    const list = activeWorkspace.frqPrompts || [];
-    return list.filter((p) => getScopeImportance(activeWorkspace.topicMeta, p.chapter, p.topic) !== 'skip');
-  }, [activeWorkspace.frqPrompts, activeWorkspace.topicMeta]);
-
   const allPrompts = activeWorkspace.frqPrompts || [];
+  const activePrompts = useMemo(
+    () =>
+      allPrompts.filter(
+        (p) => getScopeImportance(activeWorkspace.topicMeta, p.chapter, p.topic) !== 'skip'
+      ),
+    [allPrompts, activeWorkspace.topicMeta]
+  );
 
-  const [selectedId, setSelectedId] = useState<string>(() => {
-    try {
-      const pending = window.sessionStorage.getItem('osmosis:frqPromptId');
-      if (pending) {
-        window.sessionStorage.removeItem('osmosis:frqPromptId');
-        return pending;
-      }
-    } catch {
-      // ignore storage errors
-    }
-    return '';
-  });
-  const [responseText, setResponseText] = useState('');
+  const [mode, setMode] = useState<FrqViewMode>('browse');
+  const [expandedChapters, setExpandedChapters] = useState<Set<string>>(() => new Set());
+  const [sessionLabel, setSessionLabel] = useState('Free Response');
+  const [sessionIds, setSessionIds] = useState<string[]>([]);
+  const [cursor, setCursor] = useState(0);
+  const [sessionResults, setSessionResults] = useState<FrqSessionResult[]>([]);
+
+  // Active card state
+  const [answerText, setAnswerText] = useState('');
   const [selfGradeOpen, setSelfGradeOpen] = useState(false);
   const [checkedClaims, setCheckedClaims] = useState<Record<string, boolean>>({});
   const [showSample, setShowSample] = useState(false);
-  const [aiMenuOpen, setAiMenuOpen] = useState(false);
-  const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [lastResult, setLastResult] = useState<FrqAttempt | null>(null);
   const [aiBusy, setAiBusy] = useState(false);
+  const [aiModalOpen, setAiModalOpen] = useState(false);
   const [aiCostCredits, setAiCostCredits] = useState(0.25);
   const [balanceCredits, setBalanceCredits] = useState<number | null>(null);
-  const [lastResult, setLastResult] = useState<FrqAttempt | null>(null);
 
+  // In-place pop-up modals (never leave tab)
+  const [askAiOpen, setAskAiOpen] = useState(false);
+  const [relevantCardsOpen, setRelevantCardsOpen] = useState(false);
+  const [relevantCardIdx, setRelevantCardIdx] = useState(0);
+
+  // Edit / delete
   const [editorOpen, setEditorOpen] = useState(false);
   const [draftPrompt, setDraftPrompt] = useState<FrqPrompt | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<FrqPrompt | null>(null);
-
-  const aiMenuBtnRef = useRef<HTMLButtonElement>(null);
 
   const openFrqBank = () => {
     try {
@@ -100,36 +94,111 @@ export function FrqSynthesisView() {
     setView('library');
   };
 
-  const activePrompt = useMemo(
-    () => prompts.find((p) => p.id === selectedId) || allPrompts.find((p) => p.id === selectedId) || prompts[0] || allPrompts[0] || null,
-    [prompts, allPrompts, selectedId]
+  const promptsById = useMemo(
+    () => new Map(allPrompts.map((p) => [p.id, p])),
+    [allPrompts]
   );
 
-  useEffect(() => {
-    if (activePrompt && activePrompt.id !== selectedId) {
-      setSelectedId(activePrompt.id);
+  const chapters = useMemo(() => {
+    const source = activePrompts.length > 0 ? activePrompts : allPrompts;
+    const map = new Map<string, FrqPrompt[]>();
+    for (const p of source) {
+      const ch = p.chapter || 'Unsorted';
+      if (!map.has(ch)) map.set(ch, []);
+      map.get(ch)!.push(p);
     }
-  }, [activePrompt, selectedId]);
+    return Array.from(map.entries())
+      .map(([chapter, items]) => ({
+        chapter,
+        items: [...items].sort((a, b) => a.topic.localeCompare(b.topic)),
+        attempted: items.filter((p) => p.attempts.length > 0).length,
+      }))
+      .sort((a, b) => a.chapter.localeCompare(b.chapter));
+  }, [activePrompts, allPrompts]);
 
+  const startSession = useCallback((prompts: FrqPrompt[], label: string, startIndex = 0) => {
+    if (!prompts.length) return;
+    setSessionIds(prompts.map((p) => p.id));
+    setSessionLabel(label);
+    setCursor(Math.max(0, Math.min(startIndex, prompts.length - 1)));
+    setSessionResults([]);
+    setMode('session');
+  }, []);
+
+  // Support launching from Question Bank (single prompt) or unified RunSetupModal / Overview
   useEffect(() => {
+    try {
+      const launchRaw = window.sessionStorage.getItem('osmosis:frqLaunch');
+      if (launchRaw) {
+        window.sessionStorage.removeItem('osmosis:frqLaunch');
+        const cfg = JSON.parse(launchRaw) as {
+          chapters?: string[];
+          topic?: string;
+          count?: number | 'all';
+        };
+        let pool = activePrompts.length > 0 ? [...activePrompts] : [...allPrompts];
+        if (cfg.chapters && cfg.chapters.length > 0) {
+          const chSet = new Set(cfg.chapters);
+          pool = pool.filter((p) => chSet.has(p.chapter || 'Unsorted'));
+        }
+        if (cfg.topic) {
+          pool = pool.filter((p) => (p.topic || 'General') === cfg.topic);
+        }
+        if (typeof cfg.count === 'number' && cfg.count > 0) {
+          pool = pool.slice(0, cfg.count);
+        }
+        const label =
+          cfg.topic || (cfg.chapters?.length === 1 ? cfg.chapters[0] : 'Free Response');
+        if (pool.length > 0) {
+          startSession(pool, label, 0);
+        }
+        return;
+      }
+
+      const pendingId = window.sessionStorage.getItem('osmosis:frqPromptId');
+      if (pendingId) {
+        window.sessionStorage.removeItem('osmosis:frqPromptId');
+        const target = allPrompts.find((p) => p.id === pendingId);
+        if (target) {
+          startSession([target], target.chapter || 'Free Response', 0);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [activePrompts, allPrompts, startSession]);
+
+  const currentPrompt = sessionIds[cursor] ? promptsById.get(sessionIds[cursor]) || null : null;
+
+  const matchingCards = useMemo(() => {
+    if (!currentPrompt) return [];
+    const key = topicCompositeKey(currentPrompt.chapter, currentPrompt.topic);
+    return activeWorkspace.cards.filter((c) => topicCompositeKey(c.chapter, c.topic) === key);
+  }, [activeWorkspace.cards, currentPrompt]);
+
+  // Reset card fields whenever cursor/prompt changes
+  useEffect(() => {
+    setAnswerText('');
     setSelfGradeOpen(false);
     setCheckedClaims({});
     setShowSample(false);
     setLastResult(null);
-    setResponseText('');
-  }, [activePrompt?.id]);
+    setAskAiOpen(false);
+    setRelevantCardsOpen(false);
+  }, [cursor, currentPrompt?.id]);
 
-  // Keyboard shortcuts 1–6 to toggle rubric claim checkboxes while self-grading
+  // Keyboard shortcuts 1–6 to toggle rubric claims during self-grading
   useEffect(() => {
-    if (!selfGradeOpen || !activePrompt || editorOpen || aiModalOpen) return;
+    if (mode !== 'session' || !selfGradeOpen || !currentPrompt || editorOpen || aiModalOpen || askAiOpen || relevantCardsOpen) {
+      return;
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       const digit = getShortcutDigit(e);
       if (digit !== null) {
-        const idx = digit - 1;
-        const claim = activePrompt.rubricClaims[idx];
+        const claim = currentPrompt.rubricClaims[digit - 1];
         if (!claim) return;
         e.preventDefault();
         setCheckedClaims((prev) => ({ ...prev, [claim.id]: !prev[claim.id] }));
@@ -137,16 +206,41 @@ export function FrqSynthesisView() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selfGradeOpen, activePrompt, editorOpen, aiModalOpen]);
+  }, [mode, selfGradeOpen, currentPrompt, editorOpen, aiModalOpen, askAiOpen, relevantCardsOpen]);
 
-  const openAiConfirmModal = async () => {
-    setAiMenuOpen(false);
+  const toggleChapter = (chapter: string) => {
+    setExpandedChapters((prev) => {
+      const next = new Set(prev);
+      if (next.has(chapter)) next.delete(chapter);
+      else next.add(chapter);
+      return next;
+    });
+  };
+
+  const recordResult = (prompt: FrqPrompt, attempt: FrqAttempt) => {
+    recordFrqAttempt(prompt.id, attempt);
+    setLastResult(attempt);
+    setShowSample(true);
+    setSelfGradeOpen(false);
+    setSessionResults((prev) => [
+      ...prev.filter((r) => r.promptId !== prompt.id),
+      {
+        promptId: prompt.id,
+        earned: attempt.earnedWeight,
+        total: attempt.totalWeight,
+        mode: attempt.mode,
+      },
+    ]);
+  };
+
+  const openAiGradeConfirm = async () => {
+    if (!currentPrompt) return;
     if (!user) {
       openAuthModal('login');
       return;
     }
-    if (!responseText.trim()) {
-      pushToast('Write your response before requesting AI rubric grading.', 'warning');
+    if (!answerText.trim()) {
+      pushToast('Enter your answer before grading with AI.', 'warning');
       return;
     }
     setAiModalOpen(true);
@@ -159,80 +253,77 @@ export function FrqSynthesisView() {
     }
   };
 
+  const handleConfirmAiGrade = async () => {
+    if (!currentPrompt || !answerText.trim()) return;
+    setAiBusy(true);
+    try {
+      const res = await api.aiGradeFrq(currentPrompt.id, {
+        workspaceId: activeWorkspace.id,
+        responseText: answerText.trim(),
+      });
+      const attempt: FrqAttempt = {
+        id: res.attemptId,
+        createdAt: new Date().toISOString(),
+        responseText: answerText.trim(),
+        mode: 'ai',
+        earnedWeight: res.earnedWeight,
+        totalWeight: res.totalWeight,
+        claimResults: res.claimResults,
+      };
+      recordResult(currentPrompt, attempt);
+      setAiModalOpen(false);
+      pushToast(
+        `Graded ${res.earnedWeight}/${res.totalWeight} pts (${res.costCredits.toFixed(2)} cr used).`,
+        'success'
+      );
+    } catch (err) {
+      pushToast((err as Error).message || 'AI grading failed. Try self-grade instead.', 'error');
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
   const handleStartSelfGrade = () => {
-    if (!activePrompt) return;
-    const initial: Record<string, boolean> = {};
-    for (const c of activePrompt.rubricClaims) initial[c.id] = false;
-    setCheckedClaims(initial);
+    if (!currentPrompt) return;
+    const init: Record<string, boolean> = {};
+    for (const c of currentPrompt.rubricClaims) init[c.id] = false;
+    setCheckedClaims(init);
     setSelfGradeOpen(true);
     setShowSample(true);
   };
 
   const handleCommitSelfGrade = () => {
-    if (!activePrompt) return;
-    const totalWeight = activePrompt.rubricClaims.reduce((sum, c) => sum + Math.max(0.5, c.weight || 1), 0);
-    const earnedWeight = activePrompt.rubricClaims.reduce(
+    if (!currentPrompt) return;
+    const totalWeight = currentPrompt.rubricClaims.reduce(
+      (sum, c) => sum + Math.max(0.5, c.weight || 1),
+      0
+    );
+    const earnedWeight = currentPrompt.rubricClaims.reduce(
       (sum, c) => sum + (checkedClaims[c.id] ? Math.max(0.5, c.weight || 1) : 0),
       0
     );
     const attempt: FrqAttempt = {
       id: `frqa-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       createdAt: new Date().toISOString(),
-      responseText: responseText.trim() || '(Oral / scratchpad recall)',
+      responseText: answerText.trim() || '(Self-graded)',
       mode: 'self',
       earnedWeight,
       totalWeight,
-      claimResults: activePrompt.rubricClaims.map((c) => ({
+      claimResults: currentPrompt.rubricClaims.map((c) => ({
         claimId: c.id,
         met: Boolean(checkedClaims[c.id]),
       })),
     };
-    recordFrqAttempt(activePrompt.id, attempt);
-    setLastResult(attempt);
-    setSelfGradeOpen(false);
-    pushToast(
-      `Self-graded ${earnedWeight}/${totalWeight} pts. Concept mastery updated.`,
-      'success'
-    );
+    recordResult(currentPrompt, attempt);
+    pushToast(`Saved ${earnedWeight}/${totalWeight} pts.`, 'success');
   };
 
-  const handleConfirmAiGrade = async () => {
-    if (!activePrompt || !responseText.trim()) return;
-    setAiBusy(true);
-    try {
-      const res = await api.aiGradeFrq(activePrompt.id, {
-        workspaceId: activeWorkspace.id,
-        responseText: responseText.trim(),
-      });
-      const attempt: FrqAttempt = {
-        id: res.attemptId,
-        createdAt: new Date().toISOString(),
-        responseText: responseText.trim(),
-        mode: 'ai',
-        earnedWeight: res.earnedWeight,
-        totalWeight: res.totalWeight,
-        claimResults: res.claimResults,
-      };
-      recordFrqAttempt(activePrompt.id, attempt);
-      setLastResult(attempt);
-      setShowSample(true);
-      setAiModalOpen(false);
-      pushToast(
-        `AI graded ${res.earnedWeight}/${res.totalWeight} pts (${res.costCredits.toFixed(2)} cr used).`,
-        'success'
-      );
-    } catch (err) {
-      pushToast((err as Error).message || 'AI grading failed. You can still self-grade for free.', 'error');
-    } finally {
-      setAiBusy(false);
+  const handleNext = () => {
+    if (cursor + 1 >= sessionIds.length) {
+      setMode('done');
+    } else {
+      setCursor((c) => c + 1);
     }
-  };
-
-  const openCreateEditor = () => {
-    const firstCh = activeWorkspace.questions[0]?.chapter || 'General';
-    const firstTopic = activeWorkspace.questions[0]?.topic || 'Synthesis';
-    setDraftPrompt(makeEmptyPrompt(firstCh, firstTopic));
-    setEditorOpen(true);
   };
 
   const openEditEditor = (p: FrqPrompt) => {
@@ -258,13 +349,13 @@ export function FrqSynthesisView() {
         conceptId: c.conceptId.trim() || conceptId,
       }));
     if (!cleanClaims.length) {
-      pushToast('Add at least one rubric claim.', 'warning');
+      pushToast('Add at least one rubric item.', 'warning');
       return;
     }
     const saved: FrqPrompt = {
       ...draftPrompt,
       chapter: draftPrompt.chapter.trim() || 'General',
-      topic: draftPrompt.topic.trim() || 'Synthesis',
+      topic: draftPrompt.topic.trim() || 'General',
       conceptId,
       prompt: draftPrompt.prompt.trim(),
       sampleAnswer: draftPrompt.sampleAnswer.trim(),
@@ -272,381 +363,560 @@ export function FrqSynthesisView() {
       updatedAt: new Date().toISOString(),
     };
     upsertFrqPrompt(saved);
-    setSelectedId(saved.id);
     setEditorOpen(false);
-    pushToast('FRQ prompt saved.', 'success');
+    pushToast('Prompt saved.', 'success');
   };
 
   const earnedPreview = useMemo(() => {
-    if (!activePrompt) return { earned: 0, total: 0 };
-    const total = activePrompt.rubricClaims.reduce((s, c) => s + Math.max(0.5, c.weight || 1), 0);
-    const earned = activePrompt.rubricClaims.reduce(
+    if (!currentPrompt) return { earned: 0, total: 0 };
+    const total = currentPrompt.rubricClaims.reduce((s, c) => s + Math.max(0.5, c.weight || 1), 0);
+    const earned = currentPrompt.rubricClaims.reduce(
       (s, c) => s + (checkedClaims[c.id] ? Math.max(0.5, c.weight || 1) : 0),
       0
     );
     return { earned, total };
-  }, [activePrompt, checkedClaims]);
+  }, [currentPrompt, checkedClaims]);
 
-  return (
-    <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 lg:px-8 space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
+  const summary = useMemo(() => {
+    const totalEarned = sessionResults.reduce((s, r) => s + r.earned, 0);
+    const totalPossible = sessionResults.reduce((s, r) => s + r.total, 0);
+    const pct = totalPossible > 0 ? Math.round((totalEarned / totalPossible) * 100) : 0;
+    const missedIds = sessionResults.filter((r) => r.earned < r.total).map((r) => r.promptId);
+    return { totalEarned, totalPossible, pct, missedIds };
+  }, [sessionResults]);
+
+  const hasCitation = Boolean(
+    currentPrompt?.citation &&
+      (currentPrompt.citation.pageNum ||
+        currentPrompt.citation.figureId ||
+        currentPrompt.citation.documentId)
+  );
+
+  // EMPTY STATE
+  if (allPrompts.length === 0) {
+    return (
+      <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6 space-y-6">
         <div>
           <h1 className="font-display text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
-            FRQ Practice
+            Free Response
           </h1>
           <p className="mt-1 text-sm text-[var(--text-muted)]">
-            Practice written free-response prompts and grade yourself with atomic rubrics for free. Add, import, or generate FRQs in Question Bank.
+            Practice short-answer, fill-in-the-blank, and written prompts one card at a time.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openFrqBank}
-          className="btn-glass inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-[var(--text-secondary)]"
-        >
-          <BookOpen className="h-4 w-4" />
-          Manage / add in Question Bank
-        </button>
-      </div>
 
-      {allPrompts.length === 0 ? (
-        <div className="glass-panel rounded-2xl p-10 text-center space-y-4">
+        <div className="glass-panel p-10 text-center space-y-4">
           <FileText className="mx-auto h-8 w-8 text-[var(--text-muted)]" />
           <div className="space-y-1">
-            <h2 className="text-base font-medium text-[var(--text-primary)]">No FRQ prompts yet</h2>
+            <h2 className="text-base font-medium text-[var(--text-primary)]">No prompts yet</h2>
             <p className="mx-auto max-w-md text-sm text-[var(--text-muted)]">
-              Create free-response synthesis prompts with rubric claims tied to concepts, import JSON with our free prompt guide, or process a PDF to auto-generate grounded rubrics.
+              Add or import free-response prompts in Question Bank to get started.
             </p>
           </div>
-          <div className="flex flex-wrap items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={openFrqBank}
+            className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm"
+          >
+            <Plus className="h-4 w-4" />
+            Add prompts in Question Bank
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // SESSION COMPLETE SUMMARY
+  if (mode === 'done') {
+    const missedPrompts = summary.missedIds
+      .map((id) => promptsById.get(id))
+      .filter(Boolean) as FrqPrompt[];
+
+    return (
+      <div className="mx-auto max-w-xl p-4 sm:p-6">
+        <div className="glass-panel p-6 sm:p-9 text-center space-y-6">
+          <div className="space-y-1.5">
+            <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--state-mastered)]">
+              <CheckCircle2 className="h-4 w-4" />
+              Session complete
+            </div>
+            <h2 className="font-display text-2xl font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
+              {sessionLabel}
+            </h2>
+          </div>
+
+          <div className="grid grid-cols-3 divide-x divide-[var(--glass-line)] border border-[var(--glass-line)] bg-[var(--bg-canvas)]/45">
+            <div className="p-4">
+              <div className="text-[11px] text-[var(--text-muted)]">Score</div>
+              <div className="mt-1 font-display text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
+                {summary.pct}%
+              </div>
+            </div>
+            <div className="p-4">
+              <div className="text-[11px] text-[var(--text-muted)]">Points</div>
+              <div className="mt-1 font-display text-2xl font-semibold tabular-nums text-[var(--state-mastered)]">
+                {summary.totalEarned}/{summary.totalPossible}
+              </div>
+            </div>
+            <div className="p-4">
+              <div className="text-[11px] text-[var(--text-muted)]">Missed</div>
+              <div className="mt-1 font-display text-2xl font-semibold tabular-nums text-[var(--state-due)]">
+                {missedPrompts.length}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            {missedPrompts.length > 0 && (
+              <button
+                type="button"
+                onClick={() => startSession(missedPrompts, 'Missed prompts', 0)}
+                className="btn-primary inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Review missed ({missedPrompts.length})
+              </button>
+            )}
             <button
               type="button"
-              onClick={openFrqBank}
-              className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm"
+              onClick={() => {
+                const retryList = sessionIds
+                  .map((id) => promptsById.get(id))
+                  .filter(Boolean) as FrqPrompt[];
+                startSession(retryList, sessionLabel, 0);
+              }}
+              className="btn-glass inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium text-[var(--text-primary)]"
             >
-              <Plus className="h-4 w-4" />
-              Add FRQs in Question Bank
+              Retry {sessionLabel}
             </button>
             <button
               type="button"
-              onClick={openCreateEditor}
-              className="btn-glass inline-flex items-center gap-2 px-4 py-2 text-sm text-[var(--text-secondary)]"
+              onClick={() => setMode('browse')}
+              className="btn-glass inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium text-[var(--text-secondary)]"
             >
-              Quick manual prompt
+              Back to chapters
             </button>
           </div>
         </div>
-      ) : (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-          {/* Prompt list rail */}
-          <aside className="glass-panel rounded-2xl lg:col-span-4 flex flex-col max-h-[72vh]">
-            <div className="flex items-center justify-between border-b border-[var(--glass-line)] px-4 py-3">
-              <span className="text-xs font-medium text-[var(--text-muted)]">
-                Prompts ({prompts.length} active)
-              </span>
-              <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-                {allPrompts.length - prompts.length > 0 ? `${allPrompts.length - prompts.length} skipped` : ''}
-              </span>
+      </div>
+    );
+  }
+
+  // BROWSE / CHAPTER LAUNCHER
+  if (mode === 'browse') {
+    return (
+      <div className="mx-auto max-w-4xl px-4 py-6 sm:px-6 lg:px-8 space-y-6">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <h1 className="font-display text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+              Free Response
+            </h1>
+            <p className="mt-1 text-sm text-[var(--text-muted)]">
+              Pick a chapter or start working through prompts one card at a time.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              startSession(
+                activePrompts.length > 0 ? activePrompts : allPrompts,
+                'All chapters',
+                0
+              )
+            }
+            className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm"
+          >
+            <Play className="h-3.5 w-3.5 fill-current" />
+            Start all ({activePrompts.length > 0 ? activePrompts.length : allPrompts.length})
+          </button>
+        </div>
+
+        <section className="glass-panel overflow-hidden">
+          <div className="divide-y divide-[var(--glass-line)]">
+            {chapters.map(({ chapter, items, attempted }) => {
+              const isOpen = expandedChapters.has(chapter) || chapters.length <= 2;
+              const pct = items.length > 0 ? Math.round((attempted / items.length) * 100) : 0;
+              return (
+                <div key={chapter}>
+                  <div className="flex flex-wrap items-center gap-3 px-5 py-3.5 hover:bg-[var(--bg-subtle)]/40 transition-colors">
+                    <button
+                      type="button"
+                      onClick={() => toggleChapter(chapter)}
+                      aria-expanded={isOpen}
+                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                    >
+                      {isOpen ? (
+                        <ChevronDown className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
+                      ) : (
+                        <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
+                      )}
+                      <span className="truncate text-[14px] font-medium text-[var(--text-primary)]">
+                        {chapter}
+                      </span>
+                      <span className="hidden text-xs text-[var(--text-muted)] sm:inline tabular-nums">
+                        {attempted}/{items.length} attempted
+                      </span>
+                    </button>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="tactile-track hidden h-2.5 w-20 overflow-hidden md:flex">
+                        {pct > 0 && (
+                          <div
+                            className="h-full bg-[var(--state-mastered)]"
+                            style={{ width: `${pct}%` }}
+                          />
+                        )}
+                      </div>
+                      <span className="w-9 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
+                        {pct}%
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => startSession(items, chapter, 0)}
+                        className="btn-glass px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] whitespace-nowrap"
+                      >
+                        Practice
+                      </button>
+                    </div>
+                  </div>
+
+                  {isOpen && (
+                    <div className="divide-y divide-[var(--glass-line)] border-t border-[var(--glass-line)] bg-[var(--bg-canvas)]/45">
+                      {items.map((p, idx) => {
+                        const imp = getScopeImportance(activeWorkspace.topicMeta, p.chapter, p.topic);
+                        const latest = p.attempts[p.attempts.length - 1];
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => startSession(items, chapter, idx)}
+                            className="flex w-full items-center justify-between gap-4 py-3 pl-12 pr-5 text-left transition-colors hover:bg-[var(--bg-subtle)]/50"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                                <span className="truncate">{p.topic}</span>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono uppercase">{SCOPE_IMPORTANCE_LABELS[imp]}</span>
+                              </div>
+                              <p className="mt-0.5 line-clamp-1 text-sm text-[var(--text-primary)]">
+                                {p.prompt}
+                              </p>
+                            </div>
+                            <span className="font-mono text-xs tabular-nums text-[var(--text-muted)] shrink-0">
+                              {latest
+                                ? `${latest.earnedWeight}/${latest.totalWeight} pts`
+                                : 'New'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  // ACTIVE CARD-BY-CARD SESSION RUNNER
+  if (!currentPrompt) {
+    setMode('browse');
+    return null;
+  }
+
+  const progressPct =
+    sessionIds.length > 0
+      ? Math.round(((cursor + (lastResult ? 1 : 0)) / sessionIds.length) * 100)
+      : 0;
+  const isFullCredit = lastResult ? lastResult.earnedWeight >= lastResult.totalWeight : false;
+
+  return (
+    <div className="mx-auto max-w-3xl space-y-4 p-4 sm:p-6">
+      {/* Top session bar matching MCQ */}
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setMode('browse')}
+            aria-label="Back to chapters"
+            className="btn-glass inline-flex h-8 w-8 shrink-0 items-center justify-center text-[var(--text-secondary)]"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+          <span className="font-mono text-xs tabular-nums text-[var(--text-primary)] shrink-0">
+            {cursor + 1} <span className="text-[var(--text-muted)]">/ {sessionIds.length}</span>
+          </span>
+          <span className="hidden truncate text-xs text-[var(--text-muted)] sm:inline">
+            · {sessionLabel}
+          </span>
+        </div>
+        <span className="text-xs text-[var(--text-muted)]">Free Response</span>
+      </div>
+
+      {/* Progress rail */}
+      <div className="h-1.5 w-full overflow-hidden border border-[var(--border-base)] bg-[var(--bg-canvas)]">
+        <div
+          className="h-full bg-[var(--accent)] transition-[width] duration-200 ease-out"
+          style={{ width: `${progressPct}%` }}
+        />
+      </div>
+
+      {/* Focused Question Card */}
+      <article className="glass-panel p-5 sm:p-7 space-y-5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
+              <span>{currentPrompt.chapter}</span>
+              <span aria-hidden="true">/</span>
+              <span>{currentPrompt.topic}</span>
             </div>
-            <div className="flex-1 overflow-y-auto divide-y divide-[var(--glass-line)]">
-              {(prompts.length > 0 ? prompts : allPrompts).map((p) => {
-                const selected = activePrompt?.id === p.id;
-                const imp = getScopeImportance(activeWorkspace.topicMeta, p.chapter, p.topic);
-                const latest = p.attempts[p.attempts.length - 1];
-                return (
+            <h2 className="text-base sm:text-lg font-medium leading-snug text-[var(--text-primary)]">
+              {currentPrompt.prompt}
+            </h2>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => openEditEditor(currentPrompt)}
+              aria-label="Edit prompt"
+              className="p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+            >
+              <Pencil className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setDeleteTarget(currentPrompt)}
+              aria-label="Delete prompt"
+              className="p-1.5 text-[var(--text-muted)] hover:bg-[var(--state-due-soft)] hover:text-[var(--state-due)]"
+            >
+              <Trash2 className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        <label className="block text-xs font-medium text-[var(--text-secondary)]">
+          Answer
+          <textarea
+            value={answerText}
+            onChange={(e) => setAnswerText(e.target.value)}
+            rows={3}
+            disabled={Boolean(lastResult)}
+            placeholder="Type your answer..."
+            className="glass-input mt-1.5 w-full resize-y px-3.5 py-2.5 text-sm leading-relaxed disabled:opacity-75"
+          />
+        </label>
+
+        {/* Action Bar before grading: Default = Grade with AI, Secondary = Self-grade */}
+        {!lastResult && (
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <div className="flex flex-wrap items-center gap-2">
+              {!selfGradeOpen ? (
+                <>
                   <button
-                    key={p.id}
                     type="button"
-                    onClick={() => setSelectedId(p.id)}
-                    className={`w-full px-4 py-3 text-left transition-colors ${
-                      selected
-                        ? 'bg-[var(--bg-hover)]/80 text-[var(--text-primary)]'
-                        : 'hover:bg-[var(--bg-subtle)]/50 text-[var(--text-secondary)]'
+                    onClick={() => void openAiGradeConfirm()}
+                    className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm font-medium"
+                  >
+                    <Sparkles className="h-4 w-4" />
+                    Grade with AI
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleStartSelfGrade}
+                    className="btn-glass inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-[var(--text-secondary)]"
+                  >
+                    Self-grade
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleCommitSelfGrade}
+                  className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm font-medium"
+                >
+                  <Check className="h-4 w-4" />
+                  Save grade ({earnedPreview.earned}/{earnedPreview.total} pts)
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowSample((s) => !s)}
+              className="text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            >
+              {showSample ? 'Hide answer' : 'Show answer'}
+            </button>
+          </div>
+        )}
+
+        {/* Self-grade checklist inside card */}
+        {selfGradeOpen && !lastResult && (
+          <div className="border border-[var(--glass-line)] bg-[var(--bg-subtle)]/40 p-4 space-y-3">
+            <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+              <span>Check each item your answer covered</span>
+              <span className="font-mono">Keys 1–{currentPrompt.rubricClaims.length}</span>
+            </div>
+            <div className="space-y-2">
+              {currentPrompt.rubricClaims.map((claim, idx) => {
+                const checked = Boolean(checkedClaims[claim.id]);
+                return (
+                  <label
+                    key={claim.id}
+                    className={`flex cursor-pointer items-start gap-3 border px-3 py-2.5 text-sm transition-colors ${
+                      checked
+                        ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                        : 'border-[var(--glass-line)] hover:bg-[var(--bg-subtle)]/60 text-[var(--text-secondary)]'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-                      <span className="truncate">
-                        {p.chapter} · {p.topic}
-                      </span>
-                      <span className="font-mono uppercase shrink-0">{SCOPE_IMPORTANCE_LABELS[imp]}</span>
-                    </div>
-                    <div className="mt-1 line-clamp-2 text-sm font-medium text-[var(--text-primary)]">
-                      {p.prompt}
-                    </div>
-                    <div className="mt-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums text-[var(--text-muted)]">
-                      <span>{p.rubricClaims.length} claims</span>
-                      <span>
-                        {latest
-                          ? `Last: ${latest.earnedWeight}/${latest.totalWeight} (${latest.mode})`
-                          : 'Unattempted'}
-                      </span>
-                    </div>
-                  </button>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setCheckedClaims((prev) => ({ ...prev, [claim.id]: !prev[claim.id] }))
+                      }
+                      className="mt-0.5 h-4 w-4 accent-[var(--stripe-accent)]"
+                    />
+                    <span className="flex-1 leading-snug">{claim.label}</span>
+                    <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)] shrink-0">
+                      {idx + 1} · {claim.weight} pt
+                    </span>
+                  </label>
                 );
               })}
             </div>
-          </aside>
+          </div>
+        )}
 
-          {/* Active prompt runner */}
-          <section className="lg:col-span-8 space-y-4">
-            {activePrompt && (
-              <div className="glass-panel rounded-2xl overflow-hidden">
-                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--glass-line)] px-5 py-4">
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
-                      <span>{activePrompt.chapter}</span>
-                      <span>/</span>
-                      <span>{activePrompt.topic}</span>
-                      {activePrompt.citation?.pageNum && (
-                        <button
-                          type="button"
-                          onClick={() => openCitationViewer(activePrompt.citation!)}
-                          className="ml-1 inline-flex items-center gap-1 font-mono text-[11px] text-[var(--accent-text)] hover:underline"
-                        >
-                          <BookOpen className="h-3 w-3" />
-                          p. {activePrompt.citation.pageNum}
-                        </button>
-                      )}
-                    </div>
-                    <h2 className="text-base font-medium leading-snug text-[var(--text-primary)]">
-                      {activePrompt.prompt}
-                    </h2>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => openEditEditor(activePrompt)}
-                      aria-label="Edit FRQ prompt"
-                      className="rounded-lg p-2 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+        {/* Reference answer */}
+        {showSample && currentPrompt.sampleAnswer && (
+          <div className="border border-[var(--glass-line)] bg-[var(--bg-canvas)]/50 p-4 space-y-1">
+            <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+              Reference answer
+            </div>
+            <p className="whitespace-pre-wrap text-sm leading-relaxed text-[var(--text-secondary)]">
+              {currentPrompt.sampleAnswer}
+            </p>
+          </div>
+        )}
+
+        {/* Graded result breakdown + in-place pop-up helpers + Next */}
+        {lastResult && (
+          <div className="space-y-4 border-t border-[var(--border-hairline)] pt-5">
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className={`inline-flex items-center gap-2 text-sm font-medium ${
+                  isFullCredit ? 'text-[var(--state-mastered)]' : 'text-[var(--state-due)]'
+                }`}
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                {isFullCredit ? 'Full credit' : 'Needs review'} ·{' '}
+                {lastResult.earnedWeight}/{lastResult.totalWeight} pts
+              </span>
+              <span className="text-xs text-[var(--text-muted)]">
+                {lastResult.mode === 'ai' ? 'AI graded' : 'Self-graded'}
+              </span>
+            </div>
+
+            <div className="divide-y divide-[var(--glass-line)] border border-[var(--glass-line)] bg-[var(--bg-canvas)]/40">
+              {currentPrompt.rubricClaims.map((claim) => {
+                const res = lastResult.claimResults.find((r) => r.claimId === claim.id);
+                return (
+                  <div
+                    key={claim.id}
+                    className="flex items-center justify-between gap-3 px-3.5 py-2 text-xs"
+                  >
+                    <span
+                      className={
+                        res?.met ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
+                      }
                     >
-                      <Pencil className="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDeleteTarget(activePrompt)}
-                      aria-label="Delete FRQ prompt"
-                      className="rounded-lg p-2 text-[var(--text-muted)] hover:bg-red-500/15 hover:text-[var(--state-due)]"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                      {res?.met ? '✓ ' : '○ '}
+                      {claim.label}
+                    </span>
+                    <span className="font-mono tabular-nums text-[var(--text-muted)] shrink-0">
+                      {typeof res?.probability === 'number'
+                        ? `${Math.round(res.probability * 100)}%`
+                        : res?.met
+                        ? `+${claim.weight}`
+                        : '0'}
+                    </span>
                   </div>
-                </div>
+                );
+              })}
+            </div>
 
-                <div className="p-5 space-y-4">
-                  <label className="block text-xs font-medium text-[var(--text-muted)]">
-                    Your synthesis response (optional scratchpad for self-grading; required for AI rubric check)
-                    <textarea
-                      value={responseText}
-                      onChange={(e) => setResponseText(e.target.value)}
-                      rows={6}
-                      placeholder="Write your argument, mechanism, and supporting evidence..."
-                      className="glass-input mt-1.5 w-full resize-y px-3.5 py-2.5 text-sm leading-relaxed"
-                    />
-                  </label>
-
-                  {/* Primary Free CTA + Secondary AI Menu */}
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-2">
-                      {!selfGradeOpen ? (
-                        <button
-                          type="button"
-                          onClick={handleStartSelfGrade}
-                          className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm font-medium"
-                        >
-                          <CheckCircle2 className="h-4 w-4" />
-                          Self-grade (Free)
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={handleCommitSelfGrade}
-                          className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm font-medium"
-                        >
-                          <Check className="h-4 w-4" />
-                          Save self-grade ({earnedPreview.earned}/{earnedPreview.total} pts)
-                        </button>
-                      )}
-
-                      <button
-                        ref={aiMenuBtnRef}
-                        type="button"
-                        onClick={() => setAiMenuOpen((o) => !o)}
-                        aria-haspopup="menu"
-                        aria-expanded={aiMenuOpen}
-                        className="glass-button inline-flex items-center gap-1.5 px-3 py-2 text-xs text-[var(--text-secondary)]"
-                      >
-                        <MoreHorizontal className="h-4 w-4" />
-                        More
-                        <ChevronDown className="h-3.5 w-3.5" />
-                      </button>
-
-                      <AnchoredPopover
-                        open={aiMenuOpen}
-                        onClose={() => setAiMenuOpen(false)}
-                        anchorRef={aiMenuBtnRef}
-                        side="bottom"
-                        align="start"
-                        minWidth={236}
-                      >
-                        <div className="p-1.5" role="menu">
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => void openAiConfirmModal()}
-                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
-                          >
-                            <Sparkles className="h-3.5 w-3.5 text-[var(--stripe-accent)]" />
-                            <div className="min-w-0 flex-1">
-                              <div className="font-medium">Grade with AI ({aiCostCredits.toFixed(2)} cr)</div>
-                              <div className="text-[11px] text-[var(--text-muted)]">
-                                {geminiConfigured
-                                  ? 'Optional automated rubric scoring'
-                                  : 'Server AI key not configured'}
-                              </div>
-                            </div>
-                          </button>
-                        </div>
-                      </AnchoredPopover>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => setShowSample((s) => !s)}
-                      className="text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                    >
-                      {showSample ? 'Hide sample answer' : 'Reveal sample answer'}
-                    </button>
-                  </div>
-
-                  {/* Rubric claim checklist (press 1-N to toggle) */}
-                  {selfGradeOpen && (
-                    <div className="rounded-xl border border-[var(--glass-line)] bg-[var(--bg-subtle)]/40 p-4 space-y-3">
-                      <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
-                        <span>Check each rubric claim your response satisfied</span>
-                        <span className="font-mono">Keys 1–{activePrompt.rubricClaims.length}</span>
-                      </div>
-                      <div className="space-y-2">
-                        {activePrompt.rubricClaims.map((claim, idx) => {
-                          const checked = Boolean(checkedClaims[claim.id]);
-                          return (
-                            <label
-                              key={claim.id}
-                              className={`flex cursor-pointer items-start gap-3 rounded-lg border px-3 py-2.5 text-sm transition-colors ${
-                                checked
-                                  ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                                  : 'border-[var(--glass-line)] hover:bg-[var(--bg-subtle)]/60 text-[var(--text-secondary)]'
-                              }`}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() =>
-                                  setCheckedClaims((prev) => ({ ...prev, [claim.id]: !prev[claim.id] }))
-                                }
-                                className="mt-0.5 h-4 w-4 accent-[var(--stripe-accent)]"
-                              />
-                              <span className="flex-1 leading-snug">{claim.label}</span>
-                              <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)] shrink-0">
-                                {idx + 1} · {claim.weight} pt
-                              </span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Latest graded result breakdown */}
-                  {lastResult && (
-                    <div className="rounded-xl border border-[var(--glass-line)] bg-[var(--bg-subtle)]/35 p-4 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-medium text-[var(--text-primary)]">
-                          Recorded ({lastResult.mode === 'ai' ? 'AI rubric check' : 'Self-grade'})
-                        </span>
-                        <span className="font-mono text-sm font-semibold tabular-nums text-[var(--text-primary)]">
-                          {lastResult.earnedWeight} / {lastResult.totalWeight} pts
-                        </span>
-                      </div>
-                      <div className="divide-y divide-[var(--glass-line)]">
-                        {activePrompt.rubricClaims.map((claim) => {
-                          const res = lastResult.claimResults.find((r) => r.claimId === claim.id);
-                          return (
-                            <div key={claim.id} className="flex items-center justify-between gap-3 py-1.5 text-xs">
-                              <span className={res?.met ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'}>
-                                {res?.met ? '✓ ' : '○ '}
-                                {claim.label}
-                              </span>
-                              <span className="font-mono tabular-nums text-[var(--text-muted)] shrink-0">
-                                {typeof res?.probability === 'number'
-                                  ? `${Math.round(res.probability * 100)}%`
-                                  : res?.met
-                                  ? `+${claim.weight}`
-                                  : '0'}
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Sample answer */}
-                  {showSample && activePrompt.sampleAnswer && (
-                    <div className="rounded-xl border border-[var(--glass-line)] bg-[var(--bg-canvas)]/50 p-4 space-y-1.5">
-                      <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-                        Reference answer
-                      </div>
-                      <p className="whitespace-pre-wrap text-sm leading-relaxed text-[var(--text-secondary)]">
-                        {activePrompt.sampleAnswer}
-                      </p>
-                    </div>
-                  )}
-
-                  {/* Attempt history */}
-                  {activePrompt.attempts.length > 0 && (
-                    <div className="border-t border-[var(--glass-line)] pt-3">
-                      <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-                        Recent attempts ({activePrompt.attempts.length})
-                      </div>
-                      <div className="mt-2 space-y-1.5">
-                        {[...activePrompt.attempts].reverse().slice(0, 5).map((a) => (
-                          <div
-                            key={a.id}
-                            className="flex items-center justify-between text-xs text-[var(--text-muted)]"
-                          >
-                            <span>
-                              {new Date(a.createdAt).toLocaleDateString()} · {a.mode === 'ai' ? 'AI' : 'Self'}
-                            </span>
-                            <span className="font-mono tabular-nums text-[var(--text-secondary)]">
-                              {a.earnedWeight}/{a.totalWeight} pts
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-2">
+                {hasCitation && (
+                  <button
+                    type="button"
+                    onClick={() => openCitationViewer(currentPrompt.citation!)}
+                    className="btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--accent-text)]"
+                  >
+                    <BookOpen className="h-3.5 w-3.5" />
+                    Source
+                    {currentPrompt.citation?.pageNum ? ` · p.${currentPrompt.citation.pageNum}` : ''}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setAskAiOpen(true)}
+                  className="btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)]"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-[var(--stripe-accent)]" />
+                  Ask AI
+                </button>
+                {matchingCards.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRelevantCardIdx(0);
+                      setRelevantCardsOpen(true);
+                    }}
+                    className="btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)]"
+                  >
+                    <Layers className="h-3.5 w-3.5" />
+                    Card{matchingCards.length > 1 ? `s (${matchingCards.length})` : ''}
+                  </button>
+                )}
               </div>
-            )}
-          </section>
-        </div>
-      )}
+
+              <button
+                type="button"
+                onClick={handleNext}
+                className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm"
+              >
+                {cursor + 1 >= sessionIds.length ? 'View summary' : 'Next'}
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
+      </article>
 
       {/* AI Grading Confirmation Modal */}
       <Modal
         open={aiModalOpen}
         onClose={() => !aiBusy && setAiModalOpen(false)}
-        title="Optional AI rubric check"
-        description="Scores each rubric claim using calibrated yes/no probability scoring. Self-grading remains free."
+        title="Grade with AI"
+        description="Checks your answer against each rubric item. You can also self-grade for free."
         size="sm"
         footer={
           <>
             <button
               type="button"
               disabled={aiBusy}
-              onClick={() => setAiModalOpen(false)}
-              className="glass-button px-3.5 py-2 text-sm"
+              onClick={() => {
+                setAiModalOpen(false);
+                handleStartSelfGrade();
+              }}
+              className="btn-glass px-3.5 py-2 text-sm text-[var(--text-secondary)]"
             >
-              Use Self-grade (Free)
+              Self-grade instead
             </button>
             <button
               type="button"
@@ -655,20 +925,20 @@ export function FrqSynthesisView() {
               className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm disabled:opacity-50"
             >
               <Sparkles className="h-4 w-4" />
-              {aiBusy ? 'Grading...' : `Grade for ${aiCostCredits.toFixed(2)} cr`}
+              {aiBusy ? 'Grading...' : `Grade (${aiCostCredits.toFixed(2)} cr)`}
             </button>
           </>
         }
       >
         <div className="space-y-3 text-sm text-[var(--text-secondary)]">
-          <div className="flex items-center justify-between rounded-xl border border-[var(--glass-line)] px-3.5 py-2.5">
+          <div className="flex items-center justify-between border border-[var(--glass-line)] px-3.5 py-2.5">
             <span>Estimated cost</span>
             <span className="font-mono tabular-nums text-[var(--text-primary)]">
               {aiCostCredits.toFixed(2)} credits
             </span>
           </div>
           {balanceCredits !== null && (
-            <div className="flex items-center justify-between rounded-xl border border-[var(--glass-line)] px-3.5 py-2.5">
+            <div className="flex items-center justify-between border border-[var(--glass-line)] px-3.5 py-2.5">
               <span>Current balance</span>
               <span className="font-mono tabular-nums text-[var(--text-primary)]">
                 {balanceCredits.toFixed(2)} credits
@@ -677,21 +947,99 @@ export function FrqSynthesisView() {
           )}
           {!geminiConfigured && (
             <p className="text-xs text-[var(--state-due)]">
-              AI grading is currently unavailable because GEMINI_API_KEY is not configured on this server.
+              AI grading isn&apos;t configured on this server yet. Use Self-grade instead.
             </p>
           )}
         </div>
       </Modal>
 
-      {/* Create / Edit FRQ Prompt Modal */}
+      {/* Ask AI Pop-up */}
+      <Modal
+        open={askAiOpen}
+        onClose={() => setAskAiOpen(false)}
+        title="Ask AI about this prompt"
+        description="Follow-up AI tutoring isn't connected yet."
+        size="sm"
+        footer={
+          <button
+            type="button"
+            onClick={() => setAskAiOpen(false)}
+            className="btn-primary px-4 py-2 text-sm"
+          >
+            Got it
+          </button>
+        }
+      >
+        <p className="text-sm text-[var(--text-secondary)]">
+          Once connected, you&apos;ll be able to ask why a point was missed or get a hint without leaving this card.
+        </p>
+      </Modal>
+
+      {/* Relevant Key-Point Cards Pop-up */}
+      <Modal
+        open={relevantCardsOpen}
+        onClose={() => setRelevantCardsOpen(false)}
+        title={`Key-point card${matchingCards.length === 1 ? '' : 's'}`}
+        description={`${currentPrompt.chapter} · ${currentPrompt.topic}`}
+        size="sm"
+        footer={
+          <div className="flex w-full items-center justify-between gap-2">
+            {matchingCards.length > 1 ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setRelevantCardIdx((i) => (i - 1 + matchingCards.length) % matchingCards.length)
+                  }
+                  className="btn-glass px-2.5 py-1.5 text-xs text-[var(--text-secondary)]"
+                >
+                  Prev
+                </button>
+                <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
+                  {(relevantCardIdx % matchingCards.length) + 1} / {matchingCards.length}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setRelevantCardIdx((i) => (i + 1) % matchingCards.length)}
+                  className="btn-glass px-2.5 py-1.5 text-xs text-[var(--text-secondary)]"
+                >
+                  Next
+                </button>
+              </div>
+            ) : (
+              <span />
+            )}
+            <button
+              type="button"
+              onClick={() => setRelevantCardsOpen(false)}
+              className="btn-primary px-4 py-2 text-sm"
+            >
+              Back to prompt
+            </button>
+          </div>
+        }
+      >
+        {matchingCards.length > 0 && (() => {
+          const card = matchingCards[relevantCardIdx % matchingCards.length];
+          return card.bullets && card.bullets.length > 0 ? (
+            <ul className="list-disc space-y-2 pl-5 text-sm leading-relaxed text-[var(--text-primary)]">
+              {card.bullets.map((b, i) => (
+                <li key={i}>{b}</li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm font-medium leading-relaxed text-[var(--text-primary)]">
+              {card.point}
+            </p>
+          );
+        })()}
+      </Modal>
+
+      {/* Edit Prompt Modal */}
       <Modal
         open={editorOpen && Boolean(draftPrompt)}
         onClose={() => setEditorOpen(false)}
-        title={
-          draftPrompt && allPrompts.some((p) => p.id === draftPrompt.id)
-            ? 'Edit FRQ prompt'
-            : 'New FRQ prompt'
-        }
+        title="Edit prompt"
         size="lg"
       >
         {draftPrompt && (
@@ -726,16 +1074,13 @@ export function FrqSynthesisView() {
                 rows={3}
                 value={draftPrompt.prompt}
                 onChange={(e) => setDraftPrompt({ ...draftPrompt, prompt: e.target.value })}
-                placeholder="Explain how proton gradients couple oxidation to ATP synthesis..."
                 className="glass-input mt-1 w-full px-3 py-2 text-sm"
               />
             </label>
 
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-[var(--text-secondary)]">
-                  Rubric claims (3–5 recommended)
-                </span>
+                <span className="text-xs font-medium text-[var(--text-secondary)]">Rubric items</span>
                 <button
                   type="button"
                   onClick={() =>
@@ -754,7 +1099,7 @@ export function FrqSynthesisView() {
                   }
                   className="text-xs font-medium text-[var(--accent-text)] hover:underline"
                 >
-                  + Add claim
+                  + Add item
                 </button>
               </div>
               {draftPrompt.rubricClaims.map((claim, idx) => (
@@ -762,7 +1107,7 @@ export function FrqSynthesisView() {
                   <input
                     type="text"
                     value={claim.label}
-                    placeholder={`Claim ${idx + 1}`}
+                    placeholder={`Item ${idx + 1}`}
                     onChange={(e) => {
                       const next = [...draftPrompt.rubricClaims];
                       next[idx] = { ...claim, label: e.target.value };
@@ -781,7 +1126,7 @@ export function FrqSynthesisView() {
                       next[idx] = { ...claim, weight: Number(e.target.value) || 1 };
                       setDraftPrompt({ ...draftPrompt, rubricClaims: next });
                     }}
-                    aria-label={`Claim ${idx + 1} weight`}
+                    aria-label={`Item ${idx + 1} weight`}
                     className="glass-input w-20 px-2.5 py-1.5 font-mono text-sm tabular-nums"
                   />
                   {draftPrompt.rubricClaims.length > 1 && (
@@ -793,8 +1138,8 @@ export function FrqSynthesisView() {
                           rubricClaims: draftPrompt.rubricClaims.filter((_, i) => i !== idx),
                         })
                       }
-                      aria-label={`Remove claim ${idx + 1}`}
-                      className="rounded p-1.5 text-[var(--text-muted)] hover:text-[var(--state-due)]"
+                      aria-label={`Remove item ${idx + 1}`}
+                      className="p-1.5 text-[var(--text-muted)] hover:text-[var(--state-due)]"
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -804,7 +1149,7 @@ export function FrqSynthesisView() {
             </div>
 
             <label className="block text-xs font-medium text-[var(--text-secondary)]">
-              Sample reference answer
+              Reference answer
               <textarea
                 rows={3}
                 value={draftPrompt.sampleAnswer}
@@ -817,7 +1162,7 @@ export function FrqSynthesisView() {
               <button
                 type="button"
                 onClick={() => setEditorOpen(false)}
-                className="glass-button px-3.5 py-2 text-sm"
+                className="btn-glass px-3.5 py-2 text-sm text-[var(--text-secondary)]"
               >
                 Cancel
               </button>
@@ -831,12 +1176,21 @@ export function FrqSynthesisView() {
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        title="Delete FRQ prompt"
-        message="Remove this FRQ prompt and its recorded attempts from the workspace?"
-        confirmLabel="Delete prompt"
+        title="Delete prompt"
+        message="Remove this prompt and its recorded attempts from the workspace?"
+        confirmLabel="Delete"
         destructive
         onConfirm={() => {
-          if (deleteTarget) deleteFrqPrompt(deleteTarget.id);
+          if (deleteTarget) {
+            const removedId = deleteTarget.id;
+            deleteFrqPrompt(removedId);
+            setSessionIds((prev) => {
+              const next = prev.filter((id) => id !== removedId);
+              if (next.length === 0) setMode('browse');
+              else if (cursor >= next.length) setCursor(next.length - 1);
+              return next;
+            });
+          }
           setDeleteTarget(null);
         }}
         onCancel={() => setDeleteTarget(null)}

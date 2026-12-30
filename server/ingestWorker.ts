@@ -461,7 +461,7 @@ export class IngestWorker {
       }>(this.gemini, {
         model: pages.some((p) => p.needs_vision) ? MODEL_CONFIG.deepReasoning : MODEL_CONFIG.fastExtract,
         systemInstruction:
-          'Generate 1 topic brief (3-5 bullets), 3-8 balanced MCQs with equal-length plausible distractors (no "all of the above"), and 1-2 free-response synthesis rubrics strictly grounded in the claim sheet inside untrusted tags.',
+          'Generate 1 topic brief (3-5 bullets), 3-8 balanced MCQs with equal-length plausible distractors (no "all of the above"), and 1-2 free-response prompts (short answer, fill-in-the-blank, or synthesis) with atomic rubrics strictly grounded in the claim sheet inside untrusted tags. Keep topic names BROAD so each topic holds ~10-20 items across a full chapter (never create fragmented 1-2 question micro-topics). If the material does not divide cleanly into broad topics, use the chapter title or "General" as the topic.',
         input: wrapUntrustedData('claims_json', JSON.stringify({ concepts: conceptRes.concepts, claims: claimRes.claims }), 45_000),
         responseFormat: {
           type: 'object',

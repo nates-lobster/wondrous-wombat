@@ -5,7 +5,6 @@ import {
   Camera,
   Check,
   ChevronRight,
-  Compass,
   FileText,
   Layers,
   LayoutDashboard,
@@ -48,7 +47,7 @@ const PAGE_TREE: OsmosisPageNode[] = [
   },
   {
     id: 'frq',
-    label: 'FRQ Practice',
+    label: 'Free Response',
     view: 'frq',
     description: 'Written free-response prompts with atomic self-graded rubric claims.',
     icon: FileText,
@@ -76,13 +75,6 @@ const PAGE_TREE: OsmosisPageNode[] = [
       { id: 'library-grid', label: 'Spreadsheet view', section: 'Spreadsheet view', description: 'Inline mass-editing database grid with CSV export.' },
       { id: 'library-import', label: 'Add / JSON import', section: 'Add / JSON import', description: 'Import JSON, copy prompt guides, or upload PDFs.' },
     ],
-  },
-  {
-    id: 'insights',
-    label: 'Knowledge Map',
-    view: 'insights',
-    description: 'Visual concept graph showing mastery and overdue clusters across chapters.',
-    icon: Compass,
   },
   {
     id: 'statistics',

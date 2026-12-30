@@ -8,11 +8,10 @@ import { Z_HEADER } from './ui/Portal';
 const VIEW_LABELS: Record<AppView, string> = {
   dashboard: 'Overview',
   study: 'Study',
-  frq: 'FRQ Practice',
+  frq: 'Free Response',
   flashcards: 'Key-Point Cards',
   library: 'Question Bank',
   marketplace: 'Shared Library',
-  insights: 'Knowledge Map',
   statistics: 'Statistics',
   settings: 'Settings',
   admin: 'Admin Inbox',

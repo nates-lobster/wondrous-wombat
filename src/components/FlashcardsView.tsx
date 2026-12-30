@@ -6,18 +6,14 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Download,
   Pencil,
   Play,
   Plus,
   RotateCcw,
   Trash2,
   Undo2,
-  Upload,
 } from 'lucide-react';
 import type { KeyPointCard } from '../core/types';
-import { validateCardImport } from '../core/validators';
-import { FLASHCARD_AUTHORING_SCHEMA } from '../core/seed';
 import { useOsmosis } from '../context/OsmosisContext';
 import { useToast } from './ui/ToastProvider';
 import { Modal } from './ui/Modal';
@@ -41,6 +37,7 @@ export function FlashcardsView() {
     cardsFilterLink,
     consumeCardsFilterLink,
     openRunSetup,
+    setView,
   } = useOsmosis();
   const { pushToast } = useToast();
 
@@ -64,15 +61,16 @@ export function FlashcardsView() {
   const [newTopic, setNewTopic] = useState('');
   const [newContent, setNewContent] = useState('');
 
-  // Import modal
-  const [importOpen, setImportOpen] = useState(false);
-  const [importText, setImportText] = useState('');
-  const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
-  const [importErrors, setImportErrors] = useState<string[]>([]);
-
   const [deleteTarget, setDeleteTarget] = useState<KeyPointCard | null>(null);
-  const [replaceConfirmOpen, setReplaceConfirmOpen] = useState(false);
-  const [pendingImportCards, setPendingImportCards] = useState<KeyPointCard[]>([]);
+
+  const openCardsBank = () => {
+    try {
+      window.sessionStorage.setItem('osmosis:libraryTab', 'cards');
+    } catch {
+      // ignore storage errors
+    }
+    setView('library');
+  };
 
   const cardsById = useMemo(
     () => new Map(activeWorkspace.cards.map((c) => [c.id, c])),
@@ -155,6 +153,46 @@ export function FlashcardsView() {
     consumeCardsFilterLink();
   }, [cardsFilterLink, consumeCardsFilterLink, openChapterDeck]);
 
+  // Auto-start stack when launched from unified RunSetupModal
+  useEffect(() => {
+    let raw: string | null = null;
+    try {
+      raw = window.sessionStorage.getItem('osmosis:cardsLaunch');
+      if (raw) window.sessionStorage.removeItem('osmosis:cardsLaunch');
+    } catch {
+      return;
+    }
+    if (!raw) return;
+    try {
+      const cfg = JSON.parse(raw) as {
+        chapters?: string[];
+        topic?: string;
+        count?: number | 'all';
+        unlearnedOnly?: boolean;
+      };
+      let pool = [...activeWorkspace.cards];
+      if (cfg.chapters && cfg.chapters.length > 0) {
+        const chSet = new Set(cfg.chapters);
+        pool = pool.filter((c) => chSet.has(c.chapter || 'Unsorted'));
+      }
+      if (cfg.topic) {
+        pool = pool.filter((c) => (c.topic || 'General') === cfg.topic);
+      }
+      if (cfg.unlearnedOnly) {
+        pool = pool.filter((c) => !c.reviewedAt);
+      }
+      if (typeof cfg.count === 'number' && cfg.count > 0) {
+        pool = pool.slice(0, cfg.count);
+      }
+      if (pool.length > 0) {
+        setSelectedChapter(cfg.chapters?.length === 1 ? cfg.chapters[0] : 'Session');
+        startSessionWithCards(pool);
+      }
+    } catch {
+      // ignore malformed payload
+    }
+  }, [activeWorkspace.cards, startSessionWithCards]);
+
   const eligibleTopicCards = useMemo(() => {
     if (!activeDeck) return [];
     return activeDeck.cards.filter((c) => {
@@ -231,7 +269,7 @@ export function FlashcardsView() {
 
   // Keyboard controls while studying: Left = Not learned, Space = Cycle, Right = Learned
   useEffect(() => {
-    if (stage !== 'study' || !activeCard || addOpen || importOpen || deleteTarget) return;
+    if (stage !== 'study' || !activeCard || addOpen || deleteTarget) return;
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
@@ -256,7 +294,7 @@ export function FlashcardsView() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [stage, activeCard, addOpen, importOpen, deleteTarget, performStudyAction, handleUndo]);
+  }, [stage, activeCard, addOpen, deleteTarget, performStudyAction, handleUndo]);
 
   const toggleTopic = (topic: string) => {
     setSelectedTopics((prev) => {
@@ -265,14 +303,6 @@ export function FlashcardsView() {
       else next.add(topic);
       return next;
     });
-  };
-
-  const openAddCard = () => {
-    setEditingCard(null);
-    setNewChapter(selectedChapter || '');
-    setNewTopic(selectedTopics.size === 1 ? Array.from(selectedTopics)[0] : '');
-    setNewContent('');
-    setAddOpen(true);
   };
 
   const openEditCard = (card: KeyPointCard) => {
@@ -334,52 +364,6 @@ export function FlashcardsView() {
     setAddOpen(false);
   };
 
-  const exportCardsJson = () => {
-    const payload = {
-      formatVersion: 1,
-      exportedAt: new Date().toISOString(),
-      workspaceName: activeWorkspace.name,
-      cards: activeWorkspace.cards,
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `osmosis-cards-${activeWorkspace.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    pushToast(`Exported ${activeWorkspace.cards.length} cards.`, 'success');
-  };
-
-  const commitCardImport = (cards: KeyPointCard[], mode: 'merge' | 'replace') => {
-    mutateActiveWorkspace((ws) => {
-      if (mode === 'replace') return { ...ws, cards };
-      const byId = new Map(ws.cards.map((c) => [c.id, c]));
-      for (const c of cards) byId.set(c.id, c);
-      return { ...ws, cards: Array.from(byId.values()) };
-    });
-    setImportOpen(false);
-    setImportText('');
-    setImportErrors([]);
-    pushToast(`Imported ${cards.length} key-point card${cards.length === 1 ? '' : 's'}`, 'success');
-  };
-
-  const handleValidateImport = () => {
-    const existingIds = new Set(activeWorkspace.cards.map((c) => c.id));
-    const res = validateCardImport(importText, existingIds);
-    if (res.errors.length > 0) {
-      setImportErrors(res.errors);
-      return;
-    }
-    setImportErrors([]);
-    if (importMode === 'replace') {
-      setPendingImportCards(res.items);
-      setReplaceConfirmOpen(true);
-    } else {
-      commitCardImport(res.items, 'merge');
-    }
-  };
-
   const totalLearnedAll = activeWorkspace.cards.filter((c) => Boolean(c.reviewedAt)).length;
   const sessionTotal = learnedIds.length + stillLearningIds.length + queueIds.length;
   const sessionCompleted = learnedIds.length + stillLearningIds.length;
@@ -390,41 +374,13 @@ export function FlashcardsView() {
   return (
     <div className="animate-osmosis-in mx-auto max-w-5xl space-y-6 p-4 sm:p-6 lg:p-8">
       {/* Header */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h2 className="font-display text-xl font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-            Key-point cards
-          </h2>
-          <p className="text-xs text-[var(--text-muted)] tabular-nums">
-            One-sided takeaways you skim before drilling · {totalLearnedAll} of {activeWorkspace.cards.length} learned
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={exportCardsJson}
-            className="btn-glass inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[var(--text-secondary)] whitespace-nowrap"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Export JSON
-          </button>
-          <button
-            type="button"
-            onClick={() => setImportOpen(true)}
-            className="btn-glass inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[var(--text-secondary)] whitespace-nowrap"
-          >
-            <Upload className="h-3.5 w-3.5" />
-            Import JSON
-          </button>
-          <button
-            type="button"
-            onClick={openAddCard}
-            className="btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium whitespace-nowrap"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Add card
-          </button>
-        </div>
+      <div>
+        <h2 className="font-display text-xl font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+          Key-point cards
+        </h2>
+        <p className="text-xs text-[var(--text-muted)] tabular-nums">
+          Quick takeaways to skim before practicing · {totalLearnedAll} of {activeWorkspace.cards.length} learned
+        </p>
       </div>
 
       {/* STAGE 1: TABLETOP CHAPTER DECKS */}
@@ -433,18 +389,18 @@ export function FlashcardsView() {
           {chapterDecks.length === 0 ? (
             <div className="glass-panel p-12 text-center space-y-3">
               <p className="text-sm font-medium text-[var(--text-primary)]">
-                No decks on the table yet
+                No cards yet
               </p>
               <p className="text-xs text-[var(--text-muted)]">
-                Add a key-point card or import JSON to lay out your first chapter deck.
+                Add or import key-point cards in Question Bank to get started.
               </p>
               <button
                 type="button"
-                onClick={openAddCard}
+                onClick={openCardsBank}
                 className="btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium"
               >
                 <Plus className="h-3.5 w-3.5" />
-                Add first card
+                Add cards in Question Bank
               </button>
             </div>
           ) : (
@@ -996,73 +952,6 @@ export function FlashcardsView() {
         </form>
       </Modal>
 
-      {/* Import Cards JSON Modal */}
-      <Modal
-        open={importOpen}
-        onClose={() => setImportOpen(false)}
-        title="Import key-point cards (JSON)"
-        description="Accepts an array or { cards: [] }. Supports point, keyPoint, or content aliases."
-        size="lg"
-        footer={
-          <>
-            <button
-              type="button"
-              onClick={() => setImportOpen(false)}
-              className="btn-glass px-3.5 py-2 text-sm font-medium text-[var(--text-secondary)]"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={handleValidateImport}
-              disabled={!importText.trim()}
-              className="btn-primary px-4 py-2 text-sm"
-            >
-              Validate &amp; import
-            </button>
-          </>
-        }
-      >
-        <div className="space-y-4">
-          <div className="flex items-center gap-4 text-sm text-[var(--text-secondary)]">
-            <label className="inline-flex items-center gap-2">
-              <input
-                type="radio"
-                name="card-import-mode"
-                checked={importMode === 'merge'}
-                onChange={() => setImportMode('merge')}
-                className="accent-[var(--stripe-accent)]"
-              />
-              Merge by ID
-            </label>
-            <label className="inline-flex items-center gap-2">
-              <input
-                type="radio"
-                name="card-import-mode"
-                checked={importMode === 'replace'}
-                onChange={() => setImportMode('replace')}
-                className="accent-[var(--stripe-accent)]"
-              />
-              Replace all cards
-            </label>
-          </div>
-          <textarea
-            rows={8}
-            value={importText}
-            onChange={(e) => setImportText(e.target.value)}
-            placeholder={JSON.stringify(FLASHCARD_AUTHORING_SCHEMA, null, 2)}
-            className="glass-input w-full p-3 font-mono text-xs"
-          />
-          {importErrors.length > 0 && (
-            <div className="border border-[var(--state-due)]/35 bg-[var(--state-due-soft)] p-3 text-xs text-[var(--state-due)] space-y-1">
-              {importErrors.map((err, i) => (
-                <div key={i}>• {err}</div>
-              ))}
-            </div>
-          )}
-        </div>
-      </Modal>
-
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         title="Delete key-point card"
@@ -1085,19 +974,6 @@ export function FlashcardsView() {
           setDeleteTarget(null);
         }}
         onCancel={() => setDeleteTarget(null)}
-      />
-
-      <ConfirmDialog
-        open={replaceConfirmOpen}
-        title="Replace all cards"
-        message={`Replace all ${activeWorkspace.cards.length} existing cards with the ${pendingImportCards.length} imported card(s)?`}
-        confirmLabel="Replace all"
-        destructive
-        onConfirm={() => {
-          commitCardImport(pendingImportCards, 'replace');
-          setReplaceConfirmOpen(false);
-        }}
-        onCancel={() => setReplaceConfirmOpen(false)}
       />
     </div>
   );

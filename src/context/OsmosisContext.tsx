@@ -94,10 +94,13 @@ export interface StartRunOptions {
   minutes?: number;
   chapters?: string[];
   topic?: string;
+  questionIds?: string[];
+  prioritizeUnmastered?: boolean;
   presetOverride?: StrictnessPresetId;
   label?: string;
   avoidFirstId?: string;
   blindRecall?: boolean;
+  sessionType?: 'mcq' | 'frq' | 'cards';
 }
 
 export interface CardsFilterLink {
@@ -726,6 +729,36 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
       setPendingMutationCount(queued.length);
       if (storedLastSynced) setLastSyncedAt(storedLastSynced);
 
+      const CONF_MIGRATION_KEY = 'osmosis:conf-default-off-v1';
+      const shouldMigrateConfOff = (() => {
+        try {
+          return localStorage.getItem(CONF_MIGRATION_KEY) !== '1';
+        } catch {
+          return false;
+        }
+      })();
+      const applyConfMigration = (list: Workspace[]): { list: Workspace[]; changed: boolean } => {
+        if (!shouldMigrateConfOff) return { list, changed: false };
+        let changed = false;
+        const next = list.map((w) => {
+          if (w.settings.confidenceEnabled) {
+            changed = true;
+            return {
+              ...w,
+              settings: { ...w.settings, confidenceEnabled: false },
+              updatedAt: new Date().toISOString(),
+            };
+          }
+          return w;
+        });
+        try {
+          localStorage.setItem(CONF_MIGRATION_KEY, '1');
+        } catch {
+          // ignore storage errors
+        }
+        return { list: next, changed };
+      };
+
       try {
         const { user: existing } = await api.me();
         if (cancelled) return;
@@ -748,13 +781,22 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
             // Merge any offline local edits saved in mirror before network went down
             const mirror = await loadCloudMirror();
             const hasOfflineEdits = queued.length > 0 || dirtyWsIds.length > 0;
-            const resolvedWorkspaces =
+            const resolvedRaw =
               hasOfflineEdits && mirror.length > 0
                 ? mergeWorkspaceLists(mirror, boot.workspaces).workspaces
                 : boot.workspaces;
+            const migrated = applyConfMigration(resolvedRaw);
+            const resolvedWorkspaces = migrated.list;
             setWorkspaces(resolvedWorkspaces);
             setActiveWorkspaceId(resolvedWorkspaces[0].id);
             await saveCloudMirror(resolvedWorkspaces);
+            if (migrated.changed) {
+              for (const w of resolvedWorkspaces) {
+                if (w.settings.confidenceEnabled === false) {
+                  void api.putWorkspace(w).catch(() => {});
+                }
+              }
+            }
           } else {
             const starter = createStarterWorkspace();
             setWorkspaces([starter]);
@@ -782,17 +824,23 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
         // Offline reload: restore cached signed-in account and mirror even if queue is empty
         const [mirror, cachedUser] = await Promise.all([loadCloudMirror(), loadCachedUser()]);
         if (!cancelled && mirror.length > 0 && cachedUser) {
+          const migrated = applyConfMigration(mirror);
           setUser(cachedUser);
-          setWorkspaces(mirror);
-          setActiveWorkspaceId(mirror[0].id);
+          setWorkspaces(migrated.list);
+          setActiveWorkspaceId(migrated.list[0].id);
+          if (migrated.changed) await saveCloudMirror(migrated.list);
           setSyncStatus('offline');
           setReady(true);
           return;
         }
       }
 
-      setWorkspaces(guest.workspaces);
+      const migratedGuest = applyConfMigration(guest.workspaces);
+      setWorkspaces(migratedGuest.list);
       setActiveWorkspaceId(guest.activeWorkspaceId);
+      if (migratedGuest.changed) {
+        void saveGuestData(migratedGuest.list, guest.activeWorkspaceId);
+      }
       setSyncStatus('local');
       setReady(true);
     })();
@@ -1315,6 +1363,8 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
       const selected = selectQuestionsForRun(ws.questions, ws.settings, {
         chapters: opts.chapters,
         topic: opts.topic,
+        questionIds: opts.questionIds,
+        prioritizeUnmastered: opts.prioritizeUnmastered,
         count: opts.count,
         mode: opts.mode,
         presetOverride: opts.presetOverride,
@@ -1324,7 +1374,7 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
       });
 
       if (!selected.length) {
-        pushToast('No active questions match that scope. Check skipped chapters or widen scope.', 'warning');
+        pushToast('No active questions match that scope. Check hidden chapters or widen scope.', 'warning');
         return false;
       }
 
@@ -1341,10 +1391,10 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
           : opts.chapters && opts.chapters.length === 1
           ? opts.chapters[0]
           : timeboxed
-          ? `Timed loop (${opts.minutes || 10} min)`
+          ? `Timed session (${opts.minutes || 10} min)`
           : opts.mode === 'comprehensive'
-          ? 'Weakest first'
-          : 'Smart mix');
+          ? 'Missed & weakest'
+          : 'Recommended');
 
       const draft: DraftSession = {
         id: `run-${Date.now().toString(36)}`,

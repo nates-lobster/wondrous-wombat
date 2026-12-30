@@ -28,7 +28,7 @@ export const STRICTNESS_PRESETS: Record<StrictnessPresetId, StrictnessConfig> = 
   standard: {
     id: 'standard',
     label: 'Standard',
-    description: 'Balanced retention with two spaced recalls to reach Mastered.',
+    description: 'Two correct reviews in a row to reach Mastered.',
     targetRetention: 0.9,
     passesToMaster: 2,
     requireHighConfidence: false,
@@ -38,7 +38,7 @@ export const STRICTNESS_PRESETS: Record<StrictnessPresetId, StrictnessConfig> = 
   strict: {
     id: 'strict',
     label: 'Strict Exam',
-    description: 'High retention target, three spaced recalls with confident rating, tighter intervals.',
+    description: 'Three correct reviews in a row with tighter review intervals.',
     targetRetention: 0.95,
     passesToMaster: 3,
     requireHighConfidence: true,
@@ -48,7 +48,7 @@ export const STRICTNESS_PRESETS: Record<StrictnessPresetId, StrictnessConfig> = 
   refresh: {
     id: 'refresh',
     label: 'Quick Refresh',
-    description: 'Gentle pacing suited to lighter review or previously familiar material.',
+    description: 'One correct review to mark Mastered; lighter pacing for familiar material.',
     targetRetention: 0.82,
     passesToMaster: 1,
     requireHighConfidence: false,
@@ -71,7 +71,7 @@ export const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings = {
   targetRetentionOverride: null,
   passesToMasterOverride: null,
   leechThresholdOverride: null,
-  confidenceEnabled: true,
+  confidenceEnabled: false,
   shuffleOptions: true,
   rotateVariants: true,
   idleTimeoutSec: 90,
@@ -426,14 +426,21 @@ export function ensureProgress(p: Partial<QuestionProgress> | undefined): Questi
 /**
  * FSRS-inspired power forgetting curve: R(t, S) = (1 + (19/81) * (t / S))^-0.5
  * Drops cleanly to 0.90 when elapsed days === stability.
+ * Crucially applies a sharp lapse penalty when the latest attempt was missed
+ * so wrong answers never falsely display "99% recall" at t = 0.
  */
 export function computeRetrievability(progress: QuestionProgress, nowMs = Date.now()): number {
   if (!progress.seen && !progress.recoveredFlag) return 0;
   if (!progress.lastReviewedAt || progress.stability <= 0) return 0.12;
   const elapsedDays = Math.max(0, (nowMs - Date.parse(progress.lastReviewedAt)) / DAY_MS);
   if (!Number.isFinite(elapsedDays)) return 0.12;
-  const r = Math.pow(1 + (19 / 81) * (elapsedDays / progress.stability), -0.5);
-  return clamp(r, 0.02, 0.99);
+  const rawR = Math.pow(1 + (19 / 81) * (elapsedDays / progress.stability), -0.5);
+  if (progress.consecutiveCorrect === 0 && !progress.recoveredFlag) {
+    // Cap lapsed items low immediately after a miss, decaying further over time and repeat lapses
+    const lapseCap = clamp(0.22 / (1 + Math.max(0, progress.lapses - 1) * 0.35), 0.04, 0.22);
+    return clamp(rawR * lapseCap, 0.02, 0.22);
+  }
+  return clamp(rawR, 0.02, 0.99);
 }
 
 /**
@@ -494,8 +501,7 @@ export function getEffectiveStage(
   const meetsMastery =
     progress.recoveredFlag ||
     (progress.consecutiveCorrect >= config.passesToMaster &&
-      progress.stability >= masteryFloor &&
-      (!confidenceRequired || progress.lastConfidence === 'sure'));
+      (!confidenceRequired || (progress.stability >= masteryFloor && progress.lastConfidence === 'sure')));
 
   if (meetsMastery) {
     if (isDue || r < effectiveRetention - 0.03) return 'due';
@@ -503,22 +509,22 @@ export function getEffectiveStage(
   }
 
   if (isDue && progress.reps > 0) return 'due';
-  if (progress.consecutiveCorrect >= 1 && progress.stability >= 0.8) return 'consolidating';
+  if (progress.consecutiveCorrect >= 1) return 'consolidating';
   return 'learning';
 }
 
 export function getStageLabel(stage: MasteryStage): string {
   switch (stage) {
     case 'unseen':
-      return 'Unseen';
+      return 'New';
     case 'learning':
       return 'Learning';
     case 'consolidating':
-      return 'Consolidating';
+      return 'Almost there';
     case 'mastered':
       return 'Mastered';
     case 'due':
-      return 'Due / At Risk';
+      return 'Due now';
   }
 }
 
@@ -825,11 +831,13 @@ export function applyConceptReview(
       : Math.min(1, Number((cueDependenceScore + 0.12).toFixed(3)));
   }
 
-  const retrievabilityCache = clamp(
-    Math.pow(1 + (19 / 81) * (0 / Math.max(0.01, stability)), -0.5),
-    0.02,
-    0.99
-  );
+  const retrievabilityCache = params.correct
+    ? clamp(
+        Math.pow(1 + (19 / 81) * (0 / Math.max(0.01, stability)), -0.5),
+        0.02,
+        0.99
+      )
+    : clamp(0.22 / (1 + Math.max(0, lapses - 1) * 0.35), 0.04, 0.22);
 
   return {
     conceptId: params.conceptId,
@@ -899,7 +907,7 @@ export function applyFrqConceptReview(
       ...prev,
       stability: softenedStability,
       difficulty,
-      retrievabilityCache: 0.99,
+      retrievabilityCache: Number(clamp(ratio, 0.25, 0.72).toFixed(4)),
       lastReviewedAt: nowIso,
       dueAt: new Date(nowDate.getTime() + nextIntervalDays * DAY_MS).toISOString(),
       updatedAt: nowIso,
@@ -1094,6 +1102,8 @@ export function selectQuestionsForRun(
   options: {
     chapters?: string[];
     topic?: string;
+    questionIds?: string[];
+    prioritizeUnmastered?: boolean;
     count: RunCountOption;
     mode: 'targeted' | 'comprehensive' | 'timeboxed';
     presetOverride?: StrictnessPresetId;
@@ -1108,7 +1118,13 @@ export function selectQuestionsForRun(
   const chapters = options.chapters || [];
   const topic = options.topic || '';
 
-  const pool = questions.filter((q) => {
+  if (options.questionIds && options.questionIds.length > 0) {
+    const idSet = new Set(options.questionIds);
+    const direct = questions.filter((q) => idSet.has(q.id));
+    if (direct.length > 0) return spreadByConcept(direct);
+  }
+
+  let pool = questions.filter((q) => {
     const ch = q.chapter || 'Unsorted';
     const tp = q.topic || 'General';
     if (chapters.length > 0 && !chapters.includes(ch)) return false;
@@ -1120,6 +1136,20 @@ export function selectQuestionsForRun(
   });
 
   if (!pool.length) return [];
+
+  if (options.prioritizeUnmastered) {
+    const unmastered = pool.filter((q) => {
+      const importance = getScopeImportance(options.topicMeta, q.chapter, q.topic);
+      const stage = getEffectiveStage(q.progress, config, now, {
+        importance,
+        confidenceEnabled: settings.confidenceEnabled,
+      });
+      return stage !== 'mastered';
+    });
+    if (unmastered.length > 0) {
+      pool = unmastered;
+    }
+  }
 
   const targetCount =
     options.mode === 'timeboxed' || options.count === 'all'
@@ -1359,6 +1389,7 @@ export function computeTopicStats(ws: Workspace, nowMs = Date.now()): TopicStats
     let dSum = 0;
     let leechCount = 0;
     let totalLapses = 0;
+    let onePassCount = 0;
 
     const realTimed = g.items.filter((q) => !q.progress.recoveredFlag && q.progress.avgActiveSeconds > 0);
     const avgActiveSeconds = realTimed.length
@@ -1382,6 +1413,9 @@ export function computeTopicStats(ws: Workspace, nowMs = Date.now()): TopicStats
         confidenceEnabled: ws.settings.confidenceEnabled,
       });
       counts[stage] += 1;
+      if (stage !== 'mastered' && q.progress.consecutiveCorrect >= 1) {
+        onePassCount += 1;
+      }
       rSum += computeRetrievability(q.progress, nowMs);
       dSum += q.progress.difficulty;
       totalLapses += q.progress.lapses;
@@ -1402,6 +1436,7 @@ export function computeTopicStats(ws: Workspace, nowMs = Date.now()): TopicStats
       consolidating: counts.consolidating,
       mastered: counts.mastered,
       due: counts.due,
+      onePassCount,
       leechCount,
       avgRetrievability: g.items.length ? rSum / g.items.length : 0,
       avgDifficulty: g.items.length ? dSum / g.items.length : 5,
@@ -1470,14 +1505,14 @@ export function computeAchievements(ws: Workspace): AchievementDef[] {
     },
     {
       id: 'week-streak',
-      name: 'Seven-day rhythm',
+      name: '7-day streak',
       detail: 'Study on 7 consecutive days.',
       progress: Math.min(1, stats.streak.best / 7),
       earned: stats.streak.best >= 7,
     },
     {
       id: 'perfect-session',
-      name: 'Clean sweep',
+      name: 'Perfect session',
       detail: 'Score 100% on a session of 5 or more questions.',
       progress: hasCleanSweep ? 1 : 0,
       earned: hasCleanSweep,

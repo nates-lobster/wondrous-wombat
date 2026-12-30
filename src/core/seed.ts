@@ -1,4 +1,4 @@
-import type { KeyPointCard, Question, QuestionProgress } from './types';
+import type { FrqPrompt, KeyPointCard, Question, QuestionProgress } from './types';
 
 export function createInitialProgress(): QuestionProgress {
   return {
@@ -294,6 +294,56 @@ export function buildSeedCards(): KeyPointCard[] {
   }));
 }
 
+export const RAW_SEED_FRQS: Array<Omit<FrqPrompt, 'attempts' | 'updatedAt'>> = [
+  {
+    id: 'bio-frq-01',
+    conceptId: 'cell-biology:membranes',
+    chapter: 'Cell biology',
+    topic: 'Membranes',
+    prompt: 'A red blood cell placed in a _____ solution gains water by osmosis and may lyse.',
+    rubricClaims: [
+      { id: 'c1', label: 'Identifies the solution as hypotonic.', weight: 1, conceptId: 'cell-biology:membranes' },
+    ],
+    sampleAnswer: 'hypotonic',
+  },
+  {
+    id: 'bio-frq-02',
+    conceptId: 'cell-biology:energy',
+    chapter: 'Cell biology',
+    topic: 'Energy',
+    prompt: 'How do enzymes speed up a chemical reaction without changing its equilibrium?',
+    rubricClaims: [
+      { id: 'c1', label: 'States enzymes lower the activation energy.', weight: 1, conceptId: 'cell-biology:energy' },
+      { id: 'c2', label: 'Mentions transition-state stabilization or leaving free energy change unchanged.', weight: 1, conceptId: 'cell-biology:energy' },
+    ],
+    sampleAnswer:
+      'Enzymes stabilize the transition state, lowering the activation energy barrier so the reaction proceeds faster while leaving the equilibrium unchanged.',
+  },
+  {
+    id: 'bio-frq-03',
+    conceptId: 'cell-biology:genetics',
+    chapter: 'Cell biology',
+    topic: 'Genetics',
+    prompt: 'Why is DNA replication described as semiconservative?',
+    rubricClaims: [
+      { id: 'c1', label: 'Each daughter DNA molecule has one original (parental) template strand.', weight: 1, conceptId: 'cell-biology:genetics' },
+      { id: 'c2', label: 'Each daughter DNA molecule has one newly synthesized strand.', weight: 1, conceptId: 'cell-biology:genetics' },
+    ],
+    sampleAnswer:
+      'Each daughter double helix inherits one original parental template strand paired with one newly synthesized strand.',
+  },
+];
+
+export function buildSeedFrqs(): FrqPrompt[] {
+  const ts = new Date().toISOString();
+  return RAW_SEED_FRQS.map((f) => ({
+    ...f,
+    rubricClaims: f.rubricClaims.map((c) => ({ ...c })),
+    attempts: [],
+    updatedAt: ts,
+  }));
+}
+
 export const QUESTION_AUTHORING_SCHEMA = {
   formatVersion: 2,
   description:
@@ -301,7 +351,7 @@ export const QUESTION_AUTHORING_SCHEMA = {
   fields: {
     id: 'string, unique stable identifier',
     chapter: 'string, grouping label',
-    topic: 'string, reusable sub-topic label (scoped by chapter)',
+    topic: 'string, BROAD reusable topic (aim for 10-20+ questions per topic; use the chapter name or "General" if too small to split)',
     keywords: 'string[], 2-5 concise lowercase terms',
     question: 'string',
     options: 'string[], at least 2 choices (4 recommended)',

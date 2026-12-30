@@ -58,6 +58,11 @@ export function StatisticsView() {
 
   const maxDay = Math.max(1, ...chartDays.map((d) => d.count));
 
+  const recentSessions = useMemo(
+    () => [...activeWorkspace.sessions].reverse().slice(0, 12),
+    [activeWorkspace.sessions]
+  );
+
   const leechQuestions = useMemo(() => {
     return activeWorkspace.questions.filter((q) => {
       const st = getEffectiveStage(q.progress, effectiveConfig);
@@ -270,15 +275,62 @@ export function StatisticsView() {
         </div>
       </section>
 
+      {/* Recent Real Sessions */}
+      <section className="glass-panel overflow-hidden rounded-2xl">
+        <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-4 py-3">
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">Recent sessions</h3>
+          <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
+            {activeWorkspace.sessions.length} total
+          </span>
+        </div>
+        {recentSessions.length === 0 ? (
+          <div className="p-8 text-center text-sm text-[var(--text-muted)]">
+            Completed study runs will appear here with active time and accuracy.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-[var(--border-hairline)] text-xs text-[var(--text-muted)]">
+                <tr>
+                  <th className="px-4 py-2.5 font-medium">Date</th>
+                  <th className="px-4 py-2.5 font-medium">Focus</th>
+                  <th className="px-4 py-2.5 font-medium text-right">Score</th>
+                  <th className="px-4 py-2.5 font-medium text-right">Active time</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-hairline)]">
+                {recentSessions.map((s) => {
+                  const pct = s.totalCount > 0 ? Math.round((s.correctCount / s.totalCount) * 100) : 0;
+                  return (
+                    <tr key={s.id} className="hover:bg-[var(--bg-subtle)]/40 transition-colors">
+                      <td className="whitespace-nowrap px-4 py-2.5 font-mono text-xs tabular-nums text-[var(--text-muted)]">
+                        {s.localDateKey}
+                      </td>
+                      <td className="px-4 py-2.5 text-[var(--text-primary)]">{s.mode}</td>
+                      <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
+                        {s.correctCount}/{s.totalCount} ({pct}%)
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-xs tabular-nums text-[var(--text-muted)]">
+                        {formatDuration(s.activeDurationMs)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
       {/* Leech, Hardest, Slowest */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
         <section className="glass-panel rounded-2xl p-5">
           <div className="flex items-center gap-2 text-sm font-semibold text-[var(--state-due)]">
             <AlertTriangle className="h-4 w-4" />
-            Leech questions ({leechQuestions.length})
+            Frequently missed ({leechQuestions.length})
           </div>
           {leechQuestions.length === 0 ? (
-            <p className="mt-3 text-xs text-[var(--text-muted)]">No leech questions flagged right now.</p>
+            <p className="mt-3 text-xs text-[var(--text-muted)]">No frequently missed questions right now.</p>
           ) : (
             <div className="mt-3 divide-y divide-[var(--border-hairline)]">
               {leechQuestions.slice(0, 6).map((q) => (
@@ -302,7 +354,7 @@ export function StatisticsView() {
                         className="inline-flex items-center gap-1 font-medium text-[var(--accent-text)] hover:underline"
                       >
                         <Layers className="h-3 w-3" />
-                        Key points
+                        Cards
                       </button>
                     </div>
                   </div>
@@ -313,7 +365,7 @@ export function StatisticsView() {
         </section>
 
         <section className="glass-panel rounded-2xl p-5">
-          <h3 className="text-sm font-semibold text-[var(--text-primary)]">Hardest (difficulty)</h3>
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">Hardest questions</h3>
           {hardestQuestions.length === 0 ? (
             <p className="mt-3 text-xs text-[var(--text-muted)]">Answer questions to populate difficulty scores.</p>
           ) : (
@@ -331,7 +383,7 @@ export function StatisticsView() {
         </section>
 
         <section className="glass-panel rounded-2xl p-5">
-          <h3 className="text-sm font-semibold text-[var(--text-primary)]">Slowest active recall</h3>
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">Slowest questions</h3>
           {slowestQuestions.length === 0 ? (
             <p className="mt-3 text-xs text-[var(--text-muted)]">Complete reviews to see response-time trends.</p>
           ) : (

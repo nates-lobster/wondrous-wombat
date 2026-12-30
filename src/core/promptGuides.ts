@@ -8,13 +8,18 @@ export const MCQ_PROMPT_GUIDE_MD = `# Osmosis MCQ Generator Prompt
 You are creating high-signal multiple-choice questions for spaced-repetition study in Osmosis.
 Read the source notes/chapter I paste below and output **only valid JSON** matching the schema.
 
+## Topic Grouping Rules (Important)
+- Keep \`topic\` labels **broad**, grouping related questions together so each topic generally holds **10–20 questions** (sometimes more or fewer if natural—avoid creating lots of tiny 1–2 question topics).
+- Reuse the **exact same** \`topic\` spelling and capitalization across every question in that topic.
+- If a chapter does not have clear, broad sub-topics worth 10+ questions each, **do not invent sub-topics**: set \`topic\` to the same label as the chapter (or \`"General"\`).
+
 ## Quality Rules
 - Write clear, specific stems that test understanding, mechanism, or application (not trivia recall).
 - Provide 4 balanced, plausible options of similar length and grammar. Never use "all of the above" or "none of the above".
 - \`answer\` is a **zero-based index** (\`0\` to \`options.length - 1\`).
 - Include \`explanation\` (overall takeaway) AND \`optionExplanations\` (same length/order as \`options\`, explaining why each choice is right or wrong).
 - Optionally include 1–2 \`variants\` testing the exact same concept from a fresh angle so the learner cannot memorize option positions.
-- Do not include Markdown fences or commentary outside the JSON array/object.
+- Do not include Markdown fences or commentary outside the JSON object.
 
 ## Output JSON Schema
 \`\`\`json
@@ -23,7 +28,7 @@ Read the source notes/chapter I paste below and output **only valid JSON** match
     {
       "id": "ch1-concept-slug-1",
       "chapter": "Chapter 1: Foundations",
-      "topic": "Exact Topic Name",
+      "topic": "Broad Topic Name",
       "keywords": ["term1", "term2"],
       "question": "Clear question stem testing mechanism or application?",
       "options": [
@@ -58,16 +63,21 @@ Read the source notes/chapter I paste below and output **only valid JSON** match
 [Paste your notes, lecture slides, or textbook excerpt here]
 `;
 
-export const FRQ_PROMPT_GUIDE_MD = `# Osmosis Free-Response (FRQ) Generator Prompt
+export const FRQ_PROMPT_GUIDE_MD = `# Osmosis Free Response Generator Prompt
 
-You are creating structured free-response synthesis prompts with atomic grading rubrics for Osmosis.
+You are creating free-response prompts (fill-in-the-blank, short answer, or multi-step conceptual prompts) with clear grading rubrics for Osmosis.
 Read the source notes/chapter I paste below and output **only valid JSON** matching the schema.
 
+## Topic Grouping Rules (Important)
+- Keep \`topic\` labels **broad**, matching the same broad groupings as MCQs (generally **10–20 items per topic** across a full set—never create lots of 1–2 item micro-topics).
+- Reuse the **exact same** \`topic\` spelling and capitalization across related prompts.
+- If a chapter does not have broad sub-topics, **skip sub-topics**: set \`topic\` to the same label as the chapter (or \`"General"\`).
+
 ## Quality Rules
-- Create 3–5 multi-step prompts per chapter that require explaining causes, mechanisms, comparisons, or quantitative reasoning.
-- Break every prompt's grading rubric into 3–5 **atomic, independently checkable claims** (\`rubricClaims\`) so learners can self-grade partial credit fairly.
-- Give each claim a point \`weight\` (typically \`1\` or \`2\`).
-- Include a concise, accurate \`sampleAnswer\` covering every rubric claim.
+- Mix fill-in-the-blank, short-answer recall, and multi-step conceptual prompts as appropriate for the material.
+- Break every prompt's grading rubric into **atomic, independently checkable items** (\`rubricClaims\`). A fill-in-the-blank prompt can have 1 item; a conceptual prompt typically has 2–4 items.
+- Give each item a point \`weight\` (typically \`1\` or \`2\`).
+- Include a concise, accurate \`sampleAnswer\` covering every rubric item.
 - Use a consistent \`conceptId\` (\`chapter:topic\` lowercased with hyphens) to connect prompts to topic mastery.
 - Do not include Markdown fences or commentary outside the JSON object.
 
@@ -78,15 +88,15 @@ Read the source notes/chapter I paste below and output **only valid JSON** match
     {
       "id": "frq-ch1-mechanism-1",
       "chapter": "Chapter 1: Foundations",
-      "topic": "Exact Topic Name",
-      "conceptId": "chapter-1:exact-topic-name",
+      "topic": "Broad Topic Name",
+      "conceptId": "chapter-1:broad-topic-name",
       "prompt": "Explain how X drives Y under condition Z, and predict what happens if X is inhibited.",
       "rubricClaims": [
         { "id": "c1", "label": "Identifies the role of X in initiating the process.", "weight": 1 },
         { "id": "c2", "label": "Describes the causal link connecting X to Y under condition Z.", "weight": 1 },
         { "id": "c3", "label": "Correctly predicts the downstream consequence when X is inhibited.", "weight": 1 }
       ],
-      "sampleAnswer": "A model 3-5 sentence explanation that satisfies each rubric claim clearly."
+      "sampleAnswer": "A concise answer that satisfies each rubric item clearly."
     }
   ]
 }

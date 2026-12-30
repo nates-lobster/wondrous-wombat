@@ -12,7 +12,6 @@ import { FrqSynthesisView } from './components/FrqSynthesisView';
 import { FlashcardsView } from './components/FlashcardsView';
 import { LibraryView } from './components/LibraryView';
 import { CommunityLibraryView } from './components/CommunityLibraryView';
-import { KnowledgeMapView } from './components/KnowledgeMapView';
 import { StatisticsView } from './components/StatisticsView';
 import { SettingsView } from './components/SettingsView';
 import { AdminInboxView } from './components/AdminInboxView';
@@ -138,7 +137,6 @@ function OsmosisShell() {
           {view === 'flashcards' && <FlashcardsView />}
           {view === 'library' && <LibraryView />}
           {view === 'marketplace' && <CommunityLibraryView />}
-          {view === 'insights' && <KnowledgeMapView />}
           {view === 'statistics' && <StatisticsView />}
           {view === 'settings' && <SettingsView />}
           {view === 'admin' && <AdminInboxView />}

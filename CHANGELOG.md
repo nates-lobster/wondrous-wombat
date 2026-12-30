@@ -2,6 +2,36 @@
 
 All notable changes to Osmosis are logged here. This file is parsed directly by the in-app **Changelog & Feedback** viewer so users always see accurate release notes after an update.
 
+## [0.3.0-alpha] - 2026-12-29
+Title: Learning engine overhaul, Free Response runner, unified session setup, and full onboarding tour
+
+### Added
+- **Unified Start Session Setup**: Clicking **Start session** on Overview opens a single setup dialog with a **Multiple choice | Free Response | Cards** switcher, scope controls, question count, and optional timer. Clicking **Practice** on a chapter skips setup and starts immediately.
+- **In-Place Study Pop-ups**: **Source**, **Ask AI**, and **Card(s)** now open as modal pop-ups right inside Multiple Choice and Free Response sessions so you never lose your place.
+- **Key-Point Cards Tab in Question Bank**: Added a dedicated **Key-Point Cards** tab alongside Multiple Choice and Free Response so all deck content can be managed in one place.
+- **Sample Free Response Prompts**: Added 3 starter Free Response prompts (fill-in-the-blank, short answer, and conceptual) to the sample Cell biology workspace so new users can test every study mode out of the box.
+- **End-to-End Onboarding Tour & Calibration Handoff**: Rebuilt the welcome tour to walk new users through every feature in the sample workspace—including importing questions via the free prompt guide, JSON, or PDF—then launches the guided settings calibration wizard and prompts to create a blank workspace or account.
+- **Broad Topic Prompt Rules**: Updated the copyable AI prompt guides and PDF importer to group questions into broad reusable topics (~10–20+ items each, or chapter-only when smaller) and support fill-in-the-blank, short-answer, and multi-step free-response prompts.
+
+### Changed
+- **Card-by-Card Free Response Runner**: Rebuilt **Free Response** to match the sequential Multiple Choice flow with a clean **Answer** input (`Type your answer...`), **Grade with AI** as the default primary action, **Self-grade** as the free secondary option, and a session summary with **Review missed**.
+- **Overview Chapters Switcher**: Added a **Multiple choice | Free Response** toggle directly inside the Chapters & topics panel on Overview, plus inline FRQ counts on chapter rows.
+- **Accurate Progress & Recall Labels**: Reworked progress bars to clearly separate mastered (green), in progress (yellow), and due (red) states, communicated the 2-pass mastery requirement, replaced misleading `+1d` / `+2d` badges with **Next in Nd** and **Review soon**, and turned off confidence rating prompts by default (still available as an opt-in in Settings).
+- **Grouped Sidebar & Visual Polish**: Organized the sidebar into **Study**, **Content**, and **System** groups, brightened muted text and inactive calendar dates for stronger readability, softened nested row borders, and preserved the crisp 3D bevel hierarchy on primary buttons and cards.
+- **Plain-English Copy**: Simplified labels across the Learning Engine and session runner, including renaming **FRQ Practice** to **Free Response**.
+
+### Moved
+- **Add, Import & Export -> Question Bank**: Centralized adding, importing, and exporting MCQs, Free Response prompts, and Key-Point Cards inside **Question Bank**. Empty study tabs link straight to **Question Bank**.
+- **Recent Sessions -> Statistics**: Moved the **Recent sessions** history out of Overview and into **Statistics** to keep the home screen focused on starting a run.
+
+### Fixed
+- **Recall Percentage Calculation**: Fixed a math bug where answering every question wrong could still display `99%` recall by properly capping retrievability after misses.
+- **Misleading Full-Width Progress Bars**: Fixed progress bars appearing full-width after a single correct pass or all-wrong run so bar fills accurately reflect mastery progress and due items.
+- **Legacy Confidence Default Migration**: Applied a one-time migration turning off legacy default-on confidence prompts on existing workspaces while preserving manual opt-in going forward.
+
+### Removed
+- **Knowledge Map**: Removed the unused **Knowledge Map** tab and view to streamline navigation.
+
 ## [0.2.0-alpha] - 2026-12-27
 Title: Tabletop decks, fullscreen spreadsheet, guided setup, and Shared Library draft
 
