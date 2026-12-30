@@ -5,7 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { PDFDocument } from 'pdf-lib';
 import { createOsmosisServer } from '../server/app';
-import { computeWholeBookQuoteCredits, parseJsonlLines, type LlmCallResult } from '../server/llmProvider';
+import {
+  buildOpenRouterReasoningPayload,
+  computeWholeBookQuoteCredits,
+  getPipelineConfig,
+  mapGeminiThinkingLevel,
+  parseJsonlLines,
+  type LlmCallResult,
+} from '../server/llmProvider';
 import {
   buildChapterSpansFromStarts,
   renderChapterPagesFromPdf,
@@ -132,12 +139,17 @@ describe('Textbook Ingestion Pipeline v2', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'osmosis-v2-pipe-'));
     tempDirs.push(tmpDir);
 
-    const calls: Array<{ stage: string; batchIdx?: string; imageCount: number }> = [];
+    const calls: Array<{ stage: string; batchIdx?: string; imageCount: number; reasoningEffort?: string }> = [];
     let qaTruncatedOnce = false;
 
     const fakeLlmCaller: PipelineLlmCaller = async ({ request, telemetry }) => {
       const imageCount = request.parts.filter((p) => p.type === 'image').length;
-      calls.push({ stage: telemetry.stage, batchIdx: telemetry.batchIdx, imageCount });
+      calls.push({
+        stage: telemetry.stage,
+        batchIdx: telemetry.batchIdx,
+        imageCount,
+        reasoningEffort: request.reasoningEffort,
+      });
 
       const base: Omit<LlmCallResult, 'text' | 'finishReason'> = {
         promptTokens: 120,
@@ -283,6 +295,10 @@ describe('Textbook Ingestion Pipeline v2', () => {
       assert.ok(calls.some((c) => c.stage === 'pass1_qa' && c.batchIdx === 'qa-w0-b0.0'));
       assert.ok(calls.some((c) => c.stage === 'pass1_qa' && c.batchIdx === 'qa-w0-b0.1'));
       assert.ok(calls.some((c) => c.stage === 'pass2_foils' && c.imageCount === 0));
+      assert.equal(calls.find((c) => c.stage === 'pass1_qa')?.reasoningEffort, 'medium');
+      assert.equal(calls.find((c) => c.stage === 'pass1_cards')?.reasoningEffort, 'low');
+      assert.equal(calls.find((c) => c.stage === 'pass1_frq')?.reasoningEffort, 'medium');
+      assert.equal(calls.find((c) => c.stage === 'pass2_foils')?.reasoningEffort, 'minimal');
 
       // Verify artifacts hydrated cleanly
       const qs = ctx.db
@@ -483,6 +499,64 @@ describe('Textbook Ingestion Pipeline v2', () => {
     } finally {
       server.close();
       ctx.close();
+    }
+  });
+
+  it('maps per-pass reasoning effort overrides cleanly for OpenRouter and Gemini', () => {
+    const keys = [
+      'PIPELINE_REASONING_PRIMARY',
+      'PIPELINE_REASONING_LIGHT',
+      'PIPELINE_REASONING_TOC',
+      'PIPELINE_REASONING_TOPIC_LOCK',
+      'PIPELINE_REASONING_QA',
+      'PIPELINE_REASONING_CARDS',
+      'PIPELINE_REASONING_FRQ',
+      'PIPELINE_REASONING_FOILS',
+    ] as const;
+    const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+
+    try {
+      for (const k of keys) delete process.env[k];
+      const def = getPipelineConfig().reasoningByStage;
+      assert.deepEqual(def, {
+        toc_fallback: 'low',
+        topic_lock: 'low',
+        pass1_qa: 'medium',
+        pass1_cards: 'low',
+        pass1_frq: 'medium',
+        pass2_foils: 'minimal',
+      });
+
+      process.env.PIPELINE_REASONING_PRIMARY = 'high';
+      process.env.PIPELINE_REASONING_LIGHT = 'low';
+      process.env.PIPELINE_REASONING_CARDS = 'none';
+      process.env.PIPELINE_REASONING_FRQ = 'xhigh';
+      process.env.PIPELINE_REASONING_FOILS = 'default';
+
+      const custom = getPipelineConfig().reasoningByStage;
+      assert.deepEqual(custom, {
+        toc_fallback: 'low',
+        topic_lock: 'low',
+        pass1_qa: 'high',
+        pass1_cards: 'none',
+        pass1_frq: 'xhigh',
+        pass2_foils: 'default',
+      });
+
+      assert.equal(buildOpenRouterReasoningPayload('default'), undefined);
+      assert.deepEqual(buildOpenRouterReasoningPayload('none'), { enabled: false });
+      assert.deepEqual(buildOpenRouterReasoningPayload('minimal'), { effort: 'minimal' });
+      assert.deepEqual(buildOpenRouterReasoningPayload('max'), { effort: 'max' });
+
+      assert.equal(mapGeminiThinkingLevel('default'), undefined);
+      assert.equal(mapGeminiThinkingLevel('none'), 'minimal');
+      assert.equal(mapGeminiThinkingLevel('high'), 'high');
+      assert.equal(mapGeminiThinkingLevel('max'), 'xhigh');
+    } finally {
+      for (const k of keys) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
     }
   });
 });

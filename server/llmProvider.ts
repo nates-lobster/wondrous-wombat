@@ -8,6 +8,14 @@ export { wrapUntrustedData };
 
 export type LlmProviderName = 'openrouter' | 'gemini';
 export type McqDensityOption = 50 | 100 | 150;
+export type ReasoningEffort = 'default' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type PipelineReasoningStage =
+  | 'toc_fallback'
+  | 'topic_lock'
+  | 'pass1_qa'
+  | 'pass1_cards'
+  | 'pass1_frq'
+  | 'pass2_foils';
 
 export interface PipelineRuntimeConfig {
   provider: LlmProviderName;
@@ -15,9 +23,44 @@ export interface PipelineRuntimeConfig {
   primaryModel: string;
   lightModel: string;
   promptVersion: string;
+  reasoningByStage: Record<PipelineReasoningStage, ReasoningEffort>;
   baseRateCreditsPerPage: number;
   densityMultipliers: Record<McqDensityOption, number>;
   enableCh1Trial: boolean;
+}
+
+const VALID_REASONING_EFFORTS = new Set<ReasoningEffort>([
+  'default',
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]);
+
+export function normalizeReasoningEffort(raw: unknown, fallback: ReasoningEffort = 'default'): ReasoningEffort {
+  const val = String(raw ?? '').toLowerCase().trim() as ReasoningEffort;
+  if (val && VALID_REASONING_EFFORTS.has(val)) return val;
+  return fallback;
+}
+
+export function buildOpenRouterReasoningPayload(
+  effort?: ReasoningEffort
+): { enabled: false } | { effort: Exclude<ReasoningEffort, 'default' | 'none'> } | undefined {
+  if (!effort || effort === 'default') return undefined;
+  if (effort === 'none') return { enabled: false };
+  return { effort };
+}
+
+export function mapGeminiThinkingLevel(
+  effort?: ReasoningEffort
+): 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | undefined {
+  if (!effort || effort === 'default') return undefined;
+  if (effort === 'none') return 'minimal';
+  if (effort === 'max') return 'xhigh';
+  return effort;
 }
 
 export function normalizeMcqDensity(raw: unknown): McqDensityOption {
@@ -44,12 +87,31 @@ export function getPipelineConfig(): PipelineRuntimeConfig {
   const mult100 = Number(process.env.INGEST_DENSITY_MULTIPLIER_100);
   const mult150 = Number(process.env.INGEST_DENSITY_MULTIPLIER_150);
 
+  const primaryReasoningDefault = normalizeReasoningEffort(process.env.PIPELINE_REASONING_PRIMARY, 'medium');
+  const lightReasoningDefault = normalizeReasoningEffort(process.env.PIPELINE_REASONING_LIGHT, 'low');
+
+  const reasoningByStage: Record<PipelineReasoningStage, ReasoningEffort> = {
+    toc_fallback: normalizeReasoningEffort(process.env.PIPELINE_REASONING_TOC, lightReasoningDefault),
+    topic_lock: normalizeReasoningEffort(process.env.PIPELINE_REASONING_TOPIC_LOCK, lightReasoningDefault),
+    pass1_qa: normalizeReasoningEffort(process.env.PIPELINE_REASONING_QA, primaryReasoningDefault),
+    pass1_cards: normalizeReasoningEffort(
+      process.env.PIPELINE_REASONING_CARDS,
+      process.env.PIPELINE_REASONING_PRIMARY ? primaryReasoningDefault : 'low'
+    ),
+    pass1_frq: normalizeReasoningEffort(process.env.PIPELINE_REASONING_FRQ, primaryReasoningDefault),
+    pass2_foils: normalizeReasoningEffort(
+      process.env.PIPELINE_REASONING_FOILS,
+      process.env.PIPELINE_REASONING_LIGHT ? lightReasoningDefault : 'minimal'
+    ),
+  };
+
   return {
     provider,
     openRouterApiKey,
     primaryModel,
     lightModel,
     promptVersion: String(process.env.PROMPT_VERSION || 'v2.0').trim() || 'v2.0',
+    reasoningByStage,
     baseRateCreditsPerPage: Number.isFinite(baseRate) && baseRate > 0 ? baseRate : 1,
     densityMultipliers: {
       50: Number.isFinite(mult50) && mult50 > 0 ? mult50 : 0.75,
@@ -94,6 +156,7 @@ export interface LlmCallRequest {
   parts: LlmInputPart[];
   maxTokens?: number;
   responseMimeType?: 'text/plain' | 'application/json';
+  reasoningEffort?: ReasoningEffort;
 }
 
 export interface LlmCallResult {
@@ -257,6 +320,10 @@ async function callOpenRouterOnce(cfg: PipelineRuntimeConfig, req: LlmCallReques
   if (req.responseMimeType === 'application/json') {
     body.response_format = { type: 'json_object' };
   }
+  const reasoning = buildOpenRouterReasoningPayload(req.reasoningEffort);
+  if (reasoning) {
+    body.reasoning = reasoning;
+  }
 
   const started = Date.now();
   const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
@@ -340,12 +407,14 @@ async function callGeminiOnce(geminiBundle: GeminiClientBundle, req: LlmCallRequ
     return { type: 'text' as const, text: part.text };
   });
 
+  const thinkingLevel = mapGeminiThinkingLevel(req.reasoningEffort);
   const started = Date.now();
   const interaction = await geminiBundle.ai.interactions.create({
     model: req.model,
     system_instruction: req.systemInstruction,
     input: inputParts,
     store: false,
+    ...(thinkingLevel ? { generation_config: { thinking_level: thinkingLevel } } : {}),
     ...(req.responseMimeType === 'application/json'
       ? { response_format: { type: 'text', mime_type: 'application/json' } }
       : {}),
