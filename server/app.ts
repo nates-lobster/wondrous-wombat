@@ -25,6 +25,12 @@ import {
   VARIANT_PACK_MICROS,
 } from './billing';
 import {
+  computeWholeBookQuoteCredits,
+  getPipelineConfig,
+  normalizeMcqDensity,
+} from './llmProvider';
+import {
+  detectTocViaLightLlm,
   IngestWorker,
   inspectPdfBuffer,
   isValidPdfMagic,
@@ -738,8 +744,16 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
     }
   );
 
-  // Larger JSON body limit strictly for PDF base64 uploads on /api/v1/ingest/quote
-  app.use('/api/v1/ingest/quote', express.json({ limit: '110mb' }));
+  // Streaming raw binary PDF uploads (avoids +33% base64 bloat on 700-800 page books)
+  // while keeping JSON fallback for legacy callers.
+  app.use('/api/v1/ingest/quote', (req: Request, res: Response, next: NextFunction) => {
+    const ct = String(req.headers['content-type'] || '').toLowerCase();
+    if (ct.startsWith('application/pdf') || ct.startsWith('application/octet-stream')) {
+      next();
+      return;
+    }
+    express.json({ limit: '110mb' })(req, res, next);
+  });
   app.use(express.json({ limit: '6mb' }));
 
   const attachUser = (req: AuthedRequest, _res: Response, next: NextFunction): void => {
@@ -1924,35 +1938,108 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
     }
   });
 
-  // --- PDF Upload Quote, Progressive Ingestion & SSE Events ---
+  // --- PDF Upload Quote (Streaming Binary or JSON), Whole-Book Ingestion & SSE Events ---
+
+  const readRawStreamBuffer = (req: Request, maxBytes: number): Promise<Buffer> =>
+    new Promise((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      let aborted = false;
+      req.on('data', (chunk: Buffer) => {
+        if (aborted) return;
+        total += chunk.byteLength;
+        if (total > maxBytes) {
+          aborted = true;
+          reject(new Error(`PDF exceeds the ${Math.round(maxBytes / 1024 / 1024)} MB upload limit.`));
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on('end', () => {
+        if (!aborted) resolve(Buffer.concat(chunks, total));
+      });
+      req.on('error', (err) => {
+        if (!aborted) reject(err);
+      });
+    });
 
   app.post('/api/v1/ingest/quote', requireAuth, async (req: AuthedRequest, res: Response) => {
     try {
       const user = req.user!;
-      const workspaceId = clampString(req.body?.workspaceId, 100);
-      const title = clampString(req.body?.title, 140, 'Uploaded PDF') || 'Uploaded PDF';
-      const pdfBase64 = String(req.body?.pdfBase64 || '');
-      if (!workspaceId || !pdfBase64) {
-        res.status(400).json({ error: 'workspaceId and pdfBase64 are required.' });
+      const ct = String(req.headers['content-type'] || '').toLowerCase();
+      const isBinary = ct.startsWith('application/pdf') || ct.startsWith('application/octet-stream');
+
+      const workspaceId = clampString(
+        isBinary ? req.query.workspaceId || req.headers['x-workspace-id'] : req.body?.workspaceId,
+        100
+      );
+      const title =
+        clampString(
+          isBinary ? req.query.title || req.headers['x-document-title'] : req.body?.title,
+          140,
+          'Uploaded PDF'
+        ) || 'Uploaded PDF';
+      const mcqDensity = normalizeMcqDensity(
+        isBinary ? req.query.density || req.headers['x-mcq-density'] : req.body?.mcqDensity
+      );
+
+      if (!workspaceId) {
+        res.status(400).json({ error: 'workspaceId is required.' });
         return;
       }
-      const wsOwner = db.prepare('SELECT user_id FROM workspaces WHERE id = ?').get(workspaceId) as { user_id: string } | undefined;
+      const wsOwner = db.prepare('SELECT user_id FROM workspaces WHERE id = ?').get(workspaceId) as
+        | { user_id: string }
+        | undefined;
       if (!wsOwner || wsOwner.user_id !== user.id) {
         res.status(403).json({ error: 'Workspace not found or access denied.' });
         return;
       }
 
-      const rawBuffer = Buffer.from(pdfBase64.replace(/^data:application\/pdf;base64,/, ''), 'base64');
+      let rawBuffer: Buffer;
+      if (isBinary) {
+        rawBuffer = await readRawStreamBuffer(req, MAX_PDF_BYTES);
+      } else {
+        const pdfBase64 = String(req.body?.pdfBase64 || '');
+        if (!pdfBase64) {
+          res.status(400).json({ error: 'PDF file stream or pdfBase64 payload is required.' });
+          return;
+        }
+        rawBuffer = Buffer.from(pdfBase64.replace(/^data:application\/pdf;base64,/, ''), 'base64');
+      }
+
       if (!isValidPdfMagic(rawBuffer) || rawBuffer.byteLength > MAX_PDF_BYTES) {
         res.status(400).json({ error: 'Upload must be a valid PDF within the allowed size limit.' });
         return;
       }
 
       const inspected = await inspectPdfBuffer(rawBuffer, title);
+      const cfg = getPipelineConfig();
+      const docId = `doc-${crypto.randomUUID().slice(0, 12)}`;
+
+      // Cheap light-model TOC fallback on first ~15 pages when PDF bookmarks are missing/degenerate
+      let chapters = inspected.chapters;
+      let tocSource = inspected.tocSource;
+      if (inspected.needsTocFallback) {
+        const llmChapters = await detectTocViaLightLlm({
+          db,
+          gemini,
+          config: cfg,
+          documentId: docId,
+          pageTexts: inspected.pageTexts,
+          pageCount: inspected.pageCount,
+          fallbackTitle: title,
+        });
+        if (llmChapters && llmChapters.length >= 2) {
+          chapters = llmChapters;
+          tocSource = 'llm_fallback';
+        }
+      }
+
       const stored = await objectStore.put('pdfs', 'pdf', rawBuffer);
       const assetId = `ast-${crypto.randomUUID()}`;
-      const docId = `doc-${crypto.randomUUID().slice(0, 12)}`;
       const ts = nowIso();
+      const selectedQuote = computeWholeBookQuoteCredits(inspected.pageCount, mcqDensity, cfg);
 
       // Single short transaction writing source_documents + batched page_artifacts (NOT in sync_changelog)
       db.exec('BEGIN IMMEDIATE');
@@ -1963,9 +2050,27 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
         ).run(assetId, user.id, stored.storageBackend, stored.objectKey, stored.byteSize, stored.sha256, ts);
 
         db.prepare(
-          `INSERT INTO source_documents (id, user_id, workspace_id, asset_id, title, page_count, toc_json, status, created_at_utc, updated_at_utc)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'quoted', ?, ?)`
-        ).run(docId, user.id, workspaceId, assetId, title, inspected.pageCount, JSON.stringify(inspected.chapters), ts, ts);
+          `INSERT INTO source_documents (
+             id, user_id, workspace_id, asset_id, title, page_count, toc_json, status,
+             mcq_density, density_multiplier, prompt_version, provider, toc_source,
+             created_at_utc, updated_at_utc
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'quoted', ?, ?, ?, ?, ?, ?, ?)`
+        ).run(
+          docId,
+          user.id,
+          workspaceId,
+          assetId,
+          title,
+          inspected.pageCount,
+          JSON.stringify(chapters),
+          mcqDensity,
+          selectedQuote.densityMultiplier,
+          cfg.promptVersion,
+          cfg.provider,
+          tocSource,
+          ts,
+          ts
+        );
 
         const insPage = db.prepare(
           `INSERT INTO page_artifacts (document_id, page_num, text_content, needs_vision, figures_json)
@@ -1974,7 +2079,9 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
         for (let i = 0; i < inspected.pageTexts.length; i++) {
           const text = inspected.pageTexts[i] || '';
           const needsVision =
-            inspected.isScannedLikely || /\b(figure|fig\.|table|diagram|graph|plot|equation)\b/i.test(text) || text.length < 160
+            inspected.isScannedLikely ||
+            /\b(figure|fig\.|table|diagram|graph|plot|equation)\b/i.test(text) ||
+            text.length < 160
               ? 1
               : 0;
           insPage.run(docId, i + 1, text.slice(0, 12_000), needsVision);
@@ -1988,8 +2095,14 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       const bal = billing.ensureBalanceRow(user.id);
       const ip = String(req.headers['x-forwarded-for'] || req.ip || 'unknown');
       const trial = billing.canUseTrial(user.id, user.email, user.emailVerifiedAt, ip, mailer.configured);
-      const ch1 = inspected.chapters[0];
+      const ch1 = chapters[0];
       const ch1Pages = ch1 ? ch1.pageEnd - ch1.pageStart + 1 : inspected.pageCount;
+
+      const densityQuotes = {
+        50: computeWholeBookQuoteCredits(inspected.pageCount, 50, cfg).creditsRequired,
+        100: computeWholeBookQuoteCredits(inspected.pageCount, 100, cfg).creditsRequired,
+        150: computeWholeBookQuoteCredits(inspected.pageCount, 150, cfg).creditsRequired,
+      };
 
       res.status(201).json({
         documentId: docId,
@@ -1997,12 +2110,19 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
         pageCount: inspected.pageCount,
         estimatedVisionPages: inspected.estimatedVisionPages,
         isScannedLikely: inspected.isScannedLikely,
-        chapters: inspected.chapters,
-        creditsRequired: inspected.pageCount,
+        tocSource,
+        chapters,
+        mcqDensity,
+        densityMultiplier: selectedQuote.densityMultiplier,
+        baseRateCreditsPerPage: selectedQuote.baseRateCreditsPerPage,
+        densityQuotes,
+        estimatedMcqs: chapters.length * mcqDensity,
+        creditsRequired: selectedQuote.creditsRequired,
         balanceCredits: bal.balanceMicros / MICROS_PER_CREDIT,
-        trialEligible: trial.eligible,
+        trialEnabled: cfg.enableCh1Trial,
+        trialEligible: cfg.enableCh1Trial && trial.eligible,
         trialPageCap: TRIAL_PAGE_CAP,
-        trialCoversChapter1: trial.eligible && ch1Pages <= TRIAL_PAGE_CAP,
+        trialCoversChapter1: cfg.enableCh1Trial && trial.eligible && ch1Pages <= TRIAL_PAGE_CAP,
         trialCh1Pages: ch1Pages,
       });
     } catch (err) {
@@ -2013,8 +2133,10 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
   app.post('/api/v1/ingest/start', requireAuth, (req: AuthedRequest, res: Response) => {
     const user = req.user!;
     const documentId = clampString(req.body?.documentId, 100);
-    const useTrial = Boolean(req.body?.useTrial);
-    const onlyChapter1 = Boolean(req.body?.onlyChapter1);
+    const cfg = getPipelineConfig();
+    const useTrial = Boolean(req.body?.useTrial) && cfg.enableCh1Trial;
+    const onlyChapter1 = Boolean(req.body?.onlyChapter1) && cfg.enableCh1Trial;
+    const mcqDensity = normalizeMcqDensity(req.body?.mcqDensity);
 
     const doc = db
       .prepare('SELECT * FROM source_documents WHERE id = ? AND user_id = ?')
@@ -2024,13 +2146,21 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       return;
     }
 
-    const chapters = safeJsonParse<Array<{ index: number; title: string; pageStart: number; pageEnd: number }>>(
-      doc.toc_json as string,
-      []
-    );
+    const chapters = safeJsonParse<
+      Array<{ index: number; chapterId?: string; title: string; pageStart: number; pageEnd: number }>
+    >(doc.toc_json as string, []);
     const targetChapters = onlyChapter1 ? chapters.slice(0, 1) : chapters;
     if (!targetChapters.length) {
       res.status(400).json({ error: 'No chapters found for ingestion.' });
+      return;
+    }
+
+    // Reject duplicate starts cleanly
+    const existingJobs = db
+      .prepare('SELECT COUNT(*) AS cnt FROM ingestion_jobs WHERE document_id = ?')
+      .get(documentId) as { cnt: number };
+    if (Number(existingJobs.cnt) > 0) {
+      res.status(409).json({ error: 'Ingestion has already started for this document.' });
       return;
     }
 
@@ -2054,10 +2184,15 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       }
 
       const billablePages = Math.max(0, totalRequestedPages - trialGrantedPages);
-      if (billablePages > 0) {
+      const quote =
+        billablePages > 0
+          ? computeWholeBookQuoteCredits(billablePages, mcqDensity, cfg)
+          : { creditsRequired: 0, densityMultiplier: cfg.densityMultipliers[mcqDensity], baseRateCreditsPerPage: cfg.baseRateCreditsPerPage };
+
+      if (quote.creditsRequired > 0) {
         billing.reserveCredits({
           userId: user.id,
-          costMicros: billablePages * MICROS_PER_CREDIT,
+          costMicros: quote.creditsRequired * MICROS_PER_CREDIT,
           reason: 'pdf_reserve',
           refType: 'document',
           refId: documentId,
@@ -2065,34 +2200,59 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
         });
       }
 
-      const ts = nowIso();
+      // Distribute whole-book reserved credits proportionally across billable chapters
+      // so sum(chapter.credits_reserved) === quote.creditsRequired exactly.
       let trialRemaining = trialGrantedPages;
+      const chBillable = targetChapters.map((ch) => {
+        const chPages = Math.max(1, ch.pageEnd - ch.pageStart + 1);
+        const covered = Math.min(chPages, trialRemaining);
+        trialRemaining -= covered;
+        return Math.max(0, chPages - covered);
+      });
+      const sumBillablePages = chBillable.reduce((a, b) => a + b, 0);
+      let allocated = 0;
+      const chapterCredits = chBillable.map((pages, i) => {
+        if (quote.creditsRequired === 0 || sumBillablePages === 0 || pages === 0) return 0;
+        const isLastBillable = i === chBillable.length - 1 || chBillable.slice(i + 1).every((p) => p === 0);
+        if (isLastBillable) return Math.max(0, quote.creditsRequired - allocated);
+        const share = Math.round((pages / sumBillablePages) * quote.creditsRequired);
+        allocated += share;
+        return share;
+      });
+
+      const ts = nowIso();
       db.exec('BEGIN IMMEDIATE');
       try {
+        db.prepare(
+          `UPDATE source_documents
+           SET mcq_density = ?, density_multiplier = ?, prompt_version = ?, provider = ?, status = 'queued', updated_at_utc = ?
+           WHERE id = ?`
+        ).run(mcqDensity, quote.densityMultiplier, cfg.promptVersion, cfg.provider, ts, documentId);
+
         const insJob = db.prepare(
-          `INSERT INTO ingestion_jobs (id, document_id, user_id, chapter_index, chapter_title, page_start, page_end, stage, priority, progress_pct, credits_reserved, credits_committed, attempts, created_at_utc, updated_at_utc)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, 0, ?, 0, 0, ?, ?)`
+          `INSERT INTO ingestion_jobs (
+             id, document_id, user_id, chapter_index, chapter_id, chapter_title, page_start, page_end,
+             stage, priority, progress_pct, target_mcq_count, credits_reserved, credits_committed,
+             attempts, created_at_utc, updated_at_utc
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, 0, ?, ?, 0, 0, ?, ?)`
         );
-        for (const ch of targetChapters) {
-          const chPages = ch.pageEnd - ch.pageStart + 1;
-          const coveredByTrial = Math.min(chPages, trialRemaining);
-          trialRemaining -= coveredByTrial;
-          const reservedCredits = Math.max(0, chPages - coveredByTrial);
+        targetChapters.forEach((ch, idx) => {
           insJob.run(
             `job-${crypto.randomUUID().slice(0, 10)}`,
             documentId,
             user.id,
             ch.index,
+            ch.chapterId || `ch${String(ch.index + 1).padStart(2, '0')}`,
             ch.title,
             ch.pageStart,
             ch.pageEnd,
             ch.index === 0 ? 0 : 10 + ch.index, // Chapter 1 priority 0!
-            reservedCredits,
+            mcqDensity,
+            chapterCredits[idx],
             ts,
             ts
           );
-        }
-        db.prepare(`UPDATE source_documents SET status = 'queued', updated_at_utc = ? WHERE id = ?`).run(ts, documentId);
+        });
         db.exec('COMMIT');
       } catch (err) {
         db.exec('ROLLBACK');
@@ -2100,7 +2260,60 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       }
 
       ingestWorker.kick();
-      res.status(202).json({ ok: true, documentId, trialGrantedPages, queuedChapters: targetChapters.length });
+      res.status(202).json({
+        ok: true,
+        documentId,
+        mcqDensity,
+        creditsReserved: quote.creditsRequired,
+        trialGrantedPages,
+        queuedChapters: targetChapters.length,
+      });
+    } catch (err) {
+      const status = err instanceof BillingError ? err.status : 400;
+      res.status(status).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/v1/ingest/documents/:id/retry-chapter/:jobId', requireAuth, (req: AuthedRequest, res: Response) => {
+    const user = req.user!;
+    const docId = clampString(req.params.id, 100);
+    const jobId = clampString(req.params.jobId, 100);
+
+    const job = db
+      .prepare('SELECT * FROM ingestion_jobs WHERE id = ? AND document_id = ? AND user_id = ?')
+      .get(jobId, docId, user.id) as Record<string, unknown> | undefined;
+    if (!job) {
+      res.status(404).json({ error: 'Chapter job not found.' });
+      return;
+    }
+    if (String(job.stage) !== 'failed') {
+      res.status(409).json({ error: 'Only failed chapters can be retried.' });
+      return;
+    }
+
+    const refunded = Math.max(0, Number(job.credits_refunded) || 0);
+    const nextAttempt = Math.max(1, Number(job.attempts) || 1) + 1;
+    try {
+      if (refunded > 0) {
+        billing.reserveCredits({
+          userId: user.id,
+          costMicros: Math.round(refunded * MICROS_PER_CREDIT),
+          reason: 'pdf_reserve',
+          refType: 'job_retry',
+          refId: jobId,
+          idempotencyKey: `pdf_retry:${jobId}:a${nextAttempt}`,
+        });
+      }
+      const ts = nowIso();
+      db.prepare(
+        `UPDATE ingestion_jobs
+         SET stage = 'queued', progress_pct = 0, error_message = NULL, credits_refunded = 0,
+             heartbeat_at_utc = NULL, updated_at_utc = ?
+         WHERE id = ?`
+      ).run(ts, jobId);
+      db.prepare(`UPDATE source_documents SET status = 'processing', updated_at_utc = ? WHERE id = ?`).run(ts, docId);
+      ingestWorker.kick();
+      res.status(202).json({ ok: true, jobId, documentId: docId, reReservedCredits: refunded });
     } catch (err) {
       const status = err instanceof BillingError ? err.status : 400;
       res.status(status).json({ error: (err as Error).message });
@@ -2122,10 +2335,13 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
           title: String(d.title),
           pageCount: Number(d.page_count),
           status: String(d.status),
+          mcqDensity: Number(d.mcq_density || 100),
+          tocSource: String(d.toc_source || 'bookmarks'),
           toc: safeJsonParse(d.toc_json as string, []),
           jobs: jobs.map((j) => ({
             id: String(j.id),
             chapterIndex: Number(j.chapter_index),
+            chapterId: j.chapter_id ? String(j.chapter_id) : null,
             chapterTitle: String(j.chapter_title),
             pageStart: Number(j.page_start),
             pageEnd: Number(j.page_end),
@@ -2134,6 +2350,10 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
             errorMessage: j.error_message ? String(j.error_message) : null,
             creditsReserved: Number(j.credits_reserved),
             creditsCommitted: Number(j.credits_committed),
+            creditsRefunded: Number(j.credits_refunded || 0),
+            questionsCreated: Number(j.questions_created || 0),
+            cardsCreated: Number(j.cards_created || 0),
+            frqsCreated: Number(j.frqs_created || 0),
           })),
           createdAt: String(d.created_at_utc),
           updatedAt: String(d.updated_at_utc),
@@ -2144,7 +2364,9 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
 
   app.get('/api/v1/ingest/documents/:id/events', requireAuth, (req: AuthedRequest, res: Response) => {
     const docId = clampString(req.params.id, 100);
-    const doc = db.prepare('SELECT user_id FROM source_documents WHERE id = ?').get(docId) as { user_id: string } | undefined;
+    const doc = db.prepare('SELECT user_id FROM source_documents WHERE id = ?').get(docId) as
+      | { user_id: string }
+      | undefined;
     if (!doc || doc.user_id !== req.user!.id) {
       res.status(404).json({ error: 'Document not found.' });
       return;
@@ -2177,15 +2399,80 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       return;
     }
     const page = db
-      .prepare('SELECT page_num, text_content, figures_json FROM page_artifacts WHERE document_id = ? AND page_num = ?')
-      .get(docId, pageNum) as { page_num: number; text_content: string; figures_json: string } | undefined;
+      .prepare(
+        `SELECT page_num, text_content, figures_json, webp_asset_id, page_width, page_height
+         FROM page_artifacts WHERE document_id = ? AND page_num = ?`
+      )
+      .get(docId, pageNum) as
+      | {
+          page_num: number;
+          text_content: string;
+          figures_json: string;
+          webp_asset_id: string | null;
+          page_width: number | null;
+          page_height: number | null;
+        }
+      | undefined;
     res.json({
       documentId: docId,
       title: doc.title,
       pdfUrl: `/api/v1/assets/${doc.asset_id}`,
+      webpUrl: page?.webp_asset_id ? `/api/v1/assets/${page.webp_asset_id}` : null,
+      pageWidth: page?.page_width ?? null,
+      pageHeight: page?.page_height ?? null,
       pageNum,
       excerpt: page?.text_content?.slice(0, 1200) || '',
       figures: page ? safeJsonParse(page.figures_json, []) : [],
+    });
+  });
+
+  app.get('/api/v1/admin/ingest/telemetry', requireAdmin, (req: AuthedRequest, res: Response) => {
+    const docFilter = clampString(req.query.documentId, 100);
+    const rows = docFilter
+      ? (db
+          .prepare(
+            `SELECT model_id, stage, COUNT(*) AS calls,
+                    SUM(prompt_tokens) AS prompt_tokens,
+                    SUM(completion_tokens) AS completion_tokens,
+                    SUM(reasoning_tokens) AS reasoning_tokens,
+                    SUM(image_count) AS image_count,
+                    SUM(estimated_cost_usd) AS estimated_cost_usd,
+                    AVG(latency_ms) AS avg_latency_ms,
+                    SUM(CASE WHEN finish_reason = 'length' THEN 1 ELSE 0 END) AS length_splits,
+                    SUM(CASE WHEN error_summary IS NOT NULL THEN 1 ELSE 0 END) AS error_count
+             FROM llm_telemetry WHERE document_id = ?
+             GROUP BY model_id, stage ORDER BY stage ASC`
+          )
+          .all(docFilter) as Array<Record<string, unknown>>)
+      : (db
+          .prepare(
+            `SELECT model_id, stage, COUNT(*) AS calls,
+                    SUM(prompt_tokens) AS prompt_tokens,
+                    SUM(completion_tokens) AS completion_tokens,
+                    SUM(reasoning_tokens) AS reasoning_tokens,
+                    SUM(image_count) AS image_count,
+                    SUM(estimated_cost_usd) AS estimated_cost_usd,
+                    AVG(latency_ms) AS avg_latency_ms,
+                    SUM(CASE WHEN finish_reason = 'length' THEN 1 ELSE 0 END) AS length_splits,
+                    SUM(CASE WHEN error_summary IS NOT NULL THEN 1 ELSE 0 END) AS error_count
+             FROM llm_telemetry
+             GROUP BY model_id, stage ORDER BY stage ASC`
+          )
+          .all() as Array<Record<string, unknown>>);
+    res.json({
+      summary: rows.map((r) => ({
+        modelId: String(r.model_id),
+        stage: String(r.stage),
+        calls: Number(r.calls || 0),
+        promptTokens: Number(r.prompt_tokens || 0),
+        completionTokens: Number(r.completion_tokens || 0),
+        reasoningTokens: Number(r.reasoning_tokens || 0),
+        imageCount: Number(r.image_count || 0),
+        estimatedCostUsd: Number(Number(r.estimated_cost_usd || 0).toFixed(6)),
+        avgLatencyMs: Math.round(Number(r.avg_latency_ms || 0)),
+        lengthSplits: Number(r.length_splits || 0),
+        errorCount: Number(r.error_count || 0),
+      })),
     });
   });
 

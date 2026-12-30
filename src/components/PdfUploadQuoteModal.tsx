@@ -1,31 +1,49 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, FileUp, Loader2, Sparkles } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  FileUp,
+  Loader2,
+  RotateCcw,
+  Sparkles,
+} from 'lucide-react';
 import { useOsmosis } from '../context/OsmosisContext';
 import { api } from '../core/storage';
-import type { PdfQuoteResponse, SourceDocumentSummary } from '../core/types';
+import type { McqDensityOption, PdfQuoteResponse, SourceDocumentSummary } from '../core/types';
 import { useToast } from './ui/ToastProvider';
 import { Modal } from './ui/Modal';
 
 interface JobProgressItem {
+  id?: string;
   chapterIndex: number;
   title: string;
   stage: string;
   progressPct: number;
   errorMessage?: string | null;
+  questionsCreated?: number;
+  cardsCreated?: number;
+  frqsCreated?: number;
+  creditsRefunded?: number;
 }
 
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const s = String(reader.result || '');
-      const idx = s.indexOf(',');
-      resolve(idx >= 0 ? s.slice(idx + 1) : s);
-    };
-    reader.onerror = () => reject(new Error('Failed to read PDF file.'));
-    reader.readAsDataURL(file);
-  });
-}
+const STAGE_LABELS: Record<string, string> = {
+  queued: 'Queued',
+  render_index: 'Rendering pages',
+  topic_lock: 'Locking topics',
+  pass1_generate: 'Generating Q&A',
+  pass2_foils: 'Building distractors',
+  verify_hydrate: 'Verifying citations',
+  done: 'Done',
+  failed: 'Failed',
+};
+
+const DENSITY_OPTIONS: Array<{ value: McqDensityOption; label: string; hint: string }> = [
+  { value: 50, label: '50', hint: 'Light review' },
+  { value: 100, label: '100', hint: 'Standard (default)' },
+  { value: 150, label: '150', hint: 'Exam deep dive' },
+];
 
 export function PdfUploadQuoteModal() {
   const {
@@ -35,12 +53,19 @@ export function PdfUploadQuoteModal() {
     user,
     openAuthModal,
     setView,
+    syncNow,
   } = useOsmosis();
   const { pushToast } = useToast();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const lastDoneCountRef = useRef<number>(0);
+
+  const [uploadPct, setUploadPct] = useState<number>(0);
   const [quoting, setQuoting] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
+  const [density, setDensity] = useState<McqDensityOption>(100);
+  const [showOutline, setShowOutline] = useState(false);
   const [quote, setQuote] = useState<PdfQuoteResponse | null>(null);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
   const [progress, setProgress] = useState<JobProgressItem[]>([]);
@@ -54,8 +79,22 @@ export function PdfUploadQuoteModal() {
       setErrorMsg(null);
       setQuoting(false);
       setStarting(false);
+      setUploadPct(0);
+      setShowOutline(false);
+      setDensity(100);
+      lastDoneCountRef.current = 0;
     }
   }, [pdfUploadOpen]);
+
+  // Trigger a clean delta sync when a chapter newly completes so artifacts appear immediately
+  useEffect(() => {
+    if (!activeDocId) return;
+    const doneCount = progress.filter((j) => j.stage === 'done').length;
+    if (doneCount > lastDoneCountRef.current) {
+      lastDoneCountRef.current = doneCount;
+      void syncNow();
+    }
+  }, [progress, activeDocId, syncNow]);
 
   // Live SSE progress + graceful polling fallback
   useEffect(() => {
@@ -71,11 +110,16 @@ export function PdfUploadQuoteModal() {
         if (!doc || closed) return;
         setProgress(
           doc.jobs.map((j) => ({
+            id: j.id,
             chapterIndex: j.chapterIndex,
             title: j.chapterTitle,
             stage: j.stage,
             progressPct: j.progressPct,
             errorMessage: j.errorMessage,
+            questionsCreated: j.questionsCreated,
+            cardsCreated: j.cardsCreated,
+            frqsCreated: j.frqsCreated,
+            creditsRefunded: j.creditsRefunded,
           }))
         );
       } catch {
@@ -93,15 +137,30 @@ export function PdfUploadQuoteModal() {
       es.onmessage = (e) => {
         try {
           const ev = JSON.parse(e.data) as {
+            jobId?: string;
             chapterIndex: number;
             stage: string;
             progressPct: number;
             errorMessage?: string | null;
+            questionsCreated?: number;
+            cardsCreated?: number;
+            frqsCreated?: number;
+            creditsRefunded?: number;
           };
           setProgress((prev) =>
             prev.map((j) =>
               j.chapterIndex === ev.chapterIndex
-                ? { ...j, stage: ev.stage, progressPct: ev.progressPct, errorMessage: ev.errorMessage }
+                ? {
+                    ...j,
+                    id: ev.jobId || j.id,
+                    stage: ev.stage,
+                    progressPct: ev.progressPct,
+                    errorMessage: ev.errorMessage,
+                    questionsCreated: ev.questionsCreated ?? j.questionsCreated,
+                    cardsCreated: ev.cardsCreated ?? j.cardsCreated,
+                    frqsCreated: ev.frqsCreated ?? j.frqsCreated,
+                    creditsRefunded: ev.creditsRefunded ?? j.creditsRefunded,
+                  }
                 : j
             )
           );
@@ -134,16 +193,20 @@ export function PdfUploadQuoteModal() {
       return;
     }
     setQuoting(true);
+    setUploadPct(0);
     setErrorMsg(null);
     setQuote(null);
     try {
-      const pdfBase64 = await fileToBase64(file);
-      const q = await api.quotePdf({
+      const q = await api.quotePdfFile(file, {
         workspaceId: activeWorkspace.id,
         title: file.name.replace(/\.pdf$/i, ''),
-        pdfBase64,
+        mcqDensity: density,
+        onProgress: setUploadPct,
       });
       setQuote(q);
+      if (q.mcqDensity === 50 || q.mcqDensity === 100 || q.mcqDensity === 150) {
+        setDensity(q.mcqDensity);
+      }
     } catch (err) {
       setErrorMsg((err as Error).message || 'Could not inspect PDF.');
     } finally {
@@ -151,13 +214,17 @@ export function PdfUploadQuoteModal() {
     }
   };
 
-  const handleStart = async (opts: { useTrial?: boolean; onlyChapter1?: boolean }) => {
+  const activeCreditsRequired = quote?.densityQuotes?.[density] ?? quote?.creditsRequired ?? 0;
+  const activeEstimatedMcqs = quote ? quote.chapters.length * density : 0;
+
+  const handleStart = async (opts: { useTrial?: boolean; onlyChapter1?: boolean } = {}) => {
     if (!quote) return;
     setStarting(true);
     setErrorMsg(null);
     try {
       const res = await api.startIngestion({
         documentId: quote.documentId,
+        mcqDensity: density,
         useTrial: opts.useTrial,
         onlyChapter1: opts.onlyChapter1,
       });
@@ -175,7 +242,7 @@ export function PdfUploadQuoteModal() {
       pushToast(
         opts.useTrial
           ? `Free Chapter-1 trial started (${res.trialGrantedPages} pages covered).`
-          : `Queued ${res.queuedChapters} chapter(s) for ingestion.`,
+          : `Queued ${res.queuedChapters} chapter${res.queuedChapters === 1 ? '' : 's'} for generation.`,
         'success'
       );
     } catch (err) {
@@ -185,18 +252,43 @@ export function PdfUploadQuoteModal() {
     }
   };
 
+  const handleRetryChapter = async (jobId: string) => {
+    if (!activeDocId) return;
+    setRetryingJobId(jobId);
+    try {
+      await api.retryChapter(activeDocId, jobId);
+      setProgress((prev) =>
+        prev.map((j) =>
+          j.id === jobId ? { ...j, stage: 'queued', progressPct: 0, errorMessage: null } : j
+        )
+      );
+      pushToast('Chapter re-queued from last saved stage.', 'success');
+    } catch (err) {
+      pushToast((err as Error).message || 'Could not retry chapter.', 'error');
+    } finally {
+      setRetryingJobId(null);
+    }
+  };
+
+  const tocLabel =
+    quote?.tocSource === 'bookmarks'
+      ? 'Split from PDF bookmarks'
+      : quote?.tocSource === 'llm_fallback'
+      ? 'Split from contents pages'
+      : 'Split into even chapter spans';
+
   return (
     <Modal
       open={pdfUploadOpen}
       onClose={closePdfUpload}
-      title="Upload PDF for AI ingestion"
-      description="Inspect page count, chapter plan, and exact credit cost before committing a single credit."
+      title="Upload textbook PDF"
+      description="Inspect chapters, pick MCQ density per chapter, and confirm the whole-book quote before reserving credits."
       size="md"
     >
       {!user ? (
         <div className="space-y-4 py-4 text-center">
           <p className="text-sm text-[var(--text-secondary)]">
-            Sign in to run server-side PDF extraction and claim your one-time free Chapter-1 trial.
+            Sign in to process textbook PDFs chapter by chapter into Key Point Cards, MCQs, and FRQs.
           </p>
           <button
             type="button"
@@ -211,42 +303,73 @@ export function PdfUploadQuoteModal() {
         </div>
       ) : activeDocId ? (
         <div className="space-y-4">
-          <div className="text-sm font-medium text-[var(--text-primary)]">
-            Live ingestion progress
+          <div className="flex items-baseline justify-between gap-2">
+            <div className="text-sm font-medium text-[var(--text-primary)]">
+              Whole-book progress
+            </div>
+            <div className="font-mono text-xs text-[var(--text-muted)] tabular-nums">
+              {progress.filter((j) => j.stage === 'done').length} / {progress.length} chapters done
+            </div>
           </div>
-          <div className="space-y-2.5">
-            {progress.map((job) => (
-              <div
-                key={job.chapterIndex}
-                className="rounded-xl border border-[var(--glass-line)] bg-[var(--bg-subtle)]/35 p-3 space-y-2"
-              >
-                <div className="flex items-center justify-between gap-3 text-xs">
-                  <span className="truncate font-medium text-[var(--text-primary)]">{job.title}</span>
-                  <span className="inline-flex items-center gap-1.5 font-mono uppercase text-[var(--text-muted)] shrink-0">
-                    {job.stage === 'done' && (
-                      <CheckCircle2 className="h-3.5 w-3.5 text-[var(--state-mastered)]" />
+          <div className="max-h-80 space-y-2.5 overflow-y-auto pr-1">
+            {progress.map((job) => {
+              const stageLabel = STAGE_LABELS[job.stage] || job.stage;
+              return (
+                <div
+                  key={job.chapterIndex}
+                  className="border border-[var(--border-base)] bg-[var(--bg-subtle)]/35 p-3 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-3 text-xs">
+                    <span className="truncate font-medium text-[var(--text-primary)]">
+                      {job.title}
+                    </span>
+                    <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[var(--text-muted)] tabular-nums">
+                      {job.stage === 'done' && (
+                        <CheckCircle2 className="h-3.5 w-3.5 text-[var(--state-mastered)]" />
+                      )}
+                      {job.stage !== 'done' && job.stage !== 'failed' && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
+                      {stageLabel} · {job.progressPct}%
+                    </span>
+                  </div>
+                  <div className="h-1.5 overflow-hidden border border-[var(--border-base)] bg-[var(--bg-canvas)]">
+                    <div
+                      className="h-full bg-[var(--accent)] transition-all duration-300"
+                      style={{ width: `${Math.max(0, Math.min(100, job.progressPct))}%` }}
+                    />
+                  </div>
+                  {job.stage === 'done' &&
+                    (job.questionsCreated || job.cardsCreated || job.frqsCreated) && (
+                      <div className="text-[11px] font-mono text-[var(--text-muted)]">
+                        {job.questionsCreated || 0} MCQs · {job.cardsCreated || 0} cards ·{' '}
+                        {job.frqsCreated || 0} FRQs
+                      </div>
                     )}
-                    {job.stage !== 'done' && job.stage !== 'failed' && (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    )}
-                    {job.stage} · {job.progressPct}%
-                  </span>
+                  {job.errorMessage && (
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs text-[var(--state-due)]">{job.errorMessage}</p>
+                      {job.stage === 'failed' && job.id && (
+                        <button
+                          type="button"
+                          disabled={retryingJobId === job.id}
+                          onClick={() => void handleRetryChapter(job.id!)}
+                          className="glass-button inline-flex shrink-0 items-center gap-1 px-2.5 py-1 text-[11px]"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          {retryingJobId === job.id ? 'Retrying...' : 'Retry'}
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
-                <div className="h-1.5 overflow-hidden border border-[var(--border-base)] bg-[var(--bg-canvas)]">
-                  <div
-                    className="h-full bg-[var(--accent)] transition-all duration-300"
-                    style={{ width: `${Math.max(0, Math.min(100, job.progressPct))}%` }}
-                  />
-                </div>
-                {job.errorMessage && (
-                  <p className="text-xs text-[var(--state-due)]">{job.errorMessage}</p>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
-          <div className="flex justify-end">
-            <button type="button" onClick={closePdfUpload} className="glass-button px-4 py-2 text-sm">
-              Close (continues in background)
+          <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+            <span>Chapter 1 runs first so you can begin studying while later chapters finish.</span>
+            <button type="button" onClick={closePdfUpload} className="glass-button shrink-0 px-4 py-2 text-sm">
+              Close
             </button>
           </div>
         </div>
@@ -262,7 +385,7 @@ export function PdfUploadQuoteModal() {
                 fileInputRef.current?.click();
               }
             }}
-            className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-[var(--glass-line-hover)] bg-[var(--bg-subtle)]/25 p-8 text-center transition-colors hover:bg-[var(--bg-subtle)]/50"
+            className="flex cursor-pointer flex-col items-center justify-center gap-2 border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)]/25 p-7 text-center transition-colors hover:bg-[var(--bg-subtle)]/50"
           >
             <input
               ref={fileInputRef}
@@ -272,57 +395,139 @@ export function PdfUploadQuoteModal() {
               className="hidden"
             />
             {quoting ? (
-              <>
-                <Loader2 className="h-6 w-6 animate-spin text-[var(--stripe-accent)]" />
-                <div className="text-sm text-[var(--text-secondary)]">Inspecting pages &amp; chapters...</div>
-              </>
+              <div className="w-full max-w-xs space-y-2">
+                <Loader2 className="mx-auto h-5 w-5 animate-spin text-[var(--accent)]" />
+                <div className="text-sm text-[var(--text-secondary)]">
+                  {uploadPct < 100
+                    ? `Uploading textbook · ${uploadPct}%`
+                    : 'Inspecting chapters and pages...'}
+                </div>
+                <div className="h-1.5 overflow-hidden border border-[var(--border-base)] bg-[var(--bg-canvas)]">
+                  <div
+                    className="h-full bg-[var(--accent)] transition-all duration-150"
+                    style={{ width: `${uploadPct}%` }}
+                  />
+                </div>
+              </div>
             ) : (
               <>
                 <FileUp className="h-6 w-6 text-[var(--text-muted)]" />
                 <div className="text-sm font-medium text-[var(--text-primary)]">
-                  Select a textbook PDF
+                  {quote ? quote.title : 'Select a textbook PDF (up to 850 pages)'}
                 </div>
                 <div className="text-xs text-[var(--text-muted)]">
-                  Unencrypted PDFs only · BYO JSON import stays 100% free
+                  Unencrypted PDFs · BYO JSON import stays free
                 </div>
               </>
             )}
           </div>
 
           {errorMsg && (
-            <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-[var(--state-due)]">
+            <div className="border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-[var(--state-due)]">
               {errorMsg}
             </div>
           )}
 
           {quote && (
             <div className="space-y-4">
-              <div className="grid grid-cols-3 gap-2 rounded-xl border border-[var(--glass-line)] bg-[var(--bg-subtle)]/35 p-3 text-center">
+              {/* Density selector (questions per chapter) */}
+              <div className="space-y-2">
+                <div className="flex items-baseline justify-between gap-2 text-xs">
+                  <span className="font-medium text-[var(--text-primary)]">
+                    MCQ target density per chapter
+                  </span>
+                  <span className="text-[var(--text-muted)]">
+                    {DENSITY_OPTIONS.find((o) => o.value === density)?.hint}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1 border border-[var(--border-base)] bg-[var(--bg-canvas)] p-1">
+                  {DENSITY_OPTIONS.map((opt) => {
+                    const active = density === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setDensity(opt.value)}
+                        className={`px-3 py-2 text-xs font-medium transition-colors ${
+                          active
+                            ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <span className="font-mono">{opt.label}</span> MCQs / ch
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Unboxed summary row */}
+              <div className="grid grid-cols-4 gap-2 border border-[var(--border-base)] bg-[var(--bg-subtle)]/35 p-3 text-center">
                 <div>
-                  <div className="font-mono text-lg font-semibold tabular-nums text-[var(--text-primary)]">
+                  <div className="font-mono text-base font-semibold tabular-nums text-[var(--text-primary)]">
                     {quote.pageCount}
                   </div>
                   <div className="text-[11px] text-[var(--text-muted)]">Pages</div>
                 </div>
                 <div>
-                  <div className="font-mono text-lg font-semibold tabular-nums text-[var(--text-primary)]">
+                  <div className="font-mono text-base font-semibold tabular-nums text-[var(--text-primary)]">
                     {quote.chapters.length}
                   </div>
                   <div className="text-[11px] text-[var(--text-muted)]">Chapters</div>
                 </div>
                 <div>
-                  <div className="font-mono text-lg font-semibold tabular-nums text-[var(--text-primary)]">
-                    {quote.creditsRequired}
+                  <div className="font-mono text-base font-semibold tabular-nums text-[var(--text-primary)]">
+                    ~{activeEstimatedMcqs}
                   </div>
-                  <div className="text-[11px] text-[var(--text-muted)]">Credits est.</div>
+                  <div className="text-[11px] text-[var(--text-muted)]">Est. MCQs</div>
+                </div>
+                <div>
+                  <div className="font-mono text-base font-semibold tabular-nums text-[var(--text-primary)]">
+                    {activeCreditsRequired}
+                  </div>
+                  <div className="text-[11px] text-[var(--text-muted)]">Credits</div>
                 </div>
               </div>
 
+              {/* Collapsible detected chapter outline */}
+              <div className="border border-[var(--border-base)] bg-[var(--bg-canvas)]/50">
+                <button
+                  type="button"
+                  onClick={() => setShowOutline((v) => !v)}
+                  className="flex w-full items-center justify-between px-3 py-2 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <span>
+                    {tocLabel} · {quote.chapters.length} chapters
+                  </span>
+                  {showOutline ? (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  )}
+                </button>
+                {showOutline && (
+                  <div className="max-h-40 divide-y divide-[var(--border-hairline)] overflow-y-auto border-t border-[var(--border-base)] px-3 py-1">
+                    {quote.chapters.map((ch) => (
+                      <div
+                        key={ch.index}
+                        className="flex items-center justify-between gap-3 py-1.5 text-xs"
+                      >
+                        <span className="truncate text-[var(--text-secondary)]">{ch.title}</span>
+                        <span className="shrink-0 font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+                          p. {ch.pageStart}–{ch.pageEnd}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               {quote.isScannedLikely && (
-                <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+                <div className="flex items-start gap-2.5 border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                   <span>
-                    This PDF looks scanned or image-heavy ({quote.estimatedVisionPages} vision pages). Failed jobs refund only unprocessed pages.
+                    Image-heavy or scanned PDF detected ({quote.estimatedVisionPages} vision pages).
+                    Every page is rendered cleanly for vision reading, and incomplete chapters refund automatically.
                   </span>
                 </div>
               )}
@@ -334,38 +539,29 @@ export function PdfUploadQuoteModal() {
                 </span>
               </div>
 
-              {quote.trialEligible && (
-                <div className="rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] p-3 text-xs text-[var(--text-secondary)]">
-                  One-time Free Chapter-1 Trial eligible (covers up to{' '}
-                  <span className="font-mono text-[var(--text-primary)]">{quote.trialPageCap} pages</span>
-                  {quote.trialCh1Pages > quote.trialPageCap
-                    ? `; remaining ${quote.trialCh1Pages - quote.trialPageCap} pages billed`
-                    : ''}
-                  ).
-                </div>
-              )}
-
               <div className="flex flex-wrap items-center justify-end gap-2">
-                {quote.trialEligible && (
+                {quote.trialEnabled && quote.trialEligible && (
                   <button
                     type="button"
                     disabled={starting}
                     onClick={() => void handleStart({ useTrial: true, onlyChapter1: true })}
-                    className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm disabled:opacity-50"
+                    className="glass-button inline-flex items-center gap-2 px-4 py-2 text-sm disabled:opacity-50"
                   >
                     <Sparkles className="h-4 w-4" />
-                    {starting ? 'Starting...' : 'Start Chapter 1 (Free trial)'}
+                    Try Chapter 1 free
                   </button>
                 )}
 
-                {quote.balanceCredits >= quote.creditsRequired ? (
+                {quote.balanceCredits >= activeCreditsRequired ? (
                   <button
                     type="button"
                     disabled={starting}
-                    onClick={() => void handleStart({ useTrial: false, onlyChapter1: false })}
-                    className={`${quote.trialEligible ? 'glass-button' : 'btn-primary'} px-4 py-2 text-sm disabled:opacity-50`}
+                    onClick={() => void handleStart()}
+                    className="btn-primary px-4 py-2 text-sm disabled:opacity-50"
                   >
-                    {starting ? 'Starting...' : `Ingest all (${quote.creditsRequired} cr)`}
+                    {starting
+                      ? 'Reserving...'
+                      : `Start whole-book ingestion (${activeCreditsRequired} cr)`}
                   </button>
                 ) : (
                   <button
@@ -374,7 +570,7 @@ export function PdfUploadQuoteModal() {
                       closePdfUpload();
                       setView('settings');
                     }}
-                    className="glass-button px-4 py-2 text-sm"
+                    className="btn-primary px-4 py-2 text-sm"
                   >
                     Buy credits in Settings
                   </button>

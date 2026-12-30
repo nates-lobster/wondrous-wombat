@@ -10,16 +10,18 @@ export interface StoredObjectMeta {
   storageBackend: 'local' | 'r2';
 }
 
+export type ObjectStoreCategory = 'feedback' | 'pdfs' | 'crops' | 'pages' | 'index';
+
 export interface ObjectStore {
   readonly backend: 'local' | 'r2';
-  put(category: 'feedback' | 'pdfs' | 'crops' | 'pages', ext: string, buffer: Buffer): Promise<StoredObjectMeta>;
+  put(category: ObjectStoreCategory, ext: string, buffer: Buffer): Promise<StoredObjectMeta>;
   getBuffer(objectKey: string): Promise<Buffer>;
   getStream(objectKey: string): Readable;
   exists(objectKey: string): boolean;
   delete(objectKey: string): Promise<void>;
 }
 
-const SAFE_KEY_RE = /^(feedback|pdfs|crops|pages)\/[a-f0-9-]{16,64}\.[a-z0-9]{1,8}$/;
+const SAFE_KEY_RE = /^(feedback|pdfs|crops|pages|index)\/[a-f0-9-]{16,64}\.[a-z0-9]{1,8}$/;
 const SAFE_EXT_RE = /^[a-z0-9]{1,8}$/;
 
 export function isValidObjectKey(key: string): boolean {
@@ -37,7 +39,7 @@ export class LocalDiskObjectStore implements ObjectStore {
   constructor(baseDir: string) {
     this.baseDir = path.resolve(baseDir);
     fs.mkdirSync(this.baseDir, { recursive: true });
-    for (const sub of ['feedback', 'pdfs', 'crops', 'pages']) {
+    for (const sub of ['feedback', 'pdfs', 'crops', 'pages', 'index']) {
       fs.mkdirSync(path.join(this.baseDir, sub), { recursive: true });
     }
   }
@@ -54,7 +56,7 @@ export class LocalDiskObjectStore implements ObjectStore {
   }
 
   async put(
-    category: 'feedback' | 'pdfs' | 'crops' | 'pages',
+    category: ObjectStoreCategory,
     ext: string,
     buffer: Buffer
   ): Promise<StoredObjectMeta> {

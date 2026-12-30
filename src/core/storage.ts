@@ -478,18 +478,72 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ workspaceId, questionId }),
     }),
-  quotePdf: (payload: { workspaceId: string; title: string; pdfBase64: string }) =>
+  quotePdf: (payload: { workspaceId: string; title: string; pdfBase64: string; mcqDensity?: number }) =>
     apiFetch<import('./types').PdfQuoteResponse>('/api/v1/ingest/quote', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  startIngestion: (payload: { documentId: string; useTrial?: boolean; onlyChapter1?: boolean }) =>
-    apiFetch<{ ok: boolean; documentId: string; trialGrantedPages: number; queuedChapters: number }>(
-      '/api/v1/ingest/start',
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }
+  quotePdfFile: (
+    file: File,
+    opts: {
+      workspaceId: string;
+      title: string;
+      mcqDensity?: number;
+      onProgress?: (pct: number) => void;
+    }
+  ): Promise<import('./types').PdfQuoteResponse> =>
+    new Promise((resolve, reject) => {
+      const params = new URLSearchParams({
+        workspaceId: opts.workspaceId,
+        title: opts.title,
+        density: String(opts.mcqDensity ?? 100),
+      });
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `/api/v1/ingest/quote?${params.toString()}`, true);
+      xhr.withCredentials = true;
+      xhr.setRequestHeader('Content-Type', 'application/pdf');
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && opts.onProgress) {
+          opts.onProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+        }
+      };
+      xhr.onload = () => {
+        try {
+          const data = JSON.parse(xhr.responseText || '{}');
+          if (xhr.status >= 200 && xhr.status < 300) {
+            opts.onProgress?.(100);
+            resolve(data as import('./types').PdfQuoteResponse);
+          } else {
+            reject(new Error(data?.error || `Upload failed (${xhr.status}).`));
+          }
+        } catch {
+          reject(new Error(`Upload failed (${xhr.status}).`));
+        }
+      };
+      xhr.onerror = () => reject(new Error('Network error while uploading PDF.'));
+      xhr.send(file);
+    }),
+  startIngestion: (payload: {
+    documentId: string;
+    mcqDensity?: number;
+    useTrial?: boolean;
+    onlyChapter1?: boolean;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      documentId: string;
+      mcqDensity?: number;
+      creditsReserved?: number;
+      trialGrantedPages: number;
+      queuedChapters: number;
+    }>('/api/v1/ingest/start', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  retryChapter: (documentId: string, jobId: string) =>
+    apiFetch<{ ok: boolean; jobId: string; documentId: string; reReservedCredits: number }>(
+      `/api/v1/ingest/documents/${encodeURIComponent(documentId)}/retry-chapter/${encodeURIComponent(jobId)}`,
+      { method: 'POST' }
     ),
   listDocuments: () =>
     apiFetch<{ documents: import('./types').SourceDocumentSummary[] }>('/api/v1/ingest/documents'),
@@ -498,6 +552,9 @@ export const api = {
       documentId: string;
       title: string;
       pdfUrl: string;
+      webpUrl?: string | null;
+      pageWidth?: number | null;
+      pageHeight?: number | null;
       pageNum: number;
       excerpt: string;
       figures: Array<{ figureId?: string; assetId?: string; caption?: string }>;

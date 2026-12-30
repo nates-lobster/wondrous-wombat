@@ -8,6 +8,9 @@ interface CitationPayload {
   documentId: string;
   title: string;
   pdfUrl: string;
+  webpUrl?: string | null;
+  pageWidth?: number | null;
+  pageHeight?: number | null;
   pageNum: number;
   excerpt: string;
   figures: Array<{ figureId?: string; assetId?: string; caption?: string }>;
@@ -100,20 +103,28 @@ export function CitationViewerModal() {
 
   const title = data?.title || 'Source citation';
   const pageLabel = citationTarget?.pageNum ? `Page ${citationTarget.pageNum}` : 'Reference';
+  const bbox =
+    citationTarget?.bbox &&
+    Array.isArray(citationTarget.bbox) &&
+    citationTarget.bbox.length === 4
+      ? citationTarget.bbox
+      : null;
 
   return (
     <Modal
       open={Boolean(citationTarget)}
       onClose={closeCitationViewer}
       title={title}
-      description={`${pageLabel}${citationTarget?.figureId ? ` · Figure ${citationTarget.figureId}` : ''}`}
-      size={fullPdfMode ? 'xl' : 'md'}
+      description={`${pageLabel}${citationTarget?.figureId ? ` · Figure ${citationTarget.figureId}` : ''}${
+        citationTarget?.verified === false ? ' · Page hint match' : ''
+      }`}
+      size={fullPdfMode || data?.webpUrl ? 'xl' : 'md'}
     >
       {citationTarget && (
         <div className="space-y-4">
           {loading ? (
             <div className="py-10 text-center text-sm text-[var(--text-muted)]">
-              Loading source excerpt...
+              Loading source page...
             </div>
           ) : data ? (
             <>
@@ -121,6 +132,7 @@ export function CitationViewerModal() {
                 <span className="inline-flex items-center gap-1.5 font-mono text-xs text-[var(--text-muted)]">
                   <BookOpen className="h-3.5 w-3.5" />
                   Page {data.pageNum}
+                  {bbox ? ' · Highlighted quote' : ''}
                 </span>
                 <div className="flex items-center gap-2">
                   {fullPdfMode && (
@@ -149,33 +161,75 @@ export function CitationViewerModal() {
                     className="glass-button inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
                   >
                     <FileText className="h-3.5 w-3.5" />
-                    {fullPdfMode ? 'Show excerpt' : 'Open full PDF page'}
+                    {fullPdfMode
+                      ? data.webpUrl
+                        ? 'Show cached page'
+                        : 'Show excerpt'
+                      : 'Open full PDF page'}
                   </button>
                 </div>
               </div>
 
               {fullPdfMode ? (
-                <div className="overflow-auto rounded-xl border border-[var(--glass-line)] bg-black/30 p-3 text-center">
+                <div className="overflow-auto border border-[var(--border-base)] bg-black/30 p-3 text-center">
                   {pdfError ? (
                     <div className="py-8 text-sm text-[var(--state-due)]">{pdfError}</div>
                   ) : (
-                    <canvas ref={canvasRef} className="mx-auto max-w-full rounded shadow" />
+                    <canvas ref={canvasRef} className="mx-auto max-w-full shadow" />
                   )}
                 </div>
               ) : (
                 <div className="space-y-4">
+                  {/* Fast cached server-side WebP page with normalized bounding-box highlight */}
+                  {data.webpUrl && (
+                    <div className="overflow-auto border border-[var(--border-base)] bg-black/20 p-2">
+                      <div className="relative mx-auto w-fit max-w-full">
+                        <img
+                          src={data.webpUrl}
+                          alt={`Page ${data.pageNum} of ${data.title}`}
+                          className="block max-h-[60vh] w-auto max-w-full bg-white"
+                        />
+                        {bbox && (
+                          <div
+                            aria-label="Cited quote highlight"
+                            className="pointer-events-none absolute border-2 border-[var(--accent)] bg-[var(--accent)]/25"
+                            style={{
+                              left: `${bbox[0] * 100}%`,
+                              top: `${bbox[1] * 100}%`,
+                              width: `${bbox[2] * 100}%`,
+                              height: `${bbox[3] * 100}%`,
+                            }}
+                          />
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {citationTarget.excerpt && (
+                    <div className="border border-[var(--border-base)] bg-[var(--bg-subtle)]/35 p-3.5">
+                      <div className="mb-1 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                        {citationTarget.verified === false
+                          ? 'Unverified quote anchor (page hint)'
+                          : 'Verified quote anchor'}
+                      </div>
+                      <p className="text-sm leading-relaxed text-[var(--text-primary)]">
+                        &ldquo;{citationTarget.excerpt}&rdquo;
+                      </p>
+                    </div>
+                  )}
+
                   {data.figures.length > 0 && (
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       {data.figures.map((fig, idx) => (
                         <figure
                           key={fig.assetId || fig.figureId || idx}
-                          className="overflow-hidden rounded-xl border border-[var(--glass-line)] bg-[var(--bg-subtle)]/40"
+                          className="overflow-hidden border border-[var(--border-base)] bg-[var(--bg-subtle)]/40"
                         >
                           {fig.assetId && (
                             <img
                               src={`/api/v1/assets/${encodeURIComponent(fig.assetId)}`}
                               alt={fig.caption || fig.figureId || 'Source figure'}
-                              className="max-h-56 w-full object-contain bg-white/5"
+                              className="max-h-56 w-full bg-white/5 object-contain"
                             />
                           )}
                           {(fig.figureId || fig.caption) && (
@@ -189,8 +243,8 @@ export function CitationViewerModal() {
                     </div>
                   )}
 
-                  {data.excerpt || citationTarget.excerpt ? (
-                    <div className="rounded-xl border border-[var(--glass-line)] bg-[var(--bg-subtle)]/35 p-4">
+                  {!data.webpUrl && (data.excerpt || citationTarget.excerpt) && (
+                    <div className="border border-[var(--border-base)] bg-[var(--bg-subtle)]/35 p-4">
                       <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
                         Extracted text snippet
                       </div>
@@ -198,9 +252,11 @@ export function CitationViewerModal() {
                         {data.excerpt || citationTarget.excerpt}
                       </p>
                     </div>
-                  ) : (
-                    <div className="rounded-xl border border-[var(--glass-line)] p-4 text-sm text-[var(--text-muted)]">
-                      No cached text excerpt for this page. Click &ldquo;Open full PDF page&rdquo; to inspect it directly.
+                  )}
+
+                  {!data.webpUrl && !data.excerpt && !citationTarget.excerpt && (
+                    <div className="border border-[var(--border-base)] p-4 text-sm text-[var(--text-muted)]">
+                      No cached page image or snippet yet. Click &ldquo;Open full PDF page&rdquo; to inspect it directly.
                     </div>
                   )}
                 </div>
@@ -212,10 +268,10 @@ export function CitationViewerModal() {
                 <img
                   src={`/api/v1/assets/${encodeURIComponent(citationTarget.assetId)}`}
                   alt={citationTarget.figureId || 'Shared source figure'}
-                  className="max-h-72 w-full rounded-xl border border-[var(--glass-line)] object-contain"
+                  className="max-h-72 w-full border border-[var(--border-base)] object-contain"
                 />
               )}
-              <div className="rounded-xl border border-[var(--glass-line)] bg-[var(--bg-subtle)]/35 p-4 text-sm text-[var(--text-secondary)] space-y-2">
+              <div className="space-y-2 border border-[var(--border-base)] bg-[var(--bg-subtle)]/35 p-4 text-sm text-[var(--text-secondary)]">
                 <div className="font-mono text-xs text-[var(--text-primary)]">
                   {citationTarget.pageNum ? `Cited page ${citationTarget.pageNum}` : 'Citation reference'}
                   {citationTarget.figureId ? ` · Figure ${citationTarget.figureId}` : ''}

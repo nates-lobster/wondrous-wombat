@@ -29,6 +29,7 @@ export interface SourceCitation {
   bbox?: [number, number, number, number]; // [x, y, w, h] normalized 0..1
   assetId?: string | null;
   excerpt?: string;
+  verified?: boolean;
 }
 
 export interface QuestionVariant {
@@ -476,10 +477,13 @@ export interface SourceDocumentSummary {
   title: string;
   pageCount: number;
   status: string;
-  toc: Array<{ title: string; pageStart: number; pageEnd: number }>;
+  mcqDensity?: number;
+  tocSource?: 'bookmarks' | 'llm_fallback' | 'chunk_fallback' | string;
+  toc: Array<{ chapterId?: string; title: string; pageStart: number; pageEnd: number }>;
   jobs: Array<{
     id: string;
     chapterIndex: number;
+    chapterId?: string | null;
     chapterTitle: string;
     pageStart: number;
     pageEnd: number;
@@ -488,10 +492,16 @@ export interface SourceDocumentSummary {
     errorMessage: string | null;
     creditsReserved: number;
     creditsCommitted: number;
+    creditsRefunded?: number;
+    questionsCreated?: number;
+    cardsCreated?: number;
+    frqsCreated?: number;
   }>;
   createdAt: string;
   updatedAt: string;
 }
+
+export type McqDensityOption = 50 | 100 | 150;
 
 export interface PdfQuoteResponse {
   documentId: string;
@@ -499,9 +509,16 @@ export interface PdfQuoteResponse {
   pageCount: number;
   estimatedVisionPages: number;
   isScannedLikely: boolean;
-  chapters: Array<{ index: number; title: string; pageStart: number; pageEnd: number }>;
+  tocSource?: 'bookmarks' | 'llm_fallback' | 'chunk_fallback' | string;
+  chapters: Array<{ index: number; chapterId?: string; title: string; pageStart: number; pageEnd: number }>;
+  mcqDensity?: McqDensityOption;
+  densityMultiplier?: number;
+  baseRateCreditsPerPage?: number;
+  densityQuotes?: Record<McqDensityOption, number>;
+  estimatedMcqs?: number;
   creditsRequired: number;
   balanceCredits: number;
+  trialEnabled?: boolean;
   trialEligible: boolean;
   trialPageCap: number;
   trialCoversChapter1: boolean;

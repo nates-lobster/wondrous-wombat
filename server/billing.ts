@@ -421,6 +421,42 @@ export class BillingService {
     };
   }
 
+  /**
+   * Supports fractional credit multipliers cleanly with deterministic idempotency keys per attempt.
+   */
+  refundJobCreditsExact(params: {
+    userId: string;
+    jobId: string;
+    attemptSuffix?: number;
+    creditsReserved: number;
+    creditsCommitted: number;
+  }): { refundedCredits: number; balanceMicros: number } {
+    const unprocessed = Math.max(0, Number(params.creditsReserved) - Number(params.creditsCommitted));
+    const deltaMicros = Math.round(unprocessed * MICROS_PER_CREDIT);
+    if (deltaMicros <= 0) {
+      return {
+        refundedCredits: 0,
+        balanceMicros: this.ensureBalanceRow(params.userId).balanceMicros,
+      };
+    }
+    const key =
+      params.attemptSuffix && params.attemptSuffix > 1
+        ? `pdf_refund:${params.jobId}:a${params.attemptSuffix}`
+        : `pdf_refund:${params.jobId}`;
+    const res = this.grantCredits({
+      userId: params.userId,
+      deltaMicros,
+      reason: 'pdf_refund',
+      refType: 'job',
+      refId: params.jobId,
+      idempotencyKey: key,
+    });
+    return {
+      refundedCredits: res.applied ? deltaMicros / MICROS_PER_CREDIT : 0,
+      balanceMicros: res.balanceMicros,
+    };
+  }
+
   async createCheckoutSession(params: {
     userId: string;
     email: string;

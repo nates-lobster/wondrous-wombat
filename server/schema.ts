@@ -356,6 +356,51 @@ export function initSchemaAndMigrate(db: DatabaseSync): void {
       type TEXT NOT NULL,
       processed_at_utc TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS ingestion_stage_runs (
+      id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      chapter_id TEXT NOT NULL,
+      stage TEXT NOT NULL,
+      batch_idx TEXT NOT NULL,
+      prompt_version TEXT NOT NULL,
+      model_id TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      parent_batch_key TEXT,
+      jsonl_output TEXT,
+      output_hash TEXT,
+      items_parsed INTEGER NOT NULL DEFAULT 0,
+      items_dropped INTEGER NOT NULL DEFAULT 0,
+      retry_count INTEGER NOT NULL DEFAULT 0,
+      error_message TEXT,
+      created_at_utc TEXT NOT NULL,
+      updated_at_utc TEXT NOT NULL,
+      UNIQUE (document_id, chapter_id, stage, batch_idx, prompt_version, model_id),
+      FOREIGN KEY (document_id) REFERENCES source_documents(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_stage_runs_doc ON ingestion_stage_runs(document_id, chapter_id, stage);
+
+    CREATE TABLE IF NOT EXISTS llm_telemetry (
+      id TEXT PRIMARY KEY,
+      document_id TEXT,
+      job_id TEXT,
+      stage_run_id TEXT,
+      provider TEXT NOT NULL,
+      model_id TEXT NOT NULL,
+      stage TEXT NOT NULL,
+      batch_idx TEXT,
+      prompt_tokens INTEGER NOT NULL DEFAULT 0,
+      completion_tokens INTEGER NOT NULL DEFAULT 0,
+      reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+      image_count INTEGER NOT NULL DEFAULT 0,
+      estimated_cost_usd REAL NOT NULL DEFAULT 0,
+      latency_ms INTEGER NOT NULL DEFAULT 0,
+      finish_reason TEXT,
+      http_status INTEGER,
+      error_summary TEXT,
+      created_at_utc TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_llm_telemetry_doc ON llm_telemetry(document_id, created_at_utc DESC);
   `);
 
   // Safe additive migrations for pre-existing databases
@@ -372,6 +417,27 @@ export function initSchemaAndMigrate(db: DatabaseSync): void {
   addColumnIfMissing(db, 'beta_feedback', 'status', "TEXT NOT NULL DEFAULT 'new'");
   addColumnIfMissing(db, 'beta_feedback', 'admin_note', "TEXT NOT NULL DEFAULT ''");
   addColumnIfMissing(db, 'beta_feedback', 'asset_id', 'TEXT');
+
+  // Additive migrations for textbook ingestion v2 pipeline
+  addColumnIfMissing(db, 'source_documents', 'mcq_density', 'INTEGER NOT NULL DEFAULT 100');
+  addColumnIfMissing(db, 'source_documents', 'density_multiplier', 'REAL NOT NULL DEFAULT 1.0');
+  addColumnIfMissing(db, 'source_documents', 'prompt_version', "TEXT NOT NULL DEFAULT 'v2.0'");
+  addColumnIfMissing(db, 'source_documents', 'provider', "TEXT NOT NULL DEFAULT 'openrouter'");
+  addColumnIfMissing(db, 'source_documents', 'toc_source', "TEXT NOT NULL DEFAULT 'bookmarks'");
+
+  addColumnIfMissing(db, 'ingestion_jobs', 'chapter_id', 'TEXT');
+  addColumnIfMissing(db, 'ingestion_jobs', 'topic_manifest_json', "TEXT NOT NULL DEFAULT '[]'");
+  addColumnIfMissing(db, 'ingestion_jobs', 'target_mcq_count', 'INTEGER NOT NULL DEFAULT 100');
+  addColumnIfMissing(db, 'ingestion_jobs', 'rendered_page_count', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'ingestion_jobs', 'questions_created', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'ingestion_jobs', 'cards_created', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'ingestion_jobs', 'frqs_created', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'ingestion_jobs', 'credits_refunded', 'INTEGER NOT NULL DEFAULT 0');
+
+  addColumnIfMissing(db, 'page_artifacts', 'webp_asset_id', 'TEXT');
+  addColumnIfMissing(db, 'page_artifacts', 'bbox_index_key', 'TEXT');
+  addColumnIfMissing(db, 'page_artifacts', 'page_width', 'REAL');
+  addColumnIfMissing(db, 'page_artifacts', 'page_height', 'REAL');
 }
 
 /**
