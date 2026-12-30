@@ -79,7 +79,7 @@ export function AuthModal() {
               setMode('login');
               setError('');
             }}
-            className={`py-1.5 transition-colors ${
+            className={`px-2 py-1.5 leading-tight transition-colors ${
               mode === 'login' ? 'tactile-thumb' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
             }`}
           >
@@ -91,7 +91,7 @@ export function AuthModal() {
               setMode('register');
               setError('');
             }}
-            className={`py-1.5 transition-colors ${
+            className={`px-2 py-1.5 leading-tight transition-colors ${
               mode === 'register' ? 'tactile-thumb' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
             }`}
           >
@@ -108,7 +108,7 @@ export function AuthModal() {
               onChange={(e) => setDisplayName(e.target.value)}
               placeholder="e.g. Alex"
               maxLength={60}
-              className="glass-input mt-1 w-full px-3 py-2 text-sm"
+              className="glass-input mt-1 w-full px-3 py-2 text-base sm:text-sm"
             />
           </label>
         )}
@@ -120,10 +120,14 @@ export function AuthModal() {
             required
             data-autofocus
             autoComplete="email"
+            inputMode="email"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="you@example.com"
-            className="glass-input mt-1 w-full px-3 py-2 text-sm"
+            className="glass-input mt-1 w-full px-3 py-2 text-base sm:text-sm"
           />
         </label>
 
@@ -138,7 +142,7 @@ export function AuthModal() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder={mode === 'register' ? 'At least 8 characters' : 'Your password'}
-              className="glass-input mt-1 w-full px-3 py-2 text-sm"
+              className="glass-input mt-1 w-full px-3 py-2 text-base sm:text-sm"
             />
           </label>
         )}

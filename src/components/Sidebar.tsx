@@ -92,7 +92,27 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
   const [renameTarget, setRenameTarget] = useState<{ id: string; name: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
   const [hideVersion, setHideVersion] = useState<boolean>(() => readHideVersion());
+  const [isDesktop, setIsDesktop] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true
+  );
   const triggerRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = (e: MediaQueryListEvent) => {
+      setIsDesktop(e.matches);
+      setMenuOpen(false);
+    };
+    setIsDesktop(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    if (!isDesktop && !mobileOpen) {
+      setMenuOpen(false);
+    }
+  }, [isDesktop, mobileOpen]);
 
   useEffect(() => {
     const onVis = (e: Event) => {
@@ -308,6 +328,7 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
                       onClick={() => {
                         switchWorkspace(ws.id);
                         setMenuOpen(false);
+                        onCloseMobile();
                       }}
                       className="flex min-w-0 flex-1 items-center gap-2 text-left"
                     >
@@ -322,6 +343,7 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
                       aria-label={`Rename ${ws.name}`}
                       onClick={() => {
                         setMenuOpen(false);
+                        onCloseMobile();
                         setRenameTarget({ id: ws.id, name: ws.name });
                       }}
                       className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
@@ -334,6 +356,7 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
                         aria-label={`Delete ${ws.name}`}
                         onClick={() => {
                           setMenuOpen(false);
+                          onCloseMobile();
                           setDeleteTarget({ id: ws.id, name: ws.name });
                         }}
                         className="rounded p-1 text-[var(--text-muted)] hover:bg-red-500/15 hover:text-[var(--state-due)]"
@@ -350,6 +373,7 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
               type="button"
               onClick={() => {
                 setMenuOpen(false);
+                onCloseMobile();
                 setCreateOpen(true);
               }}
               className="mt-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
@@ -375,14 +399,14 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
                     type="button"
                     onClick={() => setThemeMode(id)}
                     aria-pressed={themeMode === id}
-                    className={`flex items-center justify-center gap-1 rounded-md border py-1.5 text-xs font-medium transition-colors ${
+                    className={`flex min-w-0 items-center justify-center gap-1 rounded-md border px-1 py-1.5 text-[11px] font-medium transition-colors sm:text-xs ${
                       themeMode === id
                         ? 'border-[var(--glass-line-hover)] bg-[var(--bg-hover)] text-[var(--text-primary)]'
                         : 'border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
                     }`}
                   >
-                    <Icon className="h-3.5 w-3.5" />
-                    {label}
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{label}</span>
                   </button>
                 )
               )}
@@ -397,6 +421,7 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
                   type="button"
                   onClick={() => {
                     setMenuOpen(false);
+                    onCloseMobile();
                     void logoutAccount();
                   }}
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] text-[var(--state-due)] hover:bg-red-500/10"
@@ -410,6 +435,7 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
                 type="button"
                 onClick={() => {
                   setMenuOpen(false);
+                  onCloseMobile();
                   openAuthModal('login');
                 }}
                 className="btn-primary flex w-full items-center justify-center gap-2 px-3 py-2 text-[13px]"
@@ -421,6 +447,30 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
           </div>
         </AnchoredPopover>
       </div>
+
+    </div>
+  );
+
+  return (
+    <>
+      {isDesktop ? (
+        <aside className="hidden w-[240px] shrink-0 border-r border-[var(--glass-line)] lg:block lg:sticky lg:top-0 lg:h-screen">
+          {content}
+        </aside>
+      ) : (
+        mobileOpen && (
+          <div className="fixed inset-0 lg:hidden" style={{ zIndex: Z_DRAWER }}>
+            <div
+              className="fixed inset-0 bg-[var(--modal-scrim)]"
+              aria-hidden="true"
+              onClick={onCloseMobile}
+            />
+            <aside className="fixed inset-y-0 left-0 w-[268px] max-w-[85vw] border-r border-[var(--glass-line)]">
+              {content}
+            </aside>
+          </div>
+        )
+      )}
 
       <PromptDialog
         open={createOpen}
@@ -460,27 +510,6 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
         }}
         onCancel={() => setDeleteTarget(null)}
       />
-    </div>
-  );
-
-  return (
-    <>
-      <aside className="hidden w-[240px] shrink-0 border-r border-[var(--glass-line)] lg:block lg:sticky lg:top-0 lg:h-screen">
-        {content}
-      </aside>
-
-      {mobileOpen && (
-        <div className="fixed inset-0 lg:hidden" style={{ zIndex: Z_DRAWER }}>
-          <div
-            className="fixed inset-0 bg-[var(--modal-scrim)]"
-            aria-hidden="true"
-            onClick={onCloseMobile}
-          />
-          <aside className="fixed inset-y-0 left-0 w-[268px] max-w-[85vw] border-r border-[var(--glass-line)]">
-            {content}
-          </aside>
-        </div>
-      )}
     </>
   );
 }

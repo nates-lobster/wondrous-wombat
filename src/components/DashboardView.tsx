@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowRight,
   CheckCircle2,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Play,
@@ -21,9 +21,64 @@ import {
   resolveEffectiveConfig,
   SCOPE_IMPORTANCE_LABELS,
 } from '../core/engine';
-import type { KeyPointCard, MasteryStage, ScopeImportance } from '../core/types';
+import type { KeyPointCard, MasteryStage, ScopeImportance, TopicStatsRow } from '../core/types';
 import { CalendarWidget } from './ui/CalendarWidget';
+import { ChapterDeckCard, RingProgress } from './ui/ChapterDeckCard';
 import { ConfirmDialog } from './ui/ConfirmDialog';
+
+const naturalCompare = (a: string, b: string) =>
+  a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+
+const importanceRank = (imp: ScopeImportance) => (imp === 'core' ? 0 : imp === 'glue' ? 1 : 2);
+
+interface NextTopicPick {
+  row: TopicStatsRow;
+  reason: 'review' | 'new' | 'refresh';
+}
+
+function pickNextRecommendedTopic(topicRows: TopicStatsRow[]): NextTopicPick | null {
+  const active = topicRows.filter((r) => r.importance !== 'skip' && r.total > 0);
+  if (!active.length) return null;
+
+  // Tier 1: Started topics that aren't fully mastered yet (due/learning/consolidating first)
+  const unmasteredActive = active
+    .filter((r) => r.mastered < r.total && (r.due > 0 || r.learning > 0 || r.consolidating > 0))
+    .sort((a, b) => {
+      const impDiff = importanceRank(a.importance) - importanceRank(b.importance);
+      if (impDiff !== 0) return impDiff;
+      const aHasDue = a.due > 0 ? 0 : 1;
+      const bHasDue = b.due > 0 ? 0 : 1;
+      if (aHasDue !== bHasDue) return aHasDue - bHasDue;
+      if (a.due !== b.due) return b.due - a.due;
+      if (a.avgRetrievability !== b.avgRetrievability) return a.avgRetrievability - b.avgRetrievability;
+      if (a.leechCount !== b.leechCount) return b.leechCount - a.leechCount;
+      return naturalCompare(a.chapter, b.chapter) || naturalCompare(a.topic, b.topic);
+    });
+  if (unmasteredActive.length > 0) {
+    return { row: unmasteredActive[0], reason: 'review' };
+  }
+
+  // Tier 2: Move on to new topics with unseen questions (in natural chapter/topic order)
+  const unseenTopics = active
+    .filter((r) => r.mastered < r.total && r.unseen > 0)
+    .sort((a, b) => {
+      const impDiff = importanceRank(a.importance) - importanceRank(b.importance);
+      if (impDiff !== 0) return impDiff;
+      return naturalCompare(a.chapter, b.chapter) || naturalCompare(a.topic, b.topic);
+    });
+  if (unseenTopics.length > 0) {
+    return { row: unseenTopics[0], reason: 'new' };
+  }
+
+  // Tier 3: Everything active is mastered — refresh lowest retrievability topic
+  const weakest = [...active].sort(
+    (a, b) =>
+      a.avgRetrievability - b.avgRetrievability ||
+      naturalCompare(a.chapter, b.chapter) ||
+      naturalCompare(a.topic, b.topic)
+  );
+  return { row: weakest[0], reason: 'refresh' };
+}
 
 const STAGE_META: Array<{ key: MasteryStage; colorVar: string }> = [
   { key: 'mastered', colorVar: 'var(--state-mastered)' },
@@ -253,8 +308,12 @@ export function DashboardView() {
 
   const [query, setQuery] = useState('');
   const [chaptersMode, setChaptersMode] = useState<'mcq' | 'frq'>('mcq');
-  const [expandedChapters, setExpandedChapters] = useState<Set<string>>(() => new Set());
+  const [selectedChapter, setSelectedChapter] = useState<string | null>(null);
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
+
+  useEffect(() => {
+    setSelectedChapter(null);
+  }, [activeWorkspace.id, chaptersMode]);
 
   const stats = useMemo(() => computeAggregateStats(activeWorkspace), [activeWorkspace]);
   const topicRows = useMemo(() => computeTopicStats(activeWorkspace), [activeWorkspace]);
@@ -291,7 +350,9 @@ export function DashboardView() {
       if (!map.has(row.chapter)) map.set(row.chapter, []);
       map.get(row.chapter)!.push(row);
     }
-    return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+    return Array.from(map.entries())
+      .map(([ch, rows]) => [ch, [...rows].sort((a, b) => naturalCompare(a.topic, b.topic))] as const)
+      .sort((a, b) => naturalCompare(a[0], b[0]));
   }, [topicRows, query]);
 
   const frqPrompts = activeWorkspace.frqPrompts || [];
@@ -316,13 +377,47 @@ export function DashboardView() {
       map.get(ch)!.push(p);
     }
     return Array.from(map.entries())
-      .map(([chapter, items]) => ({
-        chapter,
-        items,
-        attempted: items.filter((p) => p.attempts.length > 0).length,
-      }))
-      .sort((a, b) => a.chapter.localeCompare(b.chapter));
+      .map(([chapter, items]) => {
+        const sortedItems = [...items].sort((a, b) => naturalCompare(a.topic, b.topic));
+        const attempted = sortedItems.filter((p) => p.attempts.length > 0).length;
+        const fullCredit = sortedItems.filter((p) => {
+          const latest = p.attempts[p.attempts.length - 1];
+          return Boolean(latest && latest.earnedWeight >= latest.totalWeight);
+        }).length;
+        const partial = Math.max(0, attempted - fullCredit);
+        const topicCount = new Set(sortedItems.map((p) => p.topic || 'General')).size;
+        return {
+          chapter,
+          items: sortedItems,
+          attempted,
+          fullCredit,
+          partial,
+          topicCount,
+        };
+      })
+      .sort((a, b) => naturalCompare(a.chapter, b.chapter));
   }, [frqPrompts, query]);
+
+  const nextTopicPick = useMemo(() => pickNextRecommendedTopic(topicRows), [topicRows]);
+
+  const handleStartDefaultPath = () => {
+    if (totalQ === 0) {
+      setView('library');
+      return;
+    }
+    if (nextTopicPick) {
+      startRun({
+        mode: 'targeted',
+        count: 'all',
+        chapters: [nextTopicPick.row.chapter],
+        topic: nextTopicPick.row.topic,
+        prioritizeUnmastered: true,
+        label: nextTopicPick.row.topic,
+      });
+      return;
+    }
+    openRunSetup();
+  };
 
   const launchFrqChapter = (chapter: string) => {
     try {
@@ -336,14 +431,27 @@ export function DashboardView() {
     setView('frq');
   };
 
-  const toggleChapter = (ch: string) => {
-    setExpandedChapters((prev) => {
-      const next = new Set(prev);
-      if (next.has(ch)) next.delete(ch);
-      else next.add(ch);
-      return next;
-    });
+  const launchFrqPrompt = (promptId: string) => {
+    try {
+      window.sessionStorage.setItem('osmosis:frqPromptId', promptId);
+    } catch {
+      // ignore storage errors
+    }
+    setView('frq');
   };
+
+  const selectedMcqEntry = useMemo(
+    () => (selectedChapter && chaptersMode === 'mcq' ? chapters.find(([ch]) => ch === selectedChapter) || null : null),
+    [selectedChapter, chaptersMode, chapters]
+  );
+
+  const selectedFrqEntry = useMemo(
+    () =>
+      selectedChapter && chaptersMode === 'frq'
+        ? frqChapters.find((entry) => entry.chapter === selectedChapter) || null
+        : null,
+    [selectedChapter, chaptersMode, frqChapters]
+  );
 
   const ringSegments = useMemo(() => {
     if (totalQ === 0) return [];
@@ -376,11 +484,24 @@ export function DashboardView() {
     return Math.ceil(ms / 86_400_000);
   }, [targetExamDate]);
 
+  const nextUpDetail = useMemo(() => {
+    if (!nextTopicPick) return null;
+    const { row, reason } = nextTopicPick;
+    const remaining = Math.max(0, row.total - row.mastered);
+    if (reason === 'review') {
+      return `${row.topic} (${row.chapter}) · ${remaining} left to master`;
+    }
+    if (reason === 'new') {
+      return `${row.topic} (${row.chapter}) · ${row.unseen} new`;
+    }
+    return `${row.topic} (${row.chapter}) · quick review`;
+  }, [nextTopicPick]);
+
   const readinessSubline =
     totalQ === 0
       ? 'Import a deck or add questions to get started.'
-      : stats.stageCounts.due > 0
-      ? `Review these before you forget them${daysToExam !== null && daysToExam >= 0 ? ` · ${daysToExam}d to exam` : ''}${stats.skippedCount > 0 ? ` · ${stats.skippedCount} hidden` : ''}.`
+      : nextUpDetail
+      ? `Next up: ${nextUpDetail}${daysToExam !== null && daysToExam >= 0 ? ` · ${daysToExam}d to exam` : ''}${stats.skippedCount > 0 ? ` · ${stats.skippedCount} hidden` : ''}`
       : `${totalQ} questions across ${chapters.length} chapter${chapters.length === 1 ? '' : 's'} · ${effectiveConfig.passesToMaster} pass${effectiveConfig.passesToMaster === 1 ? '' : 'es'} to master${daysToExam !== null && daysToExam >= 0 ? ` · ${daysToExam}d to exam` : ''}${stats.skippedCount > 0 ? ` · ${stats.skippedCount} hidden` : ''}`;
 
   const activeDraft = activeWorkspace.activeDraft;
@@ -425,13 +546,6 @@ export function DashboardView() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => openRunSetup()}
-                    className="btn-glass inline-flex items-center gap-2 px-4 py-2.5 text-[13.5px] font-medium text-[var(--text-primary)] whitespace-nowrap shrink-0"
-                  >
-                    New session
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => setDiscardConfirmOpen(true)}
                     className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)] whitespace-nowrap shrink-0"
                   >
@@ -443,11 +557,11 @@ export function DashboardView() {
                 <button
                   type="button"
                   data-tour="start-review"
-                  onClick={() => openRunSetup()}
+                  onClick={handleStartDefaultPath}
                   className="btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-[13.5px] whitespace-nowrap shrink-0"
                 >
                   <Play className="h-3.5 w-3.5 fill-current" />
-                  Start session
+                  {totalQ === 0 ? 'Add questions' : 'Start session'}
                 </button>
               )}
             </div>
@@ -564,18 +678,18 @@ export function DashboardView() {
 
       {/* Main Split: Generous Chapters & Topics + Compact Study Streak */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.95fr)_minmax(276px,0.8fr)] lg:items-start">
-        {/* Chapter / Topic Accordions */}
+        {/* Chapter Decks & Topic Cards */}
         <section className="glass-panel overflow-hidden">
-          <div className="flex flex-col gap-3 border-b border-[var(--glass-line)] px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-col gap-3 border-b border-[var(--glass-line)] px-4 py-4 sm:px-5 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex flex-wrap items-center gap-3 min-w-0">
               <div>
                 <h3 className="font-display text-[15px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
                   Chapters &amp; topics
                 </h3>
                 <p className="text-xs text-[var(--text-muted)] tabular-nums">
                   {chaptersMode === 'mcq'
-                    ? `${chapters.length} chapter${chapters.length === 1 ? '' : 's'} · ${topicRows.length} topic${topicRows.length === 1 ? '' : 's'}`
-                    : `${frqChapters.length} chapter${frqChapters.length === 1 ? '' : 's'} · ${frqPrompts.length} prompt${frqPrompts.length === 1 ? '' : 's'}`}
+                    ? `${chapters.length} deck${chapters.length === 1 ? '' : 's'} · ${topicRows.length} topic${topicRows.length === 1 ? '' : 's'}`
+                    : `${frqChapters.length} deck${frqChapters.length === 1 ? '' : 's'} · ${frqPrompts.length} prompt${frqPrompts.length === 1 ? '' : 's'}`}
                 </p>
               </div>
               {showFrqSection && (
@@ -588,7 +702,7 @@ export function DashboardView() {
                     type="button"
                     aria-pressed={chaptersMode === 'mcq'}
                     onClick={() => setChaptersMode('mcq')}
-                    className={`px-2.5 py-1 leading-none transition-colors whitespace-nowrap ${
+                    className={`px-2.5 py-1 leading-none transition-colors whitespace-nowrap shrink-0 ${
                       chaptersMode === 'mcq'
                         ? 'tactile-thumb-accent font-medium'
                         : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -600,7 +714,7 @@ export function DashboardView() {
                     type="button"
                     aria-pressed={chaptersMode === 'frq'}
                     onClick={() => setChaptersMode('frq')}
-                    className={`px-2.5 py-1 leading-none transition-colors whitespace-nowrap ${
+                    className={`px-2.5 py-1 leading-none transition-colors whitespace-nowrap shrink-0 ${
                       chaptersMode === 'frq'
                         ? 'tactile-thumb-accent font-medium'
                         : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -611,17 +725,34 @@ export function DashboardView() {
                 </div>
               )}
             </div>
-            <label className="relative block w-full sm:w-56">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={chaptersMode === 'mcq' ? 'Filter topics...' : 'Filter prompts...'}
-                aria-label="Filter chapters or topics"
-                className="glass-input w-full py-1.5 pl-8 pr-3 text-sm"
-              />
-            </label>
+
+            <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+              <label className="relative block min-w-0 flex-1 sm:w-48 sm:flex-none">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                <input
+                  type="search"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={chaptersMode === 'mcq' ? 'Filter topics...' : 'Filter prompts...'}
+                  aria-label="Filter chapters or topics"
+                  className="glass-input w-full py-1.5 pl-8 pr-3 text-sm"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() =>
+                  openRunSetup({
+                    sessionType: chaptersMode === 'frq' ? 'frq' : 'mcq',
+                    chapters: selectedChapter ? [selectedChapter] : undefined,
+                    label: selectedChapter || undefined,
+                  })
+                }
+                className="btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] whitespace-nowrap shrink-0"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+                <span>Custom session</span>
+              </button>
+            </div>
           </div>
 
           {chaptersMode === 'frq' ? (
@@ -643,292 +774,342 @@ export function DashboardView() {
                   Add in Question Bank
                 </button>
               </div>
-            ) : (
-              <div className="divide-y divide-[var(--glass-line)]">
-                {frqChapters.map(({ chapter, items, attempted }) => {
-                  const pct = items.length > 0 ? Math.round((attempted / items.length) * 100) : 0;
-                  return (
-                    <div
-                      key={chapter}
-                      className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 hover:bg-[var(--bg-subtle)]/40 transition-colors"
+            ) : selectedFrqEntry ? (
+              <div className="p-4 sm:p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--glass-line)] pb-4">
+                  <div className="min-w-0 space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedChapter(null)}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] whitespace-nowrap"
                     >
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-[14px] font-medium text-[var(--text-primary)]">
-                          {chapter}
+                      <ArrowLeft className="h-3.5 w-3.5" />
+                      All chapter decks
+                    </button>
+                    <h4 className="font-display text-lg font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+                      {selectedFrqEntry.chapter}
+                    </h4>
+                    <p className="text-xs text-[var(--text-muted)] tabular-nums">
+                      {selectedFrqEntry.attempted}/{selectedFrqEntry.items.length} attempted · {selectedFrqEntry.topicCount} topic{selectedFrqEntry.topicCount === 1 ? '' : 's'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => launchFrqChapter(selectedFrqEntry.chapter)}
+                      className="btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium whitespace-nowrap shrink-0"
+                    >
+                      <Play className="h-3 w-3 fill-current" />
+                      Practice deck
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Session options for ${selectedFrqEntry.chapter}`}
+                      title="Session options"
+                      onClick={() =>
+                        openRunSetup({
+                          sessionType: 'frq',
+                          chapters: [selectedFrqEntry.chapter],
+                          label: selectedFrqEntry.chapter,
+                        })
+                      }
+                      className="btn-glass inline-flex h-8 w-8 items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] shrink-0"
+                    >
+                      <SlidersHorizontal className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {selectedFrqEntry.items.map((p) => {
+                    const latest = p.attempts[p.attempts.length - 1];
+                    const imp = getScopeImportance(activeWorkspace.topicMeta, p.chapter, p.topic);
+                    const isFull = Boolean(latest && latest.earnedWeight >= latest.totalWeight);
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => launchFrqPrompt(p.id)}
+                        className="glass-interactive flex flex-col justify-between gap-3 p-4 text-left"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                            <span className="truncate">{p.topic}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="shrink-0">{SCOPE_IMPORTANCE_LABELS[imp]}</span>
+                          </div>
+                          <p className="mt-1.5 line-clamp-2 text-[13.5px] font-medium leading-snug text-[var(--text-primary)]">
+                            {p.prompt}
+                          </p>
                         </div>
-                        <div className="mt-0.5 text-xs text-[var(--text-muted)] tabular-nums">
-                          {attempted}/{items.length} attempted
+                        <div className="flex items-center justify-between gap-2 border-t border-[var(--glass-line)] pt-2 text-[11.5px] tabular-nums">
+                          <span
+                            className={
+                              isFull
+                                ? 'text-[var(--state-mastered)]'
+                                : latest
+                                ? 'text-[var(--state-learning)]'
+                                : 'text-[var(--text-muted)]'
+                            }
+                          >
+                            {latest ? `${latest.earnedWeight}/${latest.totalWeight} pts` : 'New'}
+                          </span>
+                          <span className="text-[var(--text-secondary)]">Practice →</span>
                         </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <div className="tactile-track hidden h-2.5 w-20 overflow-hidden md:flex">
-                          {pct > 0 && (
-                            <div
-                              className="h-full bg-[var(--state-mastered)]"
-                              style={{ width: `${pct}%` }}
-                            />
-                          )}
-                        </div>
-                        <span className="w-9 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
-                          {pct}%
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => launchFrqChapter(chapter)}
-                          className="btn-glass px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] whitespace-nowrap"
-                        >
-                          Practice
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Session options for ${chapter}`}
-                          title="Session options"
-                          onClick={() =>
-                            openRunSetup({
-                              sessionType: 'frq',
-                              chapters: [chapter],
-                              label: chapter,
-                            })
-                          }
-                          className="btn-glass inline-flex h-8 w-8 items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] shrink-0"
-                        >
-                          <SlidersHorizontal className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="tactile-track m-4 p-4 sm:m-5 sm:p-5">
+                <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+                  {frqChapters.map(({ chapter, items, attempted, fullCredit, partial, topicCount }) => {
+                    const pct = items.length > 0 ? Math.round((attempted / items.length) * 100) : 0;
+                    return (
+                      <ChapterDeckCard
+                        key={chapter}
+                        title={chapter}
+                        stackCount={items.length}
+                        total={items.length}
+                        segments={[
+                          { key: 'full', value: fullCredit, colorVar: 'var(--state-mastered)' },
+                          { key: 'partial', value: partial, colorVar: 'var(--state-learning)' },
+                        ]}
+                        percent={pct}
+                        ringLabel="done"
+                        metaLine={`${topicCount} topic${topicCount === 1 ? '' : 's'} · ${items.length} prompt${items.length === 1 ? '' : 's'}`}
+                        footerText={`${attempted}/${items.length} attempted`}
+                        onClick={() => setSelectedChapter(chapter)}
+                      />
+                    );
+                  })}
+                </div>
               </div>
             )
           ) : chapters.length === 0 ? (
             <div className="p-10 text-center text-sm text-[var(--text-muted)]">No matching topics found.</div>
-          ) : (
-            <div className="divide-y divide-[var(--glass-line)]">
-              {chapters.map(([chapter, rows]) => {
-                const isOpen = expandedChapters.has(chapter) || query.trim().length > 0;
-                const chTotal = rows.reduce((n, r) => n + r.total, 0);
-                const chMastered = rows.reduce((n, r) => n + r.mastered, 0);
-                const chLearning = rows.reduce((n, r) => n + r.learning + r.consolidating, 0);
-                const chDue = rows.reduce((n, r) => n + r.due, 0);
-                const chPct = chTotal > 0 ? Math.round((chMastered / chTotal) * 100) : 0;
-                const chLearningPct = chTotal > 0 ? Math.round((chLearning / chTotal) * 100) : 0;
-                const chDuePct = chTotal > 0 ? Math.round((chDue / chTotal) * 100) : 0;
-                const chImportance = getScopeImportance(activeWorkspace.topicMeta, chapter);
-                const chFrqCount = frqCountByChapter.get(chapter) || 0;
+          ) : selectedMcqEntry ? (
+            (() => {
+              const [chapter, rows] = selectedMcqEntry;
+              const chTotal = rows.reduce((n, r) => n + r.total, 0);
+              const chMastered = rows.reduce((n, r) => n + r.mastered, 0);
+              const chDue = rows.reduce((n, r) => n + r.due, 0);
+              const chImportance = getScopeImportance(activeWorkspace.topicMeta, chapter);
+              const chFrqCount = frqCountByChapter.get(chapter) || 0;
 
-                return (
-                  <div key={chapter} className={chImportance === 'skip' ? 'opacity-60' : ''}>
-                    <div className="flex flex-wrap items-center gap-3 px-5 py-3.5 hover:bg-[var(--bg-subtle)]/40 transition-colors">
+              return (
+                <div className="p-4 sm:p-5 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--glass-line)] pb-4">
+                    <div className="min-w-0 space-y-1">
                       <button
                         type="button"
-                        onClick={() => toggleChapter(chapter)}
-                        aria-expanded={isOpen}
-                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                        onClick={() => setSelectedChapter(null)}
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] whitespace-nowrap"
                       >
-                        {isOpen ? (
-                          <ChevronDown className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
-                        ) : (
-                          <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
-                        )}
-                        <span className="truncate text-[14px] font-medium text-[var(--text-primary)]">{chapter}</span>
-                        <span className="hidden text-xs text-[var(--text-muted)] sm:inline tabular-nums whitespace-nowrap">
-                          {chMastered}/{chTotal}{chDue > 0 ? ` · ${chDue} due` : ''}{chFrqCount > 0 ? ` · ${chFrqCount} FRQ` : ''}
-                        </span>
+                        <ArrowLeft className="h-3.5 w-3.5" />
+                        All chapter decks
                       </button>
-                      <div className="flex items-center gap-2 shrink-0">
-                        {/* Tactile 3D scope control */}
-                        <div
-                          className="tactile-track hidden sm:inline-flex items-center gap-0.5 p-0.5 text-[11px]"
-                          role="group"
-                          aria-label={`Priority for ${chapter}`}
-                        >
-                          {(['core', 'glue', 'skip'] as ScopeImportance[]).map((imp) => (
-                            <button
-                              key={imp}
-                              type="button"
-                              aria-pressed={chImportance === imp}
-                              onClick={() => setScopeImportance('chapter', chapter, imp)}
-                              className={`px-2 py-1 leading-none transition-colors whitespace-nowrap ${
-                                chImportance === imp
-                                  ? imp === 'skip'
-                                    ? 'tactile-thumb font-medium'
-                                    : imp === 'glue'
-                                    ? 'tactile-thumb-learning font-medium'
-                                    : 'tactile-thumb-accent font-medium'
-                                  : 'border border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                              }`}
-                            >
-                              {SCOPE_IMPORTANCE_LABELS[imp]}
-                            </button>
-                          ))}
-                        </div>
-                        {/* High-contrast multi-segment chapter bar: green mastered, yellow in progress, red due */}
-                        <div
-                          className="tactile-track hidden h-2.5 w-20 overflow-hidden md:flex"
-                          title={`${chMastered} mastered · ${chLearning} in progress · ${chDue} due`}
-                        >
-                          {chPct > 0 && (
-                            <div className="h-full bg-[var(--state-mastered)]" style={{ width: `${chPct}%` }} />
-                          )}
-                          {chLearningPct > 0 && (
-                            <div className="h-full bg-[var(--state-learning)]" style={{ width: `${chLearningPct}%` }} />
-                          )}
-                          {chDuePct > 0 && (
-                            <div className="h-full bg-[var(--state-due)]" style={{ width: `${chDuePct}%` }} />
-                          )}
-                        </div>
-                        <span className="w-9 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
-                          {chPct}%
-                        </span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            startRun({
-                              mode: 'targeted',
-                              count: 'all',
-                              chapters: [chapter],
-                              prioritizeUnmastered: true,
-                              label: chapter,
-                            });
-                          }}
-                          className="btn-glass px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] whitespace-nowrap shrink-0"
-                        >
-                          {chDue > 0 ? 'Review' : 'Practice'}
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Session options for ${chapter}`}
-                          title="Session options"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openRunSetup({
-                              chapters: [chapter],
-                              label: chapter,
-                            });
-                          }}
-                          className="btn-glass inline-flex h-8 w-8 items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] shrink-0"
-                        >
-                          <SlidersHorizontal className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
+                      <h4 className="font-display text-lg font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+                        {chapter}
+                      </h4>
+                      <p className="text-xs text-[var(--text-muted)] tabular-nums">
+                        {chMastered}/{chTotal} mastered
+                        {chDue > 0 ? ` · ${chDue} due` : ''}
+                        {chFrqCount > 0 ? ` · ${chFrqCount} FRQ` : ''}
+                        {` · ${effectiveConfig.passesToMaster} pass${effectiveConfig.passesToMaster === 1 ? '' : 'es'} to master`}
+                      </p>
                     </div>
 
-                    {isOpen && (
-                      <div className="divide-y divide-[var(--glass-line)] border-t border-[var(--glass-line)] bg-[var(--bg-canvas)]/45">
-                        <div className="flex items-center justify-between gap-3 py-2 pl-12 pr-5 text-xs text-[var(--text-muted)]">
-                          <span>{rows.length} topic{rows.length === 1 ? '' : 's'}</span>
-                          <span>{effectiveConfig.passesToMaster} pass{effectiveConfig.passesToMaster === 1 ? '' : 'es'} to master</span>
-                        </div>
-                        {rows.map((row) => {
-                          const total = Math.max(1, row.total);
-                          const masterPct = (row.mastered / total) * 100;
-                          const almostPct = (row.consolidating / total) * 100;
-                          const learningPct = (row.learning / total) * 100;
-                          const duePct = (row.due / total) * 100;
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <div
+                        className="tactile-track inline-flex items-center gap-0.5 p-0.5 text-[11px]"
+                        role="group"
+                        aria-label={`Priority for ${chapter}`}
+                      >
+                        {(['core', 'glue', 'skip'] as ScopeImportance[]).map((imp) => (
+                          <button
+                            key={imp}
+                            type="button"
+                            aria-pressed={chImportance === imp}
+                            onClick={() => setScopeImportance('chapter', chapter, imp)}
+                            className={`px-2 py-1 leading-none transition-colors whitespace-nowrap shrink-0 ${
+                              chImportance === imp
+                                ? imp === 'skip'
+                                  ? 'tactile-thumb font-medium'
+                                  : imp === 'glue'
+                                  ? 'tactile-thumb-learning font-medium'
+                                  : 'tactile-thumb-accent font-medium'
+                                : 'border border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            {SCOPE_IMPORTANCE_LABELS[imp]}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          startRun({
+                            mode: 'targeted',
+                            count: 'all',
+                            chapters: [chapter],
+                            prioritizeUnmastered: true,
+                            label: chapter,
+                          })
+                        }
+                        className="btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium whitespace-nowrap shrink-0"
+                      >
+                        <Play className="h-3 w-3 fill-current" />
+                        {chDue > 0 ? 'Review chapter' : 'Practice chapter'}
+                      </button>
+                    </div>
+                  </div>
 
-                          const stageParts: string[] = [`${row.mastered}/${row.total} mastered`];
-                          if (row.consolidating > 0) {
-                            stageParts.push(
-                              `${row.consolidating} at 1/${effectiveConfig.passesToMaster}`
-                            );
-                          }
-                          if (row.learning > 0) stageParts.push(`${row.learning} learning`);
-                          if (row.due > 0) stageParts.push(`${row.due} due`);
-                          if (row.unseen > 0) stageParts.push(`${row.unseen} new`);
-                          if (row.leechCount > 0) stageParts.push(`${row.leechCount} missed often`);
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {rows.map((row) => {
+                      const pct = row.total > 0 ? Math.round((row.mastered / row.total) * 100) : 0;
+                      const stageParts: string[] = [`${row.mastered}/${row.total} mastered`];
+                      if (row.consolidating + row.learning > 0) {
+                        stageParts.push(`${row.consolidating + row.learning} in progress`);
+                      }
+                      if (row.due > 0) stageParts.push(`${row.due} due`);
+                      if (row.unseen > 0) stageParts.push(`${row.unseen} new`);
+                      if (row.leechCount > 0) stageParts.push(`${row.leechCount} missed often`);
 
-                          return (
-                            <div
-                              key={row.key}
-                              className="flex flex-wrap items-center justify-between gap-3 py-3 pl-12 pr-5 text-sm"
-                            >
-                              <div className="min-w-0 flex-1">
-                                <div className="font-medium text-[var(--text-primary)]">{row.topic}</div>
-                                <div className="mt-0.5 text-xs text-[var(--text-muted)] tabular-nums">
-                                  {stageParts.join(' · ')}
-                                </div>
-                                {/* High-contrast multi-segment stage bar: green mastered, yellow in progress, red due */}
-                                <div
-                                  className="tactile-track mt-2 flex h-2 w-full max-w-[260px] overflow-hidden"
-                                  role="img"
-                                  aria-label={stageParts.join(', ')}
-                                >
-                                  {masterPct > 0 && (
-                                    <div className="h-full bg-[var(--state-mastered)]" style={{ width: `${masterPct}%` }} />
-                                  )}
-                                  {almostPct + learningPct > 0 && (
-                                    <div
-                                      className="h-full bg-[var(--state-learning)]"
-                                      style={{ width: `${almostPct + learningPct}%` }}
-                                    />
-                                  )}
-                                  {duePct > 0 && (
-                                    <div className="h-full bg-[var(--state-due)]" style={{ width: `${duePct}%` }} />
-                                  )}
-                                </div>
+                      return (
+                        <div
+                          key={row.key}
+                          className={`glass-interactive flex flex-col justify-between gap-3 p-4 ${
+                            row.importance === 'skip' ? 'opacity-60' : ''
+                          }`}
+                        >
+                          <div className="flex items-center gap-3.5 min-w-0">
+                            <RingProgress
+                              size={58}
+                              strokeWidth={5}
+                              total={row.total}
+                              segments={[
+                                { key: 'mastered', value: row.mastered, colorVar: 'var(--state-mastered)' },
+                                {
+                                  key: 'progress',
+                                  value: row.learning + row.consolidating,
+                                  colorVar: 'var(--state-learning)',
+                                },
+                                { key: 'due', value: row.due, colorVar: 'var(--state-due)' },
+                              ]}
+                              centerValue={`${pct}%`}
+                              ariaLabel={`${row.topic}: ${pct}% mastered`}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="line-clamp-2 text-[14px] font-medium leading-snug text-[var(--text-primary)]">
+                                {row.topic}
                               </div>
-                              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                                {/* Tactile 3D priority toggle */}
-                                <div
-                                  className="tactile-track inline-flex items-center gap-0.5 p-0.5 text-[11px]"
-                                  role="group"
-                                  aria-label={`Priority for ${row.topic}`}
-                                >
-                                  {(['core', 'glue', 'skip'] as ScopeImportance[]).map((imp) => (
-                                    <button
-                                      key={imp}
-                                      type="button"
-                                      aria-pressed={row.importance === imp}
-                                      onClick={() => setScopeImportance('topic', row.key, imp)}
-                                      className={`px-2 py-1 leading-none transition-colors whitespace-nowrap ${
-                                        row.importance === imp
-                                          ? imp === 'skip'
-                                            ? 'tactile-thumb font-medium'
-                                            : imp === 'glue'
-                                            ? 'tactile-thumb-learning font-medium'
-                                            : 'tactile-thumb-accent font-medium'
-                                          : 'border border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                                      }`}
-                                    >
-                                      {SCOPE_IMPORTANCE_LABELS[imp]}
-                                    </button>
-                                  ))}
-                                </div>
-                                {row.leechCount > 0 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => openCardsForTopic(row.chapter, row.topic)}
-                                    className="px-2 py-1.5 text-xs font-medium text-[var(--wrong)] hover:bg-[var(--state-due-soft)] whitespace-nowrap"
-                                  >
-                                    Study cards
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    startRun({
-                                      mode: 'targeted',
-                                      count: 'all',
-                                      chapters: [row.chapter],
-                                      topic: row.topic,
-                                      prioritizeUnmastered: true,
-                                      label: row.topic,
-                                    })
-                                  }
-                                  className="btn-glass px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] whitespace-nowrap"
-                                >
-                                  {row.due > 0 ? 'Review' : 'Practice'}
-                                </button>
+                              <div className="mt-1 text-[11.5px] leading-snug text-[var(--text-muted)] tabular-nums">
+                                {stageParts.join(' · ')}
                               </div>
                             </div>
-                          );
-                        })}
-                      </div>
-                    )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--glass-line)] pt-2.5">
+                            <div
+                              className="tactile-track inline-flex items-center gap-0.5 p-0.5 text-[11px]"
+                              role="group"
+                              aria-label={`Priority for ${row.topic}`}
+                            >
+                              {(['core', 'glue', 'skip'] as ScopeImportance[]).map((imp) => (
+                                <button
+                                  key={imp}
+                                  type="button"
+                                  aria-pressed={row.importance === imp}
+                                  onClick={() => setScopeImportance('topic', row.key, imp)}
+                                  className={`px-1.5 py-1 leading-none transition-colors whitespace-nowrap shrink-0 ${
+                                    row.importance === imp
+                                      ? imp === 'skip'
+                                        ? 'tactile-thumb font-medium'
+                                        : imp === 'glue'
+                                        ? 'tactile-thumb-learning font-medium'
+                                        : 'tactile-thumb-accent font-medium'
+                                      : 'border border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                                  }`}
+                                >
+                                  {SCOPE_IMPORTANCE_LABELS[imp]}
+                                </button>
+                              ))}
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {row.leechCount > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => openCardsForTopic(row.chapter, row.topic)}
+                                  className="px-2 py-1 text-[11.5px] font-medium text-[var(--wrong)] hover:bg-[var(--state-due-soft)] whitespace-nowrap shrink-0"
+                                >
+                                  Cards
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  startRun({
+                                    mode: 'targeted',
+                                    count: 'all',
+                                    chapters: [row.chapter],
+                                    topic: row.topic,
+                                    prioritizeUnmastered: true,
+                                    label: row.topic,
+                                  })
+                                }
+                                className="btn-glass px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] whitespace-nowrap shrink-0"
+                              >
+                                {row.due > 0 ? 'Review' : 'Practice'}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
-                );
-              })}
+                </div>
+              );
+            })()
+          ) : (
+            <div className="tactile-track m-4 p-4 sm:m-5 sm:p-5">
+              <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+                {chapters.map(([chapter, rows]) => {
+                  const chTotal = rows.reduce((n, r) => n + r.total, 0);
+                  const chMastered = rows.reduce((n, r) => n + r.mastered, 0);
+                  const chLearning = rows.reduce((n, r) => n + r.learning + r.consolidating, 0);
+                  const chDue = rows.reduce((n, r) => n + r.due, 0);
+                  const chPct = chTotal > 0 ? Math.round((chMastered / chTotal) * 100) : 0;
+                  const chImportance = getScopeImportance(activeWorkspace.topicMeta, chapter);
+                  const chFrqCount = frqCountByChapter.get(chapter) || 0;
+
+                  const footerParts = [`${chMastered}/${chTotal} mastered`];
+                  if (chDue > 0) footerParts.push(`${chDue} due`);
+                  else if (chLearning > 0) footerParts.push(`${chLearning} active`);
+
+                  return (
+                    <ChapterDeckCard
+                      key={chapter}
+                      title={chapter}
+                      stackCount={chTotal}
+                      total={chTotal}
+                      segments={[
+                        { key: 'mastered', value: chMastered, colorVar: 'var(--state-mastered)' },
+                        { key: 'learning', value: chLearning, colorVar: 'var(--state-learning)' },
+                        { key: 'due', value: chDue, colorVar: 'var(--state-due)' },
+                      ]}
+                      percent={chPct}
+                      ringLabel="mastered"
+                      metaLine={`${rows.length} topic${rows.length === 1 ? '' : 's'}${chFrqCount > 0 ? ` · ${chFrqCount} FRQ` : ''}`}
+                      footerText={footerParts.join(' · ')}
+                      dimmed={chImportance === 'skip'}
+                      onClick={() => setSelectedChapter(chapter)}
+                    />
+                  );
+                })}
+              </div>
             </div>
           )}
         </section>

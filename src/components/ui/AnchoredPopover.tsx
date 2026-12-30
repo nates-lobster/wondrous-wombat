@@ -27,9 +27,17 @@ export function AnchoredPopover({
   children,
 }: AnchoredPopoverProps) {
   const panelRef = useRef<HTMLDivElement>(null);
-  const [coords, setCoords] = useState<{ top: number; left: number; width?: number; maxH: number }>({
+  const [coords, setCoords] = useState<{
+    top: number;
+    left: number;
+    width?: number;
+    minW?: number;
+    maxW: number;
+    maxH: number;
+  }>({
     top: -9999,
     left: -9999,
+    maxW: minWidth,
     maxH: maxHeight,
   });
 
@@ -42,9 +50,11 @@ export function AnchoredPopover({
     const margin = 8;
     const gap = 6;
 
+    const maxW = Math.max(120, vw - margin * 2);
+    const effectiveMinW = Math.min(minWidth, maxW);
     const panelW = matchWidth
-      ? rect.width
-      : Math.max(minWidth, panelRef.current?.offsetWidth || minWidth);
+      ? Math.min(rect.width, maxW)
+      : Math.min(maxW, Math.max(effectiveMinW, panelRef.current?.offsetWidth || effectiveMinW));
 
     const spaceBelow = vh - rect.bottom - margin - gap;
     const spaceAbove = rect.top - margin - gap;
@@ -67,7 +77,9 @@ export function AnchoredPopover({
     setCoords({
       top: Math.round(top),
       left: Math.round(left),
-      width: matchWidth ? Math.round(rect.width) : undefined,
+      width: matchWidth ? Math.round(panelW) : undefined,
+      minW: matchWidth ? undefined : Math.round(effectiveMinW),
+      maxW: Math.round(maxW),
       maxH: Math.round(availH),
     });
   }, [anchorRef, align, side, matchWidth, minWidth, maxHeight]);
@@ -117,11 +129,12 @@ export function AnchoredPopover({
           top: coords.top,
           left: coords.left,
           width: coords.width,
-          minWidth: matchWidth ? undefined : minWidth,
+          minWidth: matchWidth ? undefined : coords.minW,
+          maxWidth: coords.maxW,
           maxHeight: coords.maxH,
           zIndex,
         }}
-        className="glass-overlay overflow-y-auto rounded-xl text-[var(--text-primary)]"
+        className="glass-overlay overflow-y-auto overflow-x-hidden rounded-xl text-[var(--text-primary)]"
       >
         {children}
       </div>

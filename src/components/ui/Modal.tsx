@@ -108,7 +108,7 @@ export function Modal({
   return (
     <Portal>
       <div
-        className="fixed inset-0 flex items-center justify-center p-4 sm:p-6"
+        className="fixed inset-0 flex items-center justify-center p-3 sm:p-6"
         style={{ zIndex }}
         data-feedback-ignore={ignoreScreenshot ? 'true' : undefined}
       >
@@ -124,9 +124,9 @@ export function Modal({
           aria-labelledby={titleId}
           aria-describedby={description ? descId : undefined}
           tabIndex={-1}
-          className={`glass-overlay relative w-full ${SIZE_CLASSES[size]} max-h-[88vh] flex flex-col text-[var(--text-primary)] outline-none`}
+          className={`glass-overlay relative w-full ${SIZE_CLASSES[size]} max-h-[calc(100dvh-1.5rem)] sm:max-h-[88vh] flex flex-col text-[var(--text-primary)] outline-none`}
         >
-          <div className="flex items-start justify-between gap-4 border-b border-[var(--glass-line)] px-5 py-4 shrink-0">
+          <div className="flex items-start justify-between gap-3 border-b border-[var(--glass-line)] px-4 py-3.5 sm:gap-4 sm:px-5 sm:py-4 shrink-0">
             <div className="min-w-0">
               <h2 id={titleId} className="text-base font-semibold tracking-tight text-[var(--text-primary)]">
                 {title}
@@ -148,9 +148,9 @@ export function Modal({
               </button>
             )}
           </div>
-          <div className="smooth-scroll flex-1 overflow-y-auto px-5 py-4">{children}</div>
+          <div className="smooth-scroll flex-1 overflow-y-auto overflow-x-hidden px-4 py-4 sm:px-5">{children}</div>
           {footer && (
-            <div className="flex items-center justify-end gap-2.5 border-t border-[var(--glass-line)] px-5 py-3.5 shrink-0">
+            <div className="flex items-center justify-end gap-2.5 border-t border-[var(--glass-line)] px-4 py-3 sm:px-5 sm:py-3.5 shrink-0">
               {footer}
             </div>
           )}

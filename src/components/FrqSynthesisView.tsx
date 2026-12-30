@@ -5,8 +5,6 @@ import {
   BookOpen,
   Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   FileText,
   Layers,
   Pencil,
@@ -22,6 +20,7 @@ import { getScopeImportance, SCOPE_IMPORTANCE_LABELS, topicCompositeKey } from '
 import { getShortcutDigit } from '../core/platform';
 import type { FrqAttempt, FrqPrompt, FrqRubricClaim } from '../core/types';
 import { useToast } from './ui/ToastProvider';
+import { ChapterDeckCard } from './ui/ChapterDeckCard';
 import { Modal } from './ui/Modal';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 
@@ -58,7 +57,7 @@ export function FrqSynthesisView() {
   );
 
   const [mode, setMode] = useState<FrqViewMode>('browse');
-  const [expandedChapters, setExpandedChapters] = useState<Set<string>>(() => new Set());
+  const [selectedChapter, setSelectedChapter] = useState<string | null>(null);
   const [sessionLabel, setSessionLabel] = useState('Free Response');
   const [sessionIds, setSessionIds] = useState<string[]>([]);
   const [cursor, setCursor] = useState(0);
@@ -108,12 +107,27 @@ export function FrqSynthesisView() {
       map.get(ch)!.push(p);
     }
     return Array.from(map.entries())
-      .map(([chapter, items]) => ({
-        chapter,
-        items: [...items].sort((a, b) => a.topic.localeCompare(b.topic)),
-        attempted: items.filter((p) => p.attempts.length > 0).length,
-      }))
-      .sort((a, b) => a.chapter.localeCompare(b.chapter));
+      .map(([chapter, items]) => {
+        const sortedItems = [...items].sort((a, b) =>
+          a.topic.localeCompare(b.topic, undefined, { numeric: true, sensitivity: 'base' })
+        );
+        const attempted = sortedItems.filter((p) => p.attempts.length > 0).length;
+        const fullCredit = sortedItems.filter((p) => {
+          const latest = p.attempts[p.attempts.length - 1];
+          return Boolean(latest && latest.earnedWeight >= latest.totalWeight);
+        }).length;
+        const partial = Math.max(0, attempted - fullCredit);
+        const topicCount = new Set(sortedItems.map((p) => p.topic || 'General')).size;
+        return {
+          chapter,
+          items: sortedItems,
+          attempted,
+          fullCredit,
+          partial,
+          topicCount,
+        };
+      })
+      .sort((a, b) => a.chapter.localeCompare(b.chapter, undefined, { numeric: true, sensitivity: 'base' }));
   }, [activePrompts, allPrompts]);
 
   const startSession = useCallback((prompts: FrqPrompt[], label: string, startIndex = 0) => {
@@ -208,14 +222,14 @@ export function FrqSynthesisView() {
     return () => window.removeEventListener('keydown', onKey);
   }, [mode, selfGradeOpen, currentPrompt, editorOpen, aiModalOpen, askAiOpen, relevantCardsOpen]);
 
-  const toggleChapter = (chapter: string) => {
-    setExpandedChapters((prev) => {
-      const next = new Set(prev);
-      if (next.has(chapter)) next.delete(chapter);
-      else next.add(chapter);
-      return next;
-    });
-  };
+  const activeChapterDeck = useMemo(
+    () => (selectedChapter ? chapters.find((c) => c.chapter === selectedChapter) || null : null),
+    [chapters, selectedChapter]
+  );
+
+  useEffect(() => {
+    setSelectedChapter(null);
+  }, [activeWorkspace.id]);
 
   const recordResult = (prompt: FrqPrompt, attempt: FrqAttempt) => {
     recordFrqAttempt(prompt.id, attempt);
@@ -502,121 +516,150 @@ export function FrqSynthesisView() {
     );
   }
 
-  // BROWSE / CHAPTER LAUNCHER
+  // BROWSE / CHAPTER DECKS
   if (mode === 'browse') {
+    const totalActiveCount = activePrompts.length > 0 ? activePrompts.length : allPrompts.length;
+
     return (
-      <div className="mx-auto max-w-4xl px-4 py-6 sm:px-6 lg:px-8 space-y-6">
+      <div className="animate-osmosis-in mx-auto max-w-5xl px-4 py-6 sm:px-6 lg:px-8 space-y-6">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <h1 className="font-display text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
               Free Response
             </h1>
             <p className="mt-1 text-sm text-[var(--text-muted)]">
-              Pick a chapter or start working through prompts one card at a time.
+              {activeChapterDeck
+                ? 'Choose a prompt or practice the full chapter deck.'
+                : 'Pick a chapter deck to practice written prompts one card at a time.'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() =>
-              startSession(
-                activePrompts.length > 0 ? activePrompts : allPrompts,
-                'All chapters',
-                0
-              )
-            }
-            className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm"
-          >
-            <Play className="h-3.5 w-3.5 fill-current" />
-            Start all ({activePrompts.length > 0 ? activePrompts.length : allPrompts.length})
-          </button>
+          {!activeChapterDeck && (
+            <button
+              type="button"
+              onClick={() =>
+                startSession(
+                  activePrompts.length > 0 ? activePrompts : allPrompts,
+                  'All chapters',
+                  0
+                )
+              }
+              className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm whitespace-nowrap shrink-0"
+            >
+              <Play className="h-3.5 w-3.5 fill-current" />
+              Start all ({totalActiveCount})
+            </button>
+          )}
         </div>
 
-        <section className="glass-panel overflow-hidden">
-          <div className="divide-y divide-[var(--glass-line)]">
-            {chapters.map(({ chapter, items, attempted }) => {
-              const isOpen = expandedChapters.has(chapter) || chapters.length <= 2;
-              const pct = items.length > 0 ? Math.round((attempted / items.length) * 100) : 0;
-              return (
-                <div key={chapter}>
-                  <div className="flex flex-wrap items-center gap-3 px-5 py-3.5 hover:bg-[var(--bg-subtle)]/40 transition-colors">
-                    <button
-                      type="button"
-                      onClick={() => toggleChapter(chapter)}
-                      aria-expanded={isOpen}
-                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                    >
-                      {isOpen ? (
-                        <ChevronDown className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
-                      ) : (
-                        <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
-                      )}
-                      <span className="truncate text-[14px] font-medium text-[var(--text-primary)]">
-                        {chapter}
-                      </span>
-                      <span className="hidden text-xs text-[var(--text-muted)] sm:inline tabular-nums">
-                        {attempted}/{items.length} attempted
-                      </span>
-                    </button>
+        {activeChapterDeck ? (
+          <section className="space-y-4">
+            <button
+              type="button"
+              onClick={() => setSelectedChapter(null)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              All chapter decks
+            </button>
 
-                    <div className="flex items-center gap-2 shrink-0">
-                      <div className="tactile-track hidden h-2.5 w-20 overflow-hidden md:flex">
-                        {pct > 0 && (
-                          <div
-                            className="h-full bg-[var(--state-mastered)]"
-                            style={{ width: `${pct}%` }}
-                          />
-                        )}
-                      </div>
-                      <span className="w-9 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
-                        {pct}%
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => startSession(items, chapter, 0)}
-                        className="btn-glass px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] whitespace-nowrap"
-                      >
-                        Practice
-                      </button>
-                    </div>
-                  </div>
-
-                  {isOpen && (
-                    <div className="divide-y divide-[var(--glass-line)] border-t border-[var(--glass-line)] bg-[var(--bg-canvas)]/45">
-                      {items.map((p, idx) => {
-                        const imp = getScopeImportance(activeWorkspace.topicMeta, p.chapter, p.topic);
-                        const latest = p.attempts[p.attempts.length - 1];
-                        return (
-                          <button
-                            key={p.id}
-                            type="button"
-                            onClick={() => startSession(items, chapter, idx)}
-                            className="flex w-full items-center justify-between gap-4 py-3 pl-12 pr-5 text-left transition-colors hover:bg-[var(--bg-subtle)]/50"
-                          >
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
-                                <span className="truncate">{p.topic}</span>
-                                <span aria-hidden="true">·</span>
-                                <span className="font-mono uppercase">{SCOPE_IMPORTANCE_LABELS[imp]}</span>
-                              </div>
-                              <p className="mt-0.5 line-clamp-1 text-sm text-[var(--text-primary)]">
-                                {p.prompt}
-                              </p>
-                            </div>
-                            <span className="font-mono text-xs tabular-nums text-[var(--text-muted)] shrink-0">
-                              {latest
-                                ? `${latest.earnedWeight}/${latest.totalWeight} pts`
-                                : 'New'}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
+            <div className="glass-panel p-5 sm:p-6 space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--glass-line)] pb-4">
+                <div>
+                  <div className="text-xs text-[var(--text-muted)]">Chapter deck</div>
+                  <h2 className="font-display mt-0.5 text-2xl font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
+                    {activeChapterDeck.chapter}
+                  </h2>
+                  <p className="mt-1 text-xs text-[var(--text-muted)] tabular-nums">
+                    {activeChapterDeck.attempted} of {activeChapterDeck.items.length} attempted · {activeChapterDeck.topicCount} topic{activeChapterDeck.topicCount === 1 ? '' : 's'}
+                  </p>
                 </div>
-              );
-            })}
-          </div>
-        </section>
+                <button
+                  type="button"
+                  onClick={() =>
+                    startSession(activeChapterDeck.items, activeChapterDeck.chapter, 0)
+                  }
+                  className="btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium whitespace-nowrap shrink-0"
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  Practice all ({activeChapterDeck.items.length})
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {activeChapterDeck.items.map((p, idx) => {
+                  const imp = getScopeImportance(activeWorkspace.topicMeta, p.chapter, p.topic);
+                  const latest = p.attempts[p.attempts.length - 1];
+                  const isFull = Boolean(latest && latest.earnedWeight >= latest.totalWeight);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => startSession(activeChapterDeck.items, activeChapterDeck.chapter, idx)}
+                      className="glass-interactive flex flex-col justify-between gap-3 p-4 text-left"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                          <span className="truncate">{p.topic}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="shrink-0">{SCOPE_IMPORTANCE_LABELS[imp]}</span>
+                        </div>
+                        <p className="mt-1.5 line-clamp-2 text-sm font-medium leading-snug text-[var(--text-primary)]">
+                          {p.prompt}
+                        </p>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 border-t border-[var(--glass-line)] pt-2 text-xs tabular-nums">
+                        <span
+                          className={
+                            isFull
+                              ? 'text-[var(--state-mastered)]'
+                              : latest
+                              ? 'text-[var(--state-learning)]'
+                              : 'text-[var(--text-muted)]'
+                          }
+                        >
+                          {latest ? `${latest.earnedWeight}/${latest.totalWeight} pts` : 'New'}
+                        </span>
+                        <span className="text-[var(--text-secondary)]">Practice →</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+        ) : (
+          <section className="tactile-track p-5 sm:p-7">
+            <div className="mb-5 flex flex-wrap items-baseline justify-between gap-2 text-xs text-[var(--text-muted)]">
+              <span>Pick a chapter deck to browse prompts and start practicing</span>
+              <span className="font-mono tabular-nums">
+                {chapters.length} deck{chapters.length === 1 ? '' : 's'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+              {chapters.map(({ chapter, items, attempted, fullCredit, partial, topicCount }) => {
+                const pct = items.length > 0 ? Math.round((attempted / items.length) * 100) : 0;
+                return (
+                  <ChapterDeckCard
+                    key={chapter}
+                    title={chapter}
+                    stackCount={items.length}
+                    total={items.length}
+                    segments={[
+                      { key: 'full', value: fullCredit, colorVar: 'var(--state-mastered)' },
+                      { key: 'partial', value: partial, colorVar: 'var(--state-learning)' },
+                    ]}
+                    percent={pct}
+                    ringLabel="done"
+                    metaLine={`${topicCount} topic${topicCount === 1 ? '' : 's'} · ${items.length} prompt${items.length === 1 ? '' : 's'}`}
+                    footerText={`${attempted}/${items.length} attempted`}
+                    onClick={() => setSelectedChapter(chapter)}
+                  />
+                );
+              })}
+            </div>
+          </section>
+        )}
       </div>
     );
   }
