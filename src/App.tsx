@@ -11,7 +11,6 @@ import { StudyView } from './components/StudyView';
 import { FrqSynthesisView } from './components/FrqSynthesisView';
 import { FlashcardsView } from './components/FlashcardsView';
 import { LibraryView } from './components/LibraryView';
-import { CommunityLibraryView } from './components/CommunityLibraryView';
 import { StatisticsView } from './components/StatisticsView';
 import { SettingsView } from './components/SettingsView';
 import { AdminInboxView } from './components/AdminInboxView';
@@ -73,9 +72,13 @@ function OsmosisShell() {
         window.location.hash = '';
         api
           .confirmVerification(token)
-          .then(async () => {
+          .then(async (res) => {
             await refreshAccount();
-            pushToast('Email verified! Your free Chapter-1 trial is unlocked.', 'success');
+            if (res?.eduBonusGranted) {
+              pushToast('Academic email verified! +50 free trial credits added.', 'success');
+            } else {
+              pushToast('Email verified.', 'success');
+            }
           })
           .catch((err) => {
             pushToast((err as Error).message || 'Verification link is invalid or expired.', 'error');
@@ -136,7 +139,7 @@ function OsmosisShell() {
           {view === 'frq' && <FrqSynthesisView />}
           {view === 'flashcards' && <FlashcardsView />}
           {view === 'library' && <LibraryView />}
-          {view === 'marketplace' && <CommunityLibraryView />}
+          {view === 'marketplace' && <DashboardView />}
           {view === 'statistics' && <StatisticsView />}
           {view === 'settings' && <SettingsView />}
           {view === 'admin' && <AdminInboxView />}

@@ -349,6 +349,8 @@ export interface UserAccount {
   role: UserRole;
   isAdmin: boolean;
   emailVerifiedAt: string | null;
+  eduEmail?: string | null;
+  eduEmailVerifiedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -459,6 +461,8 @@ export interface CreditPack {
   label: string;
   credits: number;
   priceUsd: number;
+  badge?: string | null;
+  pricePerCreditUsd?: number;
   stripePriceConfigured: boolean;
 }
 

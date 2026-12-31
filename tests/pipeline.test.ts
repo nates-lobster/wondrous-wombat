@@ -317,7 +317,7 @@ describe('Textbook Ingestion Pipeline v2', () => {
         const startJson = (await startRes.json()) as { creditsReserved: number; creditsBypassed: boolean };
         assert.equal(startJson.creditsReserved, 0);
         assert.equal(startJson.creditsBypassed, true);
-        assert.equal(ctx.billing.ensureBalanceRow(regJson.user.id).balanceMicros, 500 * 100);
+        assert.equal(ctx.billing.ensureBalanceRow(regJson.user.id).balanceMicros, (500 + 50) * 100);
       } finally {
         if (prevBypass === undefined) delete process.env.INGEST_BYPASS_PHRASE;
         else process.env.INGEST_BYPASS_PHRASE = prevBypass;
@@ -452,13 +452,14 @@ describe('Textbook Ingestion Pipeline v2', () => {
       });
       const regJson = (await regRes.json()) as { token: string; user: { id: string } };
       const token = regJson.token;
-      const initialMicros = 500 * 100;
+      const seedMicros = 500 * 100;
       ctx.billing.grantCredits({
         userId: regJson.user.id,
-        deltaMicros: initialMicros,
+        deltaMicros: seedMicros,
         reason: 'admin_adjust',
         idempotencyKey: 'seed-credits-refund',
       });
+      const initialMicros = ctx.billing.ensureBalanceRow(regJson.user.id).balanceMicros;
 
       const wsId = 'ws-pipe-refund';
       await fetch(`${baseUrl}/api/v1/sync/workspace/${wsId}`, {
@@ -1516,5 +1517,22 @@ describe('Textbook Ingestion Pipeline v2', () => {
       server.close();
       ctx.close();
     }
+  });
+
+  it('calibrates default token pricing so an 800-page textbook is billed near $3.00 (300 credits)', () => {
+    const q = computeItemizedQuoteCredits({
+      pageCount: 800,
+      chapterCount: 25,
+      config: {
+        includeMcq: true,
+        mcqCount: 100,
+        includeFrq: true,
+        frqCount: 10,
+        includeCards: true,
+        cardCount: 15,
+      },
+    });
+    assert.ok(q.creditsRequired >= 250 && q.creditsRequired <= 360, `Expected ~300 credits, got ${q.creditsRequired}`);
+    assert.ok(q.billedUsd >= 2.5 && q.billedUsd <= 3.6, `Expected ~$3.00, got $${q.billedUsd}`);
   });
 });

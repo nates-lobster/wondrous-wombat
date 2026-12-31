@@ -86,13 +86,23 @@ export function SettingsView() {
   const [billingLoading, setBillingLoading] = useState(false);
   const [creditPacks, setCreditPacks] = useState<CreditPack[]>([]);
   const [balanceCredits, setBalanceCredits] = useState(0);
-  const [trialEligible, setTrialEligible] = useState(false);
-  const [trialReason, setTrialReason] = useState<string | null>(null);
-  const [trialPageCap, setTrialPageCap] = useState(30);
+  const [signupBonusCredits, setSignupBonusCredits] = useState(50);
+  const [eduBonusCredits, setEduBonusCredits] = useState(50);
+  const [eduEmail, setEduEmail] = useState<string | null>(null);
+  const [eduEmailVerifiedAt, setEduEmailVerifiedAt] = useState<string | null>(null);
+  const [eduInput, setEduInput] = useState('');
+  const [eduBusy, setEduBusy] = useState(false);
+  const [frqRateCredits, setFrqRateCredits] = useState(0.25);
+  const [mcqExplainRateCredits, setMcqExplainRateCredits] = useState(0.1);
+  const [billingSmtpConfigured, setBillingSmtpConfigured] = useState<boolean>(smtpConfigured);
   const [stripeConfigured, setStripeConfigured] = useState(false);
   const [ledger, setLedger] = useState<CreditLedgerEntry[]>([]);
   const [checkoutBusy, setCheckoutBusy] = useState<string | null>(null);
   const [verifyBusy, setVerifyBusy] = useState(false);
+
+  useEffect(() => {
+    setBillingSmtpConfigured(smtpConfigured);
+  }, [smtpConfigured]);
 
   useEffect(() => {
     if (!user) {
@@ -107,9 +117,14 @@ export function SettingsView() {
         if (cancelled) return;
         setCreditPacks(p.packs || []);
         setBalanceCredits(p.balanceCredits || 0);
-        setTrialEligible(Boolean(p.trialEligible));
-        setTrialReason(p.trialReason || null);
-        setTrialPageCap(p.trialPageCap || 30);
+        setSignupBonusCredits(p.signupBonusCredits ?? 50);
+        setEduBonusCredits(p.eduBonusCredits ?? 50);
+        setEduEmail(p.eduEmail ?? user.eduEmail ?? null);
+        setEduEmailVerifiedAt(p.eduEmailVerifiedAt ?? user.eduEmailVerifiedAt ?? null);
+        setEduInput((prev) => prev || p.eduEmail || user.eduEmail || (user.email.toLowerCase().includes('.edu') ? user.email : ''));
+        if (typeof p.smtpConfigured === 'boolean') setBillingSmtpConfigured(p.smtpConfigured);
+        setFrqRateCredits(p.frqAiGradeCostCredits ?? 0.25);
+        setMcqExplainRateCredits(p.mcqExplainCostCredits ?? 0.1);
         setStripeConfigured(Boolean(p.stripeConfigured));
         setLedger(l.entries || []);
       })
@@ -999,7 +1014,7 @@ export function SettingsView() {
             {!user.emailVerifiedAt ? (
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-4 text-xs">
                 <span className="text-[var(--text-muted)]">
-                  Email not verified yet{!smtpConfigured ? ' (SMTP not configured on this server)' : ' — verify to unlock your free Chapter-1 PDF trial.'}
+                  Email not verified yet{!smtpConfigured ? ' (SMTP not configured on this server)' : ' — verify your address to protect your account.'}
                 </span>
                 {smtpConfigured && (
                   <button
@@ -1041,7 +1056,7 @@ export function SettingsView() {
               Prepaid AI credits
             </h2>
             <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-              Core study, spaced repetition, BYO uploads, and self-graded FRQs stay free forever. Credits only pay for heavy AI PDF ingestion, extra variant packs, and optional AI FRQ grading.
+              Core study, spaced repetition, BYO uploads, and self-graded FRQs stay free forever. 1 credit = $0.01 USD (800-page textbook ≈ $3.00 / 300 cr).
             </p>
           </div>
           {user && (
@@ -1056,58 +1071,132 @@ export function SettingsView() {
 
         {!user ? (
           <p className="text-xs text-[var(--text-muted)]">
-            Sign in to view your credit balance, free Chapter-1 trial eligibility, and credit packs.
+            Sign in to claim your 100-credit free trial (50 cr on sign-up + 50 cr with a verified .edu email) and manage credit packs.
           </p>
         ) : billingLoading ? (
           <p className="text-xs text-[var(--text-muted)]">Loading billing details...</p>
         ) : (
           <div className="space-y-5">
-            <div className="text-xs text-[var(--text-secondary)]">
-              Free Chapter-1 trial (capped at {trialPageCap} pages):{' '}
-              <span className={trialEligible ? 'text-[var(--state-mastered)] font-medium' : 'text-[var(--text-muted)]'}>
-                {trialEligible ? 'Available' : trialReason || 'Already used'}
-              </span>
+            <div className="rounded-xl border border-[var(--glass-line)] bg-[var(--bg-canvas)]/45 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-[var(--text-primary)]">
+                  Free trial ({signupBonusCredits + eduBonusCredits} credits max · ~1–2 chapters)
+                </span>
+                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                  FRQ grade: {frqRateCredits.toFixed(2)} cr · MCQ explain: {mcqExplainRateCredits.toFixed(2)} cr
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
+                <div className="inline-flex items-center gap-1.5 text-[var(--state-mastered)]">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <span>{signupBonusCredits} cr sign-up bonus granted</span>
+                </div>
+                {eduEmailVerifiedAt ? (
+                  <div className="inline-flex items-center gap-1.5 text-[var(--state-mastered)]">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    <span>
+                      +{eduBonusCredits} cr .edu bonus granted{eduEmail ? ` (${eduEmail})` : ''}
+                    </span>
+                  </div>
+                ) : (
+                  <span className="text-[var(--text-secondary)]">
+                    +{eduBonusCredits} cr available with a verified academic (.edu / .ac) email
+                  </span>
+                )}
+              </div>
+
+              {!eduEmailVerifiedAt && (
+                <form
+                  className="flex flex-wrap items-center gap-2 pt-1"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const trimmed = eduInput.trim();
+                    if (!trimmed) return;
+                    setEduBusy(true);
+                    try {
+                      await api.requestEduVerification(trimmed);
+                      setEduEmail(trimmed);
+                      pushToast(`Verification link sent to ${trimmed}. Check your inbox.`, 'success');
+                    } catch (err) {
+                      pushToast((err as Error).message || 'Could not send .edu verification email.', 'error');
+                    } finally {
+                      setEduBusy(false);
+                    }
+                  }}
+                >
+                  <input
+                    type="email"
+                    value={eduInput}
+                    onChange={(e) => setEduInput(e.target.value)}
+                    placeholder="you@university.edu"
+                    disabled={!billingSmtpConfigured || eduBusy}
+                    className="glass-input min-w-[210px] flex-1 px-3 py-1.5 text-xs"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!billingSmtpConfigured || eduBusy || !eduInput.trim()}
+                    className="btn-glass px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] disabled:opacity-50"
+                  >
+                    {eduBusy
+                      ? 'Sending...'
+                      : !billingSmtpConfigured
+                      ? 'Email sender not configured'
+                      : `Verify .edu (+${eduBonusCredits} cr)`}
+                  </button>
+                </form>
+              )}
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              {creditPacks.map((pack) => (
-                <div
-                  key={pack.id}
-                  className="flex flex-col justify-between rounded-xl border border-[var(--glass-line)] bg-[var(--bg-canvas)]/45 p-4"
-                >
-                  <div>
-                    <div className="text-sm font-semibold text-[var(--text-primary)]">{pack.label}</div>
-                    <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-[var(--text-primary)]">
-                      ${pack.priceUsd}
-                    </div>
-                    <div className="text-xs text-[var(--text-muted)] tabular-nums">
-                      {pack.credits.toLocaleString()} credits · one-time
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={!stripeConfigured || !pack.stripePriceConfigured || checkoutBusy === pack.id}
-                    onClick={async () => {
-                      setCheckoutBusy(pack.id);
-                      try {
-                        const { url } = await api.createCheckout(pack.id);
-                        if (url) window.location.assign(url);
-                      } catch (err) {
-                        pushToast((err as Error).message || 'Checkout unavailable.', 'error');
-                      } finally {
-                        setCheckoutBusy(null);
-                      }
-                    }}
-                    className="btn-glass mt-4 w-full py-2 text-xs font-medium text-[var(--text-primary)] disabled:opacity-50"
+              {creditPacks.map((pack) => {
+                const perCredit = pack.pricePerCreditUsd ?? pack.priceUsd / Math.max(1, pack.credits);
+                return (
+                  <div
+                    key={pack.id}
+                    className="flex flex-col justify-between rounded-xl border border-[var(--glass-line)] bg-[var(--bg-canvas)]/45 p-4"
                   >
-                    {checkoutBusy === pack.id
-                      ? 'Opening...'
-                      : !stripeConfigured || !pack.stripePriceConfigured
-                      ? 'Stripe not configured'
-                      : 'Buy credits'}
-                  </button>
-                </div>
-              ))}
+                    <div>
+                      <div className="flex items-baseline justify-between gap-2">
+                        <div className="text-sm font-semibold text-[var(--text-primary)]">{pack.label}</div>
+                        {pack.badge && (
+                          <span className="font-mono text-[10px] font-medium text-[var(--accent-text)]">
+                            {pack.badge}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-[var(--text-primary)]">
+                        ${pack.priceUsd}
+                      </div>
+                      <div className="text-xs text-[var(--text-muted)] tabular-nums">
+                        {pack.credits.toLocaleString()} credits · ${perCredit.toFixed(4)}/cr
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!stripeConfigured || !pack.stripePriceConfigured || checkoutBusy === pack.id}
+                      onClick={async () => {
+                        setCheckoutBusy(pack.id);
+                        try {
+                          const { url } = await api.createCheckout(pack.id);
+                          if (url) window.location.assign(url);
+                        } catch (err) {
+                          pushToast((err as Error).message || 'Checkout unavailable.', 'error');
+                        } finally {
+                          setCheckoutBusy(null);
+                        }
+                      }}
+                      className="btn-glass mt-4 w-full py-2 text-xs font-medium text-[var(--text-primary)] disabled:opacity-50"
+                    >
+                      {checkoutBusy === pack.id
+                        ? 'Opening...'
+                        : !stripeConfigured || !pack.stripePriceConfigured
+                        ? 'Stripe not configured'
+                        : 'Buy credits'}
+                    </button>
+                  </div>
+                );
+              })}
             </div>
 
             {ledger.length > 0 && (

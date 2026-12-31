@@ -2,38 +2,45 @@ import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import Stripe from 'stripe';
 
-export const MICROS_PER_CREDIT = 100; // 1 credit = 100 micros (supports 0.25/0.5 FRQ grading cleanly)
-export const FRQ_AI_GRADE_MICROS = 25; // 0.25 credit per AI FRQ rubric check
+export const MICROS_PER_CREDIT = 100; // 1 credit = 100 micros ($0.01 USD; supports 0.10/0.25 micro-charges cleanly)
+export const FRQ_AI_GRADE_MICROS = 25; // 0.25 credit per AI FRQ decision grading
+export const MCQ_EXPLAIN_MICROS = 10; // 0.10 credit per AI MCQ explanation
 export const VARIANT_PACK_MICROS = 200; // 2 credits per targeted variant pack
+export const SIGNUP_BONUS_MICROS = 50 * MICROS_PER_CREDIT; // 50 free credits on signup
+export const EDU_BONUS_MICROS = 50 * MICROS_PER_CREDIT; // +50 free credits after verified .edu email
 export const TRIAL_PAGE_CAP = Math.min(30, Math.max(5, Number(process.env.TRIAL_PAGE_CAP) || 30));
 export const TRIAL_SUBNET_LIMIT = Math.max(1, Number(process.env.TRIAL_SUBNET_LIMIT) || 2);
 export const TRIAL_SUBNET_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
- * Starting pack price anchors sized to minimize Stripe fixed-fee drag.
- * Benchmark unit economics against a worst-case 800-page STEM PDF
- * (vision-flagged pages + figure crops + critic/repair passes) before locking live Stripe Price IDs.
+ * One-time credit packs anchored at $0.01 USD / credit:
+ * - Starter:  $10 -> 1,000 credits ($0.0100/cr, base rate)
+ * - Standard: $20 -> 2,100 credits (~$0.0095/cr, ~5% bonus)
+ * - Bulk:     $45 -> 5,000 credits ($0.0090/cr, 10% discount)
  */
 export const CREDIT_PACKS = [
   {
     id: 'starter',
     label: 'Starter',
-    credits: 150,
-    priceUsd: 9,
+    credits: 1000,
+    priceUsd: 10,
+    badge: '',
     stripePriceEnv: 'STRIPE_PRICE_STARTER',
   },
   {
     id: 'standard',
     label: 'Standard',
-    credits: 400,
-    priceUsd: 19,
+    credits: 2100,
+    priceUsd: 20,
+    badge: '5% bonus',
     stripePriceEnv: 'STRIPE_PRICE_STANDARD',
   },
   {
     id: 'semester',
-    label: 'Semester',
-    credits: 1000,
-    priceUsd: 39,
+    label: 'Bulk',
+    credits: 5000,
+    priceUsd: 45,
+    badge: '10% off',
     stripePriceEnv: 'STRIPE_PRICE_SEMESTER',
   },
 ] as const;
@@ -78,6 +85,22 @@ export function isDisposableEmail(email: string): boolean {
   return DISPOSABLE_DOMAINS.has(domain);
 }
 
+/**
+ * Recognizes academic email domains (.edu, .edu.xx, .ac.xx) while rejecting disposable domains.
+ */
+export function isEduEmail(email: string): boolean {
+  const clean = String(email || '').toLowerCase().trim();
+  const at = clean.lastIndexOf('@');
+  if (at <= 0) return false;
+  const domain = clean.slice(at + 1);
+  if (!domain || DISPOSABLE_DOMAINS.has(domain)) return false;
+  return (
+    domain.endsWith('.edu') ||
+    /\.edu\.[a-z]{2,3}$/i.test(domain) ||
+    /\.ac\.[a-z]{2,3}$/i.test(domain)
+  );
+}
+
 export class BillingError extends Error {
   readonly status: number;
   readonly code: string;
@@ -110,6 +133,8 @@ export class BillingService {
       label: p.label,
       credits: p.credits,
       priceUsd: p.priceUsd,
+      badge: p.badge || null,
+      pricePerCreditUsd: Number((p.priceUsd / p.credits).toFixed(4)),
       stripePriceConfigured: Boolean(process.env[p.stripePriceEnv]),
     }));
   }
@@ -263,7 +288,14 @@ export class BillingService {
   grantCredits(params: {
     userId: string;
     deltaMicros: number;
-    reason: 'stripe_purchase' | 'admin_adjust' | 'pdf_refund' | 'frq_refund';
+    reason:
+      | 'stripe_purchase'
+      | 'admin_adjust'
+      | 'pdf_refund'
+      | 'frq_refund'
+      | 'mcq_explain_refund'
+      | 'signup_bonus'
+      | 'edu_bonus';
     refType?: string;
     refId?: string;
     idempotencyKey: string;
@@ -322,7 +354,7 @@ export class BillingService {
   reserveCredits(params: {
     userId: string;
     costMicros: number;
-    reason: 'pdf_reserve' | 'frq_grade' | 'variant_pack';
+    reason: 'pdf_reserve' | 'frq_grade' | 'mcq_explain' | 'variant_pack';
     refType: string;
     refId: string;
     idempotencyKey: string;

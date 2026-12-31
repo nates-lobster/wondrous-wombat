@@ -336,15 +336,15 @@ describe('Osmosis API, Storage, Billing & Ingestion Integration', () => {
     };
     const r1 = ctx.billing.processVerifiedStripeEvent(ev);
     const r2 = ctx.billing.processVerifiedStripeEvent(ev);
-    assert.equal(r1.grantedMicros, 150 * MICROS_PER_CREDIT);
+    assert.equal(r1.grantedMicros, 1000 * MICROS_PER_CREDIT);
     assert.equal(r2.duplicate, true);
-    assert.equal(ctx.billing.ensureBalanceRow(userId).balanceMicros, 150 * MICROS_PER_CREDIT);
+    assert.equal(ctx.billing.ensureBalanceRow(userId).balanceMicros, 1000 * MICROS_PER_CREDIT);
 
     // Cannot overdraw credits
     assert.throws(() =>
       ctx.billing.reserveCredits({
         userId,
-        costMicros: 200 * MICROS_PER_CREDIT,
+        costMicros: 2000 * MICROS_PER_CREDIT,
         reason: 'pdf_reserve',
         refType: 'job',
         refId: 'j-over',
@@ -368,7 +368,7 @@ describe('Osmosis API, Storage, Billing & Ingestion Integration', () => {
       creditsCommitted: 40,
     });
     assert.equal(ref.refundedCredits, 60);
-    assert.equal(ctx.billing.ensureBalanceRow(userId).balanceMicros, 110 * MICROS_PER_CREDIT);
+    assert.equal(ctx.billing.ensureBalanceRow(userId).balanceMicros, 960 * MICROS_PER_CREDIT);
 
     // Free Chapter-1 trial caps pages to TRIAL_PAGE_CAP (<=30) and is single-use
     const trialRes = ctx.billing.redeemTrialForChapter1(
@@ -484,5 +484,272 @@ describe('Osmosis API, Storage, Billing & Ingestion Integration', () => {
       .prepare('SELECT COUNT(*) AS cnt FROM frq_prompts WHERE workspace_id = ?')
       .get(wsId) as { cnt: number };
     assert.ok(Number(frqs.cnt) >= 1);
+  });
+
+  it('grants 50 signup credits + 50 verified .edu credits once and blocks duplicate .edu claims', async () => {
+    const regA = await reqJson(baseUrl, '/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'alice.trial@gmail.com', password: 'Password123!', displayName: 'Alice' },
+    });
+    assert.equal(regA.status, 201);
+    const tokenA = String(regA.body.token);
+
+    const packsA = await reqJson(baseUrl, '/api/v1/billing/packs', { token: tokenA });
+    assert.equal(packsA.status, 200);
+    assert.equal(packsA.body.balanceCredits, 50);
+    assert.equal(packsA.body.signupBonusCredits, 50);
+    assert.equal(packsA.body.eduBonusCredits, 50);
+    assert.equal(packsA.body.mcqExplainCostCredits, 0.1);
+    assert.equal(packsA.body.frqAiGradeCostCredits, 0.25);
+
+    const packs = packsA.body.packs as Array<{ id: string; credits: number; priceUsd: number; badge?: string | null }>;
+    assert.deepEqual(
+      packs.map((p) => ({ id: p.id, priceUsd: p.priceUsd, credits: p.credits, badge: p.badge ?? null })),
+      [
+        { id: 'starter', priceUsd: 10, credits: 1000, badge: null },
+        { id: 'standard', priceUsd: 20, credits: 2100, badge: '5% bonus' },
+        { id: 'semester', priceUsd: 45, credits: 5000, badge: '10% off' },
+      ]
+    );
+
+    // Request non-edu email fails
+    const badEdu = await reqJson(baseUrl, '/api/v1/auth/request-edu-verification', {
+      method: 'POST',
+      token: tokenA,
+      body: { eduEmail: 'alice@gmail.com' },
+    });
+    assert.equal(badEdu.status, 400);
+
+    // Request valid .edu email succeeds and sends link
+    const reqEdu = await reqJson(baseUrl, '/api/v1/auth/request-edu-verification', {
+      method: 'POST',
+      token: tokenA,
+      body: { eduEmail: 'alice@stanford.edu' },
+    });
+    assert.equal(reqEdu.status, 200);
+    const eduMail = [...sentMail].reverse().find((m) => m.to === 'alice@stanford.edu');
+    assert.ok(eduMail, 'Expected .edu verification email');
+    const eduToken = eduMail.text.match(/#\/verify-email\/([A-Za-z0-9_-]+)/)?.[1];
+    assert.ok(eduToken, 'Expected token in .edu verification email');
+
+    const confEdu = await reqJson(baseUrl, '/api/v1/auth/confirm-verification', {
+      method: 'POST',
+      body: { token: eduToken },
+    });
+    assert.equal(confEdu.status, 200);
+    assert.equal(confEdu.body.eduBonusGranted, true);
+    assert.equal(confEdu.body.creditsGranted, 50);
+
+    const packsAfter = await reqJson(baseUrl, '/api/v1/billing/packs', { token: tokenA });
+    assert.equal(packsAfter.body.balanceCredits, 100);
+    assert.ok(packsAfter.body.eduEmailVerifiedAt);
+
+    // Second account cannot claim the same .edu email
+    const regB = await reqJson(baseUrl, '/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'bob.trial@gmail.com', password: 'Password123!', displayName: 'Bob' },
+    });
+    assert.equal(regB.status, 201);
+    const tokenB = String(regB.body.token);
+    const dupEdu = await reqJson(baseUrl, '/api/v1/auth/request-edu-verification', {
+      method: 'POST',
+      token: tokenB,
+      body: { eduEmail: 'alice@stanford.edu' },
+    });
+    assert.equal(dupEdu.status, 409);
+  });
+
+  it('bills OpenRouter decision FRQ grading (0.25 cr) and explainer MCQ (0.10 cr) with auto-refund on failure', async () => {
+    const isolatedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'osmosis-or-test-'));
+    const prevDecision = process.env.OPENROUTER_MODEL_DECISION;
+    const prevExplainer = process.env.OPENROUTER_MODEL_EXPLAINER;
+    process.env.OPENROUTER_MODEL_DECISION = 'test/decision-model';
+    process.env.OPENROUTER_MODEL_EXPLAINER = 'test/explainer-model';
+
+    let shouldFail = false;
+    const seenModels: string[] = [];
+
+    const isolated = createOsmosisServer({
+      dataDir: isolatedDir,
+      startWorker: false,
+      geminiAdapters: {
+        async runStructured() {
+          throw new Error('unused');
+        },
+        async runDecisions() {
+          throw new Error('should not fall back to gemini when llmCaller is configured');
+        },
+        async llmCaller(args) {
+          seenModels.push(String(args.request?.model || ''));
+          if (shouldFail) throw new Error('upstream 503');
+          if (args.telemetry?.stage === 'frq_grade') {
+            return {
+              text: JSON.stringify({
+                results: [{ claimId: 'c1', met: true, probability: 0.92, confidence: 0.88 }],
+              }),
+              finishReason: 'stop',
+              promptTokens: 120,
+              completionTokens: 40,
+              reasoningTokens: 0,
+              imageCount: 0,
+              estimatedCostUsd: 0.0001,
+              latencyMs: 5,
+              httpStatus: 200,
+              provider: 'openrouter',
+              modelId: String(args.request?.model || 'test/decision-model'),
+            };
+          }
+          return {
+            text: JSON.stringify({
+              explanation: 'A proton gradient drives ATP synthase directly.',
+              optionNotes: ['Correct mechanism', 'Wrong energy carrier', 'Unrelated process', 'Not involved'],
+            }),
+            finishReason: 'stop',
+            promptTokens: 100,
+            completionTokens: 60,
+            reasoningTokens: 0,
+            imageCount: 0,
+            estimatedCostUsd: 0.0001,
+            latencyMs: 5,
+            httpStatus: 200,
+            provider: 'openrouter',
+            modelId: String(args.request?.model || 'test/explainer-model'),
+          };
+        },
+      },
+    });
+    const isolatedServer = http.createServer(isolated.app);
+    await new Promise<void>((resolve) => isolatedServer.listen(0, '127.0.0.1', () => resolve()));
+    const isolatedAddr = isolatedServer.address() as { port: number };
+    const isolatedUrl = `http://127.0.0.1:${isolatedAddr.port}`;
+
+    try {
+      const reg = await reqJson(isolatedUrl, '/api/v1/auth/register', {
+        method: 'POST',
+        body: { email: 'oruser@example.com', password: 'Password123!' },
+      });
+      assert.equal(reg.status, 201);
+      const token = String(reg.body.token);
+
+      const wsId = 'ws-or-test';
+      const nowIso = new Date().toISOString();
+      await reqJson(isolatedUrl, `/api/v1/sync/workspace/${wsId}`, {
+        method: 'PUT',
+        token,
+        body: {
+          id: wsId,
+          name: 'Bio',
+          settings: {},
+          questions: [
+            {
+              id: 'q1',
+              chapter: 'Ch 1',
+              topic: 'Bioenergetics',
+              keywords: [],
+              question: 'What powers ATP synthase?',
+              options: ['Proton gradient', 'ATP hydrolysis', 'Photosystem I', 'RNA polymerase'],
+              answer: 0,
+              explanation: 'Chemiosmosis.',
+              variants: [],
+              progress: {
+                stage: 'unseen',
+                stability: 0,
+                difficulty: 5,
+                reps: 0,
+                lapses: 0,
+                consecutiveCorrect: 0,
+                seen: 0,
+                correctCount: 0,
+                attemptCount: 0,
+                lastReviewedAt: null,
+                dueAt: null,
+                lastVariantIndex: -1,
+                avgActiveSeconds: 0,
+                totalActiveSeconds: 0,
+                firstSeenAt: null,
+                firstMasteredAt: null,
+                attemptsToMastery: null,
+                secondsToMastery: null,
+                recoveredFlag: false,
+                leechFlag: false,
+                leechAcknowledged: false,
+                lastConfidence: null,
+                highConfMisses: 0,
+                lastLatencyRatio: null,
+                normalizedWordCount: 4,
+              },
+              updatedAt: nowIso,
+            },
+          ],
+          frqPrompts: [
+            {
+              id: 'frq1',
+              conceptId: 'ch1:mito',
+              chapter: 'Ch 1',
+              topic: 'Bioenergetics',
+              prompt: 'Describe chemiosmosis.',
+              rubricClaims: [{ id: 'c1', label: 'Proton gradient drives ATP synthesis', weight: 2, conceptId: 'ch1:mito' }],
+              sampleAnswer: 'Protons flow down gradient through ATP synthase.',
+              attempts: [],
+              updatedAt: nowIso,
+            },
+          ],
+          cards: [],
+          sessions: [],
+          checkpoints: [],
+        },
+      });
+
+      // Success: FRQ grade costs 0.25 cr -> balance 49.75
+      const frqOk = await reqJson(isolatedUrl, '/api/v1/frq/frq1/ai-grade', {
+        method: 'POST',
+        token,
+        body: { workspaceId: wsId, responseText: 'Protons flow through ATP synthase to make ATP.' },
+      });
+      assert.equal(frqOk.status, 200);
+      assert.equal(frqOk.body.costCredits, 0.25);
+      assert.equal(frqOk.body.earnedWeight, 2);
+      assert.equal(frqOk.body.balanceCredits, 49.75);
+      assert.equal(seenModels[0], 'test/decision-model');
+
+      // Success: MCQ explain costs 0.10 cr -> balance 49.65
+      const expOk = await reqJson(isolatedUrl, '/api/v1/questions/q1/ai-explain', {
+        method: 'POST',
+        token,
+        body: { workspaceId: wsId, selectedIndex: 1, followUp: 'Why not B?' },
+      });
+      assert.equal(expOk.status, 200);
+      assert.equal(expOk.body.costCredits, 0.1);
+      assert.equal(expOk.body.balanceCredits, 49.65);
+      assert.ok(String(expOk.body.explanation).includes('proton gradient'));
+      assert.equal((expOk.body.optionNotes as string[]).length, 4);
+      assert.equal(seenModels[1], 'test/explainer-model');
+
+      // Failure refunds exact credits for both endpoints
+      shouldFail = true;
+      const frqFail = await reqJson(isolatedUrl, '/api/v1/frq/frq1/ai-grade', {
+        method: 'POST',
+        token,
+        body: { workspaceId: wsId, responseText: 'Protons.' },
+      });
+      assert.equal(frqFail.status, 502);
+      const expFail = await reqJson(isolatedUrl, '/api/v1/questions/q1/ai-explain', {
+        method: 'POST',
+        token,
+        body: { workspaceId: wsId },
+      });
+      assert.equal(expFail.status, 502);
+
+      const balAfterFail = await reqJson(isolatedUrl, '/api/v1/billing/packs', { token });
+      assert.equal(balAfterFail.body.balanceCredits, 49.65);
+    } finally {
+      if (prevDecision === undefined) delete process.env.OPENROUTER_MODEL_DECISION;
+      else process.env.OPENROUTER_MODEL_DECISION = prevDecision;
+      if (prevExplainer === undefined) delete process.env.OPENROUTER_MODEL_EXPLAINER;
+      else process.env.OPENROUTER_MODEL_EXPLAINER = prevExplainer;
+      isolated.close();
+      await new Promise<void>((resolve) => isolatedServer.close(() => resolve()));
+      fs.rmSync(isolatedDir, { recursive: true, force: true });
+    }
   });
 });

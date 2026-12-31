@@ -9,6 +9,7 @@ import {
   Eye,
   Flag,
   Layers,
+  Loader2,
   MoreHorizontal,
   Pause,
   Pencil,
@@ -31,6 +32,7 @@ import {
   topicCompositeKey,
 } from '../core/engine';
 import { getShortcutDigit, isEnterKey } from '../core/platform';
+import { api } from '../core/storage';
 import { useOsmosis } from '../context/OsmosisContext';
 import { Modal } from './ui/Modal';
 import { ConfirmDialog } from './ui/ConfirmDialog';
@@ -69,6 +71,8 @@ export function StudyView() {
     acknowledgeLeech,
     openCitationViewer,
     setView,
+    user,
+    openAuthModal,
   } = useOsmosis();
 
   const draft = activeWorkspace.activeDraft;
@@ -95,6 +99,14 @@ export function StudyView() {
   const [finishConfirmOpen, setFinishConfirmOpen] = useState(false);
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
   const [askAiOpen, setAskAiOpen] = useState(false);
+  const [aiFollowUp, setAiFollowUp] = useState('');
+  const [aiExplainBusy, setAiExplainBusy] = useState(false);
+  const [aiExplainError, setAiExplainError] = useState<string | null>(null);
+  const [aiExplainResult, setAiExplainResult] = useState<{
+    explanation: string;
+    optionNotes: string[];
+    balanceCredits: number;
+  } | null>(null);
   const [relevantCardsOpen, setRelevantCardsOpen] = useState(false);
   const [relevantCardIdx, setRelevantCardIdx] = useState(0);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
@@ -163,6 +175,10 @@ export function StudyView() {
     setOptionsRevealed(false);
     setQuestionElapsedMs(0);
     setAskAiOpen(false);
+    setAiFollowUp('');
+    setAiExplainBusy(false);
+    setAiExplainError(null);
+    setAiExplainResult(null);
     setMoreMenuOpen(false);
     lastTickRef.current = Date.now();
     lastActivityRef.current = Date.now();
@@ -1348,11 +1364,14 @@ export function StudyView() {
 
                   <button
                     type="button"
-                    onClick={() => setAskAiOpen(true)}
+                    onClick={() => {
+                      setAiExplainError(null);
+                      setAskAiOpen(true);
+                    }}
                     className="btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)]"
                   >
                     <Sparkles className="h-3.5 w-3.5 text-[var(--stripe-accent)]" />
-                    Ask AI
+                    Explain (0.1 cr)
                   </button>
 
                   {matchingCardCount > 0 && (
@@ -1493,27 +1512,136 @@ export function StudyView() {
         )}
       </div>
 
-      {/* Ask AI Placeholder Modal (no live LLM call yet) */}
+      {/* Live OpenRouter MCQ Explainer Modal (0.10 credits) */}
       <Modal
         open={askAiOpen}
         onClose={() => setAskAiOpen(false)}
-        title="Ask AI about this question"
-        description="Placeholder — follow-up AI tutoring is not connected yet."
-        size="sm"
+        title="Explain this question"
+        description="0.10 credits per explanation · auto-refunded if generation fails."
+        size="md"
         footer={
-          <button
-            type="button"
-            onClick={() => setAskAiOpen(false)}
-            className="btn-primary px-4 py-2 text-sm"
-          >
-            Got it
-          </button>
+          <div className="flex w-full items-center justify-between gap-2">
+            {aiExplainResult ? (
+              <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
+                Balance: {aiExplainResult.balanceCredits.toFixed(2)} cr
+              </span>
+            ) : (
+              <span className="font-mono text-xs text-[var(--text-muted)]">0.10 cr / run</span>
+            )}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setAskAiOpen(false)}
+                className="btn-glass px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)]"
+              >
+                Close
+              </button>
+              {user ? (
+                <button
+                  type="button"
+                  disabled={aiExplainBusy}
+                  onClick={async () => {
+                    if (!currentItem || !currentQuestion) return;
+                    setAiExplainBusy(true);
+                    setAiExplainError(null);
+                    try {
+                      const originalSelected =
+                        selectedIndex !== null && currentItem.optionOrder
+                          ? currentItem.optionOrder[selectedIndex] ?? selectedIndex
+                          : selectedIndex;
+                      const res = await api.explainQuestion(currentQuestion.id, {
+                        workspaceId: activeWorkspace.id,
+                        selectedIndex: originalSelected,
+                        followUp: aiFollowUp.trim() || undefined,
+                      });
+                      setAiExplainResult({
+                        explanation: res.explanation,
+                        optionNotes: res.optionNotes || [],
+                        balanceCredits: res.balanceCredits,
+                      });
+                    } catch (err) {
+                      setAiExplainError((err as Error).message || 'Could not generate explanation.');
+                    } finally {
+                      setAiExplainBusy(false);
+                    }
+                  }}
+                  className="btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium disabled:opacity-50"
+                >
+                  {aiExplainBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {aiExplainBusy
+                    ? 'Explaining...'
+                    : aiExplainResult
+                    ? 'Ask follow-up (0.1 cr)'
+                    : 'Explain (0.1 cr)'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAskAiOpen(false);
+                    openAuthModal('login');
+                  }}
+                  className="btn-primary px-4 py-2 text-xs font-medium"
+                >
+                  Sign in to explain
+                </button>
+              )}
+            </div>
+          </div>
         }
       >
-        <div className="space-y-3 text-sm text-[var(--text-secondary)]">
-          <p>
-            Once wired up, you&apos;ll be able to ask why a specific distractor looked tempting, request an analogy, or link this concept to a textbook section.
-          </p>
+        <div className="space-y-4 text-sm text-[var(--text-secondary)]">
+          {!user && (
+            <p className="text-xs text-[var(--text-muted)]">
+              Sign in to use AI MCQ explanations with your prepaid credits (50 free on sign-up, +50 with a verified .edu email).
+            </p>
+          )}
+
+          {user && (
+            <label className="block text-xs font-medium text-[var(--text-secondary)]">
+              Optional follow-up question
+              <input
+                type="text"
+                maxLength={300}
+                value={aiFollowUp}
+                onChange={(e) => setAiFollowUp(e.target.value)}
+                placeholder="e.g. Why isn't choice B right? Give a quick analogy."
+                className="glass-input mt-1.5 w-full px-3 py-2 text-sm"
+              />
+            </label>
+          )}
+
+          {aiExplainError && (
+            <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-[var(--state-due)]">
+              {aiExplainError}
+            </div>
+          )}
+
+          {aiExplainResult && (
+            <div className="space-y-3 rounded-xl border border-[var(--glass-line)] bg-[var(--bg-canvas)]/50 p-4">
+              <p className="whitespace-pre-wrap text-sm leading-relaxed text-[var(--text-primary)]">
+                {aiExplainResult.explanation}
+              </p>
+              {aiExplainResult.optionNotes.length > 0 && (
+                <div className="border-t border-[var(--border-hairline)] pt-3 space-y-1.5">
+                  <div className="text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
+                    Option breakdown
+                  </div>
+                  <ul className="space-y-1.5 text-xs text-[var(--text-secondary)]">
+                    {aiExplainResult.optionNotes.map((note, idx) => (
+                      <li key={idx} className="leading-snug">
+                        <span className="font-mono font-semibold text-[var(--text-primary)] mr-1.5">
+                          {String.fromCharCode(65 + idx)}.
+                        </span>
+                        {note}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+
           {hasCitation && (
             <button
               type="button"
@@ -1524,7 +1652,7 @@ export function StudyView() {
               className="btn-glass inline-flex items-center gap-2 px-3 py-2 text-xs font-medium text-[var(--accent-text)]"
             >
               <BookOpen className="h-3.5 w-3.5" />
-              Open linked book source instead
+              Open linked book source
             </button>
           )}
         </div>

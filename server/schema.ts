@@ -406,6 +406,9 @@ export function initSchemaAndMigrate(db: DatabaseSync): void {
   // Safe additive migrations for pre-existing databases
   addColumnIfMissing(db, 'users', 'role', "TEXT NOT NULL DEFAULT 'user'");
   addColumnIfMissing(db, 'users', 'email_verified_at_utc', 'TEXT');
+  addColumnIfMissing(db, 'users', 'edu_email', 'TEXT');
+  addColumnIfMissing(db, 'users', 'edu_email_verified_at_utc', 'TEXT');
+  addColumnIfMissing(db, 'auth_tokens', 'target_email', 'TEXT');
   addColumnIfMissing(db, 'questions', 'concept_id', 'TEXT');
   addColumnIfMissing(db, 'questions', 'citation_json', 'TEXT');
   addColumnIfMissing(db, 'questions', 'origin', "TEXT NOT NULL DEFAULT 'manual'");

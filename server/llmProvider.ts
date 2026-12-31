@@ -22,6 +22,8 @@ export interface PipelineRuntimeConfig {
   openRouterApiKey: string;
   primaryModel: string;
   lightModel: string;
+  decisionModel: string;
+  explainerModel: string;
   promptVersion: string;
   reasoningByStage: Record<PipelineReasoningStage, ReasoningEffort>;
   baseRateCreditsPerPage: number;
@@ -81,6 +83,14 @@ export function getPipelineConfig(): PipelineRuntimeConfig {
     provider === 'openrouter'
       ? String(process.env.OPENROUTER_MODEL_LIGHT || '').trim() || primaryModel
       : GEMINI_MODELS.fastExtract;
+  const decisionModel =
+    provider === 'openrouter'
+      ? String(process.env.OPENROUTER_MODEL_DECISION || '').trim() || lightModel
+      : GEMINI_MODELS.critic;
+  const explainerModel =
+    provider === 'openrouter'
+      ? String(process.env.OPENROUTER_MODEL_EXPLAINER || '').trim() || lightModel
+      : GEMINI_MODELS.fastExtract;
 
   const baseRate = Number(process.env.INGEST_BASE_RATE_CREDITS_PER_PAGE);
   const mult50 = Number(process.env.INGEST_DENSITY_MULTIPLIER_50);
@@ -110,6 +120,8 @@ export function getPipelineConfig(): PipelineRuntimeConfig {
     openRouterApiKey,
     primaryModel,
     lightModel,
+    decisionModel,
+    explainerModel,
     promptVersion: String(process.env.PROMPT_VERSION || 'v2.0').trim() || 'v2.0',
     reasoningByStage,
     baseRateCreditsPerPage: Number.isFinite(baseRate) && baseRate > 0 ? baseRate : 1,
@@ -233,7 +245,7 @@ export function getTokenPricingParams(): TokenPricingParams {
     avgTokensPerCardOutput: readPosNum('AVG_TOKENS_PER_CARD_OUTPUT', 85),
     avgTokensPerTopicLockInput: readPosNum('AVG_TOKENS_PER_TOPIC_LOCK_INPUT', 1800),
     avgTokensPerTopicLockOutput: readPosNum('AVG_TOKENS_PER_TOPIC_LOCK_OUTPUT', 220),
-    markupMultiplier: readPosNum('PRICING_MARKUP_MULTIPLIER', 2.0),
+    markupMultiplier: readPosNum('PRICING_MARKUP_MULTIPLIER', 1.6),
     usdPerCredit: readPosNum('USD_PER_CREDIT', 0.01),
   };
 }

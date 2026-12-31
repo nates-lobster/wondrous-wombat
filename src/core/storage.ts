@@ -372,11 +372,22 @@ export const api = {
     apiFetch<{ ok: boolean; alreadyVerified?: boolean }>('/api/v1/auth/request-verification', {
       method: 'POST',
     }),
+  requestEduVerification: (eduEmail?: string) =>
+    apiFetch<{ ok: boolean; alreadyVerified?: boolean; eduEmail?: string }>(
+      '/api/v1/auth/request-edu-verification',
+      {
+        method: 'POST',
+        body: JSON.stringify({ eduEmail }),
+      }
+    ),
   confirmVerification: (token: string) =>
-    apiFetch<{ ok: boolean }>('/api/v1/auth/confirm-verification', {
-      method: 'POST',
-      body: JSON.stringify({ token }),
-    }),
+    apiFetch<{ ok: boolean; eduBonusGranted?: boolean; creditsGranted?: number }>(
+      '/api/v1/auth/confirm-verification',
+      {
+        method: 'POST',
+        body: JSON.stringify({ token }),
+      }
+    ),
   bootstrapSync: () =>
     apiFetch<{ user: UserAccount; workspaces: Workspace[]; latestSeq: number }>('/api/v1/sync/bootstrap'),
   pushSync: (changes: import('./types').SyncMutation[]) =>
@@ -462,7 +473,13 @@ export const api = {
       trialEligible: boolean;
       trialReason: string | null;
       trialPageCap: number;
+      signupBonusCredits?: number;
+      eduBonusCredits?: number;
+      eduEmail?: string | null;
+      eduEmailVerifiedAt?: string | null;
+      smtpConfigured?: boolean;
       frqAiGradeCostCredits: number;
+      mcqExplainCostCredits?: number;
       variantPackCostCredits: number;
       stripeConfigured: boolean;
     }>('/api/v1/billing/packs'),
@@ -664,7 +681,23 @@ export const api = {
       totalWeight: number;
       claimResults: Array<{ claimId: string; met: boolean; probability: number; confidence: number }>;
       costCredits: number;
+      balanceCredits?: number;
     }>(`/api/v1/frq/${encodeURIComponent(frqId)}/ai-grade`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  explainQuestion: (
+    questionId: string,
+    payload: { workspaceId: string; selectedIndex?: number | null; followUp?: string }
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      explainId: string;
+      explanation: string;
+      optionNotes: string[];
+      costCredits: number;
+      balanceCredits: number;
+    }>(`/api/v1/questions/${encodeURIComponent(questionId)}/ai-explain`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
