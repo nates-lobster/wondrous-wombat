@@ -93,12 +93,12 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
   const [hideVersion, setHideVersion] = useState<boolean>(() => readHideVersion());
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 1280px)').matches : true
   );
   const triggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    const mq = window.matchMedia('(min-width: 1024px)');
+    const mq = window.matchMedia('(min-width: 1280px)');
     const onChange = (e: MediaQueryListEvent) => {
       setIsDesktop(e.matches);
       setMenuOpen(false);
@@ -245,7 +245,7 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
                       <span
                         aria-hidden="true"
                         title={`${modAria}+${flatIdx + 1}`}
-                        className="ml-auto hidden font-mono text-[10px] text-[var(--text-muted)]/75 opacity-0 transition-opacity group-hover:opacity-100 lg:inline"
+                        className="ml-auto hidden font-mono text-[10px] text-[var(--text-muted)]/75 opacity-0 transition-opacity group-hover:opacity-100 xl:inline"
                       >
                         {modLabel}{flatIdx + 1}
                       </span>
@@ -459,7 +459,7 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
   return (
     <>
       {isDesktop && (
-        <aside className="hidden w-[240px] shrink-0 border-r border-[var(--glass-line)] lg:block lg:sticky lg:top-0 lg:h-screen">
+        <aside className="hidden w-[240px] shrink-0 border-r border-[var(--glass-line)] xl:block xl:sticky xl:top-0 xl:h-screen">
           {content}
         </aside>
       )}

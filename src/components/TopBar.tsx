@@ -47,15 +47,15 @@ export function TopBar() {
 
   return (
     <header
-      className="glass-chrome sticky top-0 hidden h-14 items-center justify-between gap-3 border-b border-[var(--glass-line)] px-4 sm:px-6 lg:flex shrink-0"
+      className="glass-chrome sticky top-0 hidden h-14 items-center justify-between gap-3 border-b border-[var(--glass-line)] px-4 sm:px-6 xl:flex shrink-0"
       style={{ zIndex: Z_HEADER }}
     >
       <div className="flex min-w-0 items-center gap-2.5">
-        <OsmosisLogo size={22} className="shrink-0 lg:hidden" />
+        <OsmosisLogo size={22} className="shrink-0 xl:hidden" />
 
         <div className="flex min-w-0 items-baseline gap-2 text-[13px]">
-          <span className="hidden truncate text-[var(--text-muted)] lg:inline">{activeWorkspace.name}</span>
-          <span className="hidden text-[var(--text-muted)]/60 lg:inline" aria-hidden="true">/</span>
+          <span className="hidden truncate text-[var(--text-muted)] xl:inline">{activeWorkspace.name}</span>
+          <span className="hidden text-[var(--text-muted)]/60 xl:inline" aria-hidden="true">/</span>
           <h1 className="font-display truncate text-[15px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
             {VIEW_LABELS[view]}
           </h1>
@@ -92,7 +92,7 @@ export function TopBar() {
             <span className="hidden sm:inline">Credits</span>
           </button>
         )}
-        <div className="hidden lg:inline-flex">
+        <div className="hidden xl:inline-flex">
           <PWAInstallButton variant="compact" />
         </div>
       </div>

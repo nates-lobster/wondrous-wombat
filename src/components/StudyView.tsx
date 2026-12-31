@@ -1278,7 +1278,7 @@ export function StudyView() {
                   >
                     <Pencil className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                     <span>Edit question</span>
-                    <kbd className="keycap ml-auto hidden font-mono text-[10px] lg:inline-flex">E</kbd>
+                    <kbd className="keycap ml-auto hidden font-mono text-[10px] xl:inline-flex">E</kbd>
                   </button>
                   <div className="my-1 border-t border-[var(--glass-line)]" />
                 </>
@@ -1389,7 +1389,7 @@ export function StudyView() {
               setManualPaused(false);
               setAutoPauseReason(null);
             }}
-            className="btn-primary mt-5 hidden lg:inline-flex items-center gap-2 rounded-full px-5 py-2 text-sm"
+            className="btn-primary mt-5 hidden xl:inline-flex items-center gap-2 rounded-full px-5 py-2 text-sm"
           >
             <Play className="h-4 w-4 fill-current" />
             Resume <kbd className="keycap ml-1 font-mono text-[10px]">Space</kbd>
@@ -1431,7 +1431,7 @@ export function StudyView() {
               <button
                 type="button"
                 onClick={() => setOptionsRevealed(true)}
-                className="btn-primary mt-4 hidden lg:inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm"
+                className="btn-primary mt-4 hidden xl:inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm"
               >
                 <Eye className="h-4 w-4" />
                 Reveal options <kbd className="keycap ml-1 font-mono text-[10px]">R</kbd>
@@ -1496,11 +1496,11 @@ export function StudyView() {
                       onClick={() => handleSelectOption(idx)}
                       className={`flex w-full items-start gap-2.5 sm:gap-3.5 rounded-xl border px-3 py-2.5 sm:px-4 sm:py-3.5 text-left text-[13.5px] sm:text-sm leading-snug ${stateStyle}`}
                     >
-                      {/* Letter pill on mobile; keycap digit on desktop */}
-                      <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-[var(--glass-line)] bg-[var(--bg-canvas)]/55 font-mono text-[10.5px] font-medium text-[var(--text-secondary)] lg:hidden">
+                      {/* Letter pill on phone/tablet; keycap digit on desktop */}
+                      <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-[var(--glass-line)] bg-[var(--bg-canvas)]/55 font-mono text-[10.5px] font-medium text-[var(--text-secondary)] xl:hidden">
                         {String.fromCharCode(65 + idx)}
                       </span>
-                      <span className="keycap mt-0.5 hidden shrink-0 font-mono tabular-nums lg:inline-flex">
+                      <span className="keycap mt-0.5 hidden shrink-0 font-mono tabular-nums xl:inline-flex">
                         {idx + 1}
                       </span>
                       <span className="flex-1 pt-0.5">{opt}</span>
@@ -1540,9 +1540,9 @@ export function StudyView() {
             </div>
           )}
 
-          {/* Confirm bar while selecting — desktop only (dock center orb confirms on mobile) */}
+          {/* Confirm bar while selecting — desktop only (dock orb confirms on phone/tablet) */}
           {phase === 'selecting' && !blindRecallActive && selectedIndex !== null && (
-            <div className="hidden lg:flex mt-5 items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-4">
+            <div className="hidden xl:flex mt-5 items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-4">
               <span className="text-xs text-[var(--text-muted)]">
                 Choice <span className="font-mono text-[var(--text-primary)]">{selectedIndex + 1}</span> selected
                 {answerSwitches > 0 && (
@@ -1602,7 +1602,7 @@ export function StudyView() {
                 </span>
               </div>
 
-              <div className="hidden lg:flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="hidden xl:flex flex-wrap items-center justify-between gap-3 pt-1">
                 <div className="flex flex-wrap items-center gap-2">
                   {hasCitation ? (
                     <button
@@ -1718,7 +1718,7 @@ export function StudyView() {
                       onClick={() => handlePickConfidence(c.id)}
                       className="btn-glass flex flex-col items-center gap-1.5 rounded-2xl px-3 py-3.5 text-sm font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)]"
                     >
-                      <kbd className="keycap hidden font-mono text-[11px] lg:inline-flex">{c.key}</kbd>
+                      <kbd className="keycap hidden font-mono text-[11px] xl:inline-flex">{c.key}</kbd>
                       <span>{c.label}</span>
                     </button>
                   ))}
@@ -1728,7 +1728,7 @@ export function StudyView() {
                   onClick={() => setPhase('selecting')}
                   className="mt-4 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 >
-                  Change answer <span className="hidden lg:inline">(<kbd className="font-mono">Esc</kbd>)</span>
+                  Change answer <span className="hidden xl:inline">(<kbd className="font-mono">Esc</kbd>)</span>
                 </button>
               </div>
             </div>
@@ -1737,7 +1737,7 @@ export function StudyView() {
       )}
 
       {/* Minimal dynamic shortcut strip — desktop only */}
-      <div className="hidden lg:flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)]">
+      <div className="hidden xl:flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)]">
         {phase === 'selecting' && (
           <>
             {blindRecallActive ? (

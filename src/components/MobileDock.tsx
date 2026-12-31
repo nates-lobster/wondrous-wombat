@@ -108,6 +108,7 @@ export function MobileDock() {
     deleteWorkspace,
     themeMode,
     setThemeMode,
+    tabletDockPosition,
     user,
     openAuthModal,
     logoutAccount,
@@ -393,6 +394,7 @@ export function MobileDock() {
     active = false,
     disabled = false,
     tone = 'default',
+    variant = 'phone',
     onClick,
   }: {
     id: string;
@@ -401,32 +403,40 @@ export function MobileDock() {
     active?: boolean;
     disabled?: boolean;
     tone?: 'default' | 'accent';
+    variant?: 'phone' | 'tablet';
     onClick: () => void;
-  }) => (
-    <button
-      key={id}
-      type="button"
-      disabled={disabled}
-      onClick={onClick}
-      aria-current={active ? 'page' : undefined}
-      className={`flex min-w-[52px] flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-1.5 py-1.5 text-[10px] font-medium transition-all duration-150 ${
-        disabled
-          ? 'opacity-35 text-[var(--text-muted)] cursor-not-allowed'
-          : active
-          ? 'liquid-dock-tab-active text-[var(--text-primary)]'
-          : tone === 'accent'
-          ? 'text-[var(--accent-text)] hover:text-[var(--text-primary)]'
-          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-      }`}
-    >
-      <Icon
-        className={`h-[17px] w-[17px] shrink-0 transition-colors ${
-          active || tone === 'accent' ? 'text-[var(--accent-text)]' : ''
+  }) => {
+    const isTablet = variant === 'tablet';
+    return (
+      <button
+        key={id}
+        type="button"
+        disabled={disabled}
+        onClick={onClick}
+        aria-current={active ? 'page' : undefined}
+        className={`flex flex-col items-center justify-center rounded-full font-medium whitespace-nowrap transition-all duration-150 ${
+          isTablet
+            ? 'min-w-[66px] lg:min-w-[78px] gap-1 px-3 py-1.5 text-[11px]'
+            : 'min-w-[52px] flex-1 gap-0.5 px-1.5 py-1.5 text-[10px]'
+        } ${
+          disabled
+            ? 'opacity-35 text-[var(--text-muted)] cursor-not-allowed'
+            : active
+            ? 'liquid-dock-tab-active text-[var(--text-primary)]'
+            : tone === 'accent'
+            ? 'text-[var(--accent-text)] hover:text-[var(--text-primary)]'
+            : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
         }`}
-      />
-      <span className="truncate leading-none">{label}</span>
-    </button>
-  );
+      >
+        <Icon
+          className={`shrink-0 transition-colors ${
+            isTablet ? 'h-[18px] w-[18px]' : 'h-[17px] w-[17px]'
+          } ${active || tone === 'accent' ? 'text-[var(--accent-text)]' : ''}`}
+        />
+        <span className="truncate leading-none">{label}</span>
+      </button>
+    );
+  };
 
   const hasSecondaryDecks = cardsEnabled || frqEnabled;
   const bothDecksEnabled = cardsEnabled && frqEnabled;
@@ -448,20 +458,210 @@ export function MobileDock() {
     view === 'admin' ||
     moreSheetOpen;
 
+  const tabletMoreActive = view === 'admin' || moreSheetOpen;
+
   const CenterIcon = centerConfig.Icon;
+
+  const renderActionOrb = (placement: 'phone' | 'left' | 'center' | 'right') => {
+    const isTablet = placement !== 'phone';
+    const marginClass =
+      placement === 'left'
+        ? 'pr-2 pl-0.5'
+        : placement === 'right'
+        ? 'pl-2 pr-0.5'
+        : isTablet
+        ? 'px-2'
+        : 'px-1.5';
+
+    return (
+      <div className={`relative flex shrink-0 items-center justify-center ${marginClass}`}>
+        <button
+          type="button"
+          onPointerDown={handleOrbPointerDown}
+          onPointerUp={clearHoldTimers}
+          onPointerLeave={clearHoldTimers}
+          onPointerCancel={clearHoldTimers}
+          onContextMenu={(e) => e.preventDefault()}
+          onClick={handleOrbClick}
+          aria-label={centerConfig.label}
+          title="Tap for action · Hold for Home"
+          className={`liquid-dock-orb relative -my-3.5 flex select-none touch-manipulation items-center justify-center rounded-full transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+            isTablet ? 'h-[56px] w-[56px]' : 'h-[54px] w-[54px]'
+          } ${
+            holding
+              ? 'scale-90'
+              : centerConfig.pulse
+              ? 'liquid-dock-orb-pulse active:scale-95'
+              : 'active:scale-95'
+          } ${centerConfig.dimmed ? 'opacity-60' : ''}`}
+        >
+          {holding && (
+            <svg
+              viewBox="0 0 60 60"
+              className="pointer-events-none absolute -inset-1 h-[62px] w-[62px] -rotate-90"
+              aria-hidden="true"
+            >
+              <circle
+                cx="30"
+                cy="30"
+                r="28"
+                fill="none"
+                stroke="rgba(255,255,255,0.85)"
+                strokeWidth="2.5"
+                strokeDasharray="176"
+                strokeDashoffset="0"
+                strokeLinecap="round"
+                style={{
+                  animation: `osmosis-hold-ring ${HOLD_MS - 85}ms linear forwards`,
+                }}
+              />
+            </svg>
+          )}
+          <CenterIcon
+            className={`h-5 w-5 ${
+              CenterIcon === Play ? 'translate-x-[1px] fill-current' : ''
+            }`}
+          />
+        </button>
+      </div>
+    );
+  };
+
+  // Expanded direct-access tablet navigation buttons
+  const tabletButtons: React.ReactNode[] = studyWrongMode
+    ? [
+        renderDockButton({
+          id: 't-dashboard',
+          label: 'Home',
+          Icon: LayoutDashboard,
+          variant: 'tablet',
+          onClick: () => setView('dashboard'),
+        }),
+        renderDockButton({
+          id: 't-study-explain',
+          label: 'Explain',
+          Icon: Sparkles,
+          tone: 'accent',
+          variant: 'tablet',
+          onClick: () => dispatchStudyDockCommand('explain'),
+        }),
+        renderDockButton({
+          id: 't-study-card',
+          label: 'Card',
+          Icon: Layers,
+          disabled: studyDock.matchingCardCount === 0,
+          variant: 'tablet',
+          onClick: () => dispatchStudyDockCommand('card'),
+        }),
+        renderDockButton({
+          id: 't-study-source',
+          label: 'Source',
+          Icon: BookOpen,
+          disabled: !studyDock.hasCitation,
+          tone: studyDock.hasCitation ? 'accent' : 'default',
+          variant: 'tablet',
+          onClick: () => dispatchStudyDockCommand('source'),
+        }),
+        renderDockButton({
+          id: 't-study-edit',
+          label: 'Edit',
+          Icon: Pencil,
+          variant: 'tablet',
+          onClick: () => dispatchStudyDockCommand('edit'),
+        }),
+        renderDockButton({
+          id: 't-more',
+          label: 'More',
+          Icon: MoreHorizontal,
+          active: tabletMoreActive,
+          variant: 'tablet',
+          onClick: () => setMoreSheetOpen(true),
+        }),
+      ]
+    : [
+        renderDockButton({
+          id: 't-dashboard',
+          label: 'Home',
+          Icon: LayoutDashboard,
+          active: view === 'dashboard',
+          variant: 'tablet',
+          onClick: () => setView('dashboard'),
+        }),
+        renderDockButton({
+          id: 't-library',
+          label: 'Bank',
+          Icon: BookOpen,
+          active: view === 'library',
+          variant: 'tablet',
+          onClick: () => setView('library'),
+        }),
+        ...(cardsEnabled
+          ? [
+              renderDockButton({
+                id: 't-cards',
+                label: 'Cards',
+                Icon: Layers,
+                active: view === 'flashcards',
+                variant: 'tablet',
+                onClick: () => setView('flashcards'),
+              }),
+            ]
+          : []),
+        ...(frqEnabled
+          ? [
+              renderDockButton({
+                id: 't-frq',
+                label: 'FRQ',
+                Icon: FileText,
+                active: view === 'frq',
+                variant: 'tablet',
+                onClick: () => setView('frq'),
+              }),
+            ]
+          : []),
+        renderDockButton({
+          id: 't-statistics',
+          label: 'Stats',
+          Icon: BarChart3,
+          active: view === 'statistics',
+          variant: 'tablet',
+          onClick: () => setView('statistics'),
+        }),
+        renderDockButton({
+          id: 't-settings',
+          label: 'Settings',
+          Icon: Settings,
+          active: view === 'settings',
+          variant: 'tablet',
+          onClick: () => setView('settings'),
+        }),
+        renderDockButton({
+          id: 't-more',
+          label: 'More',
+          Icon: MoreHorizontal,
+          active: tabletMoreActive,
+          variant: 'tablet',
+          onClick: () => setMoreSheetOpen(true),
+        }),
+      ];
+
+  const tabletMid = Math.floor(tabletButtons.length / 2);
 
   return (
     <>
       <div
-        className="pointer-events-none fixed inset-x-0 bottom-0 flex justify-center px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:hidden"
+        className="pointer-events-none fixed inset-x-0 bottom-0 flex justify-center px-3 md:px-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] xl:hidden"
         style={{ zIndex: Z_DRAWER }}
       >
-        <div ref={dockRef} className="pointer-events-auto relative w-full max-w-[396px]">
-          {/* Liquid Glass popover above dock for Study Decks */}
+        <div
+          ref={dockRef}
+          className="pointer-events-auto relative w-full max-w-[396px] md:w-fit md:max-w-[calc(100vw-2.5rem)]"
+        >
+          {/* Liquid Glass popover above phone dock for Study Decks */}
           {studyMenuOpen && (
             <div
               role="menu"
-              className="liquid-dock animate-osmosis-in absolute bottom-[calc(100%+12px)] right-14 min-w-[200px] rounded-[22px] p-1.5 space-y-0.5"
+              className="liquid-dock animate-osmosis-in md:hidden absolute bottom-[calc(100%+12px)] right-14 min-w-[200px] rounded-[22px] p-1.5 space-y-0.5"
             >
               {cardsEnabled && (
                 <button
@@ -502,10 +702,10 @@ export function MobileDock() {
             </div>
           )}
 
-          {/* Main Liquid Glass Capsule Island */}
+          {/* Phone Liquid Glass Capsule Island (< md) */}
           <nav
             aria-label="Mobile navigation"
-            className="liquid-dock flex items-center justify-between gap-1 rounded-full px-2 py-1.5"
+            className="liquid-dock flex items-center justify-between gap-1 rounded-full px-2 py-1.5 md:hidden"
           >
             {studyWrongMode ? (
               <>
@@ -549,55 +749,7 @@ export function MobileDock() {
               </>
             )}
 
-            {/* Elevated Center Circular Action Orb */}
-            <div className="relative flex shrink-0 items-center justify-center px-1.5">
-              <button
-                type="button"
-                onPointerDown={handleOrbPointerDown}
-                onPointerUp={clearHoldTimers}
-                onPointerLeave={clearHoldTimers}
-                onPointerCancel={clearHoldTimers}
-                onContextMenu={(e) => e.preventDefault()}
-                onClick={handleOrbClick}
-                aria-label={centerConfig.label}
-                title="Tap for action · Hold for Home"
-                className={`liquid-dock-orb relative -my-3.5 flex h-[54px] w-[54px] select-none touch-manipulation items-center justify-center rounded-full transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
-                  holding
-                    ? 'scale-90'
-                    : centerConfig.pulse
-                    ? 'liquid-dock-orb-pulse active:scale-95'
-                    : 'active:scale-95'
-                } ${centerConfig.dimmed ? 'opacity-60' : ''}`}
-              >
-                {holding && (
-                  <svg
-                    viewBox="0 0 60 60"
-                    className="pointer-events-none absolute -inset-1 h-[62px] w-[62px] -rotate-90"
-                    aria-hidden="true"
-                  >
-                    <circle
-                      cx="30"
-                      cy="30"
-                      r="28"
-                      fill="none"
-                      stroke="rgba(255,255,255,0.85)"
-                      strokeWidth="2.5"
-                      strokeDasharray="176"
-                      strokeDashoffset="0"
-                      strokeLinecap="round"
-                      style={{
-                        animation: `osmosis-hold-ring ${HOLD_MS - 85}ms linear forwards`,
-                      }}
-                    />
-                  </svg>
-                )}
-                <CenterIcon
-                  className={`h-5 w-5 ${
-                    CenterIcon === Play ? 'translate-x-[1px] fill-current' : ''
-                  }`}
-                />
-              </button>
-            </div>
+            {renderActionOrb('phone')}
 
             {studyWrongMode ? (
               <>
@@ -657,6 +809,32 @@ export function MobileDock() {
                     setMoreSheetOpen(true);
                   },
                 })}
+              </>
+            )}
+          </nav>
+
+          {/* Tablet Liquid Glass Capsule Island (md to < xl) with more options + Left / Center / Right action orb */}
+          <nav
+            aria-label="Tablet navigation"
+            className="liquid-dock hidden items-center justify-center gap-1 rounded-full px-2.5 py-1.5 md:flex"
+          >
+            {tabletDockPosition === 'left' && (
+              <>
+                {renderActionOrb('left')}
+                {tabletButtons}
+              </>
+            )}
+            {tabletDockPosition === 'center' && (
+              <>
+                {tabletButtons.slice(0, tabletMid)}
+                {renderActionOrb('center')}
+                {tabletButtons.slice(tabletMid)}
+              </>
+            )}
+            {tabletDockPosition === 'right' && (
+              <>
+                {tabletButtons}
+                {renderActionOrb('right')}
               </>
             )}
           </nav>
@@ -765,15 +943,15 @@ export function MobileDock() {
             </div>
           </div>
 
-          {/* Views & Settings */}
-          <div className="grid grid-cols-2 gap-2">
+          {/* Views & Settings (phone quick links; on tablet Stats & Settings live directly on the dock) */}
+          <div className={`grid grid-cols-2 gap-2 ${user?.isAdmin ? '' : 'md:hidden'}`}>
             <button
               type="button"
               onClick={() => {
                 setMoreSheetOpen(false);
                 setView('statistics');
               }}
-              className={`flex items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-sm font-medium transition-colors ${
+              className={`md:hidden flex items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-sm font-medium transition-colors ${
                 view === 'statistics'
                   ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
                   : 'border-[var(--glass-line)] bg-[var(--bg-elevated)]/60 text-[var(--text-secondary)]'
@@ -788,7 +966,7 @@ export function MobileDock() {
                 setMoreSheetOpen(false);
                 setView('settings');
               }}
-              className={`flex items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-sm font-medium transition-colors ${
+              className={`md:hidden flex items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-sm font-medium transition-colors ${
                 view === 'settings'
                   ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
                   : 'border-[var(--glass-line)] bg-[var(--bg-elevated)]/60 text-[var(--text-secondary)]'

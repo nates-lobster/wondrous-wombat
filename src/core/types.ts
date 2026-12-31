@@ -2,6 +2,7 @@ export type MasteryStage = 'unseen' | 'learning' | 'consolidating' | 'mastered' 
 export type StrictnessPresetId = 'standard' | 'strict' | 'refresh';
 export type ConfidenceLevel = 'guess' | 'unsure' | 'sure';
 export type ThemeMode = 'light' | 'dark' | 'system';
+export type TabletDockPosition = 'left' | 'center' | 'right';
 export type RunMode = 'targeted' | 'comprehensive' | 'timeboxed';
 export type RunCountOption = 5 | 10 | 20 | 50 | 'all';
 export type ScopeImportance = 'core' | 'glue' | 'skip';

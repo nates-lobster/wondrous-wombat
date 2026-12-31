@@ -522,14 +522,14 @@ export function FlashcardsView() {
 
   return (
     <div
-      className={`animate-osmosis-in mx-auto max-w-5xl px-4 py-3 sm:p-6 lg:p-8 ${
+      className={`animate-osmosis-in mx-auto max-w-5xl px-4 py-3 sm:p-6 xl:p-8 ${
         stage === 'topics' || stage === 'study'
-          ? 'h-[calc(100dvh-7rem-env(safe-area-inset-top))] overflow-hidden flex flex-col gap-3 lg:h-auto lg:overflow-visible lg:space-y-6 lg:block'
+          ? 'h-[calc(100dvh-7rem-env(safe-area-inset-top))] overflow-hidden flex flex-col gap-3 xl:h-auto xl:overflow-visible xl:space-y-6 xl:block'
           : 'space-y-6'
       }`}
     >
-      {/* Header (condensed when actively studying/previewing on mobile so 0 scroll needed) */}
-      <div className={stage === 'topics' || stage === 'study' ? 'hidden lg:block' : ''}>
+      {/* Header (condensed when actively studying/previewing on phone/tablet so 0 scroll needed) */}
+      <div className={stage === 'topics' || stage === 'study' ? 'hidden xl:block' : ''}>
         <h2 className="font-display text-xl font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
           Key-point cards
         </h2>
@@ -602,7 +602,7 @@ export function FlashcardsView() {
 
       {/* STAGE 2: TOPIC MENU FOR SELECTED CHAPTER — viewport locked on mobile */}
       {stage === 'topics' && activeDeck && (
-        <section className="flex flex-1 min-h-0 flex-col gap-3 lg:space-y-5 lg:block">
+        <section className="flex flex-1 min-h-0 flex-col gap-3 xl:space-y-5 xl:block">
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
             <button
               type="button"
@@ -641,7 +641,7 @@ export function FlashcardsView() {
                 type="button"
                 disabled={eligibleTopicCards.length === 0}
                 onClick={() => startSessionWithCards(eligibleTopicCards)}
-                className="btn-primary hidden lg:inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-medium whitespace-nowrap disabled:opacity-45"
+                className="btn-primary hidden xl:inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-medium whitespace-nowrap disabled:opacity-45"
               >
                 Start reviewing ({eligibleTopicCards.length})
                 <ArrowRight className="h-4 w-4" />
@@ -781,7 +781,7 @@ export function FlashcardsView() {
 
       {/* STAGE 3: QUIZLET-STYLE SWIPEABLE ONE-SIDED CARD RUNNER — viewport locked on mobile */}
       {stage === 'study' && activeCard && (
-        <section className="mx-auto flex w-full max-w-2xl flex-1 min-h-0 flex-col justify-between gap-3 lg:block lg:space-y-5">
+        <section className="mx-auto flex w-full max-w-2xl flex-1 min-h-0 flex-col justify-between gap-3 xl:block xl:space-y-5">
           <div className="space-y-2.5 shrink-0">
             <div className="flex items-center justify-between gap-3 text-xs">
               <button
@@ -816,7 +816,7 @@ export function FlashcardsView() {
           </div>
 
           {/* Stacked Swipeable Card */}
-          <div className="relative flex-1 min-h-0 flex items-center pb-2 lg:block">
+          <div className="relative flex-1 min-h-0 flex items-center pb-2 xl:block">
             <div className="relative w-full">
               {queueIds.length > 1 && (
                 <>
@@ -918,13 +918,13 @@ export function FlashcardsView() {
           </div>
 
           <div className="shrink-0 space-y-2">
-            {/* Subtle swipe hint on mobile instead of buttons */}
-            <p className="text-center text-[11px] text-[var(--text-muted)] lg:hidden">
+            {/* Subtle swipe hint on phone/tablet instead of buttons */}
+            <p className="text-center text-[11px] text-[var(--text-muted)] xl:hidden">
               Swipe left: Still learning · Swipe right: Learned
             </p>
 
             {/* Desktop 3-action control bar */}
-            <div className="hidden lg:grid grid-cols-3 gap-2.5">
+            <div className="hidden xl:grid grid-cols-3 gap-2.5">
               <button
                 type="button"
                 onClick={() => performStudyAction('learning')}

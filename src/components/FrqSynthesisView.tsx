@@ -629,7 +629,7 @@ export function FrqSynthesisView() {
                   0
                 )
               }
-              className="btn-primary hidden lg:inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm whitespace-nowrap shrink-0"
+              className="btn-primary hidden xl:inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm whitespace-nowrap shrink-0"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
               Start all ({totalActiveCount})
@@ -664,7 +664,7 @@ export function FrqSynthesisView() {
                   onClick={() =>
                     startSession(activeChapterDeck.items, activeChapterDeck.chapter, 0)
                   }
-                  className="btn-primary hidden lg:inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-medium whitespace-nowrap shrink-0"
+                  className="btn-primary hidden xl:inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-medium whitespace-nowrap shrink-0"
                 >
                   <Play className="h-3.5 w-3.5 fill-current" />
                   Practice all ({activeChapterDeck.items.length})
@@ -887,7 +887,7 @@ export function FrqSynthesisView() {
           <div className="rounded-xl border border-[var(--glass-line)] bg-[var(--bg-subtle)]/40 p-4 space-y-3">
             <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
               <span>Check each item your answer covered</span>
-              <span className="hidden font-mono lg:inline">Keys 1–{currentPrompt.rubricClaims.length}</span>
+              <span className="hidden font-mono xl:inline">Keys 1–{currentPrompt.rubricClaims.length}</span>
             </div>
             <div className="space-y-2">
               {currentPrompt.rubricClaims.map((claim, idx) => {
@@ -911,7 +911,7 @@ export function FrqSynthesisView() {
                     />
                     <span className="flex-1 leading-snug">{claim.label}</span>
                     <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)] shrink-0">
-                      <span className="hidden lg:inline">{idx + 1} · </span>
+                      <span className="hidden xl:inline">{idx + 1} · </span>
                       {claim.weight} pt
                     </span>
                   </label>

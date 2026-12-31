@@ -681,8 +681,8 @@ export function DashboardView() {
                 </div>
               )}
 
-              {/* Start / Resume CTA — Desktop only (mobile dock orb handles Start) */}
-              <div className="hidden lg:flex flex-wrap items-center justify-center gap-2 pt-1">
+              {/* Start / Resume CTA — Desktop only (phone/tablet dock orb handles Start) */}
+              <div className="hidden xl:flex flex-wrap items-center justify-center gap-2 pt-1">
                 {activeDraft ? (
                   <>
                     <button

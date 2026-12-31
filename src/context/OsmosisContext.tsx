@@ -28,6 +28,7 @@ import type {
   StudySession,
   SyncMutation,
   SyncStatus,
+  TabletDockPosition,
   ThemeMode,
   UserAccount,
   Workspace,
@@ -86,6 +87,7 @@ import { useToast } from '../components/ui/ToastProvider';
 
 const THEME_KEY = 'osmosis-theme-mode';
 const ACCENT_KEY = 'osmosis-accent-color';
+const TABLET_DOCK_POS_KEY = 'osmosis-tablet-dock-pos';
 
 export interface StartRunOptions {
   mode: RunMode;
@@ -125,6 +127,8 @@ interface OsmosisContextValue {
   accentColor: string;
   setAccentColor: (hex: string) => void;
   guardedAccent: GuardedAccent;
+  tabletDockPosition: TabletDockPosition;
+  setTabletDockPosition: (pos: TabletDockPosition) => void;
 
   // Auth & Sync
   user: UserAccount | null;
@@ -301,6 +305,15 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
       // ignore
     }
     return DEFAULT_ACCENT_HEX;
+  });
+  const [tabletDockPosition, setTabletDockPositionState] = useState<TabletDockPosition>(() => {
+    try {
+      const saved = localStorage.getItem(TABLET_DOCK_POS_KEY);
+      if (saved === 'left' || saved === 'center' || saved === 'right') return saved;
+    } catch {
+      // ignore
+    }
+    return 'center';
   });
 
   const isDark = themeMode === 'dark' || (themeMode === 'system' && systemPrefersDark);
@@ -887,6 +900,11 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
     },
     []
   );
+
+  const setTabletDockPosition = useCallback((pos: TabletDockPosition) => {
+    setTabletDockPositionState(pos);
+    try { localStorage.setItem(TABLET_DOCK_POS_KEY, pos); } catch { /* ignore */ }
+  }, []);
 
   const mutateActiveWorkspace = useCallback(
     (updater: (ws: Workspace) => Workspace) => {
@@ -1875,6 +1893,8 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
     accentColor,
     setAccentColor,
     guardedAccent,
+    tabletDockPosition,
+    setTabletDockPosition,
     user,
     isOnline,
     syncStatus,

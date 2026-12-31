@@ -140,7 +140,7 @@ function OsmosisShell() {
 
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar />
-        <main className="flex-1 pt-[env(safe-area-inset-top)] pb-28 lg:pt-0 lg:pb-0">
+        <main className="flex-1 pt-[env(safe-area-inset-top)] pb-28 xl:pt-0 xl:pb-0">
           {view === 'dashboard' && <DashboardView />}
           {view === 'study' && <StudyView />}
           {view === 'frq' && <FrqSynthesisView />}

@@ -21,6 +21,7 @@ import type {
   CreditPack,
   RunCountOption,
   StrictnessPresetId,
+  TabletDockPosition,
   ThemeMode,
   Workspace,
 } from '../core/types';
@@ -64,6 +65,8 @@ export function SettingsView() {
     accentColor,
     setAccentColor,
     guardedAccent,
+    tabletDockPosition,
+    setTabletDockPosition,
     activeWorkspace,
     updateWorkspaceSettings,
     mutateActiveWorkspace,
@@ -285,6 +288,29 @@ export function SettingsView() {
               Automatically adjusted tone for legible contrast against this surface.
             </p>
           )}
+        </div>
+
+        <div className="flex flex-col gap-2.5 border-t border-[var(--border-hairline)] pt-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <div className="text-sm font-medium text-[var(--text-secondary)]">Tablet dock action button</div>
+            <p className="text-xs text-[var(--text-muted)]">
+              Keep the action button centered or move it to a bottom corner closer to your thumb on tablets.
+            </p>
+          </div>
+          <LiquidSegmented<TabletDockPosition>
+            ariaLabel="Tablet dock action button position"
+            size="sm"
+            tone="accent"
+            equalWidth
+            value={tabletDockPosition}
+            onChange={setTabletDockPosition}
+            className="shrink-0"
+            options={[
+              { value: 'left', label: 'Left', ariaLabel: 'Left corner' },
+              { value: 'center', label: 'Center', ariaLabel: 'Center' },
+              { value: 'right', label: 'Right', ariaLabel: 'Right corner' },
+            ]}
+          />
         </div>
       </section>
 
