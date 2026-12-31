@@ -15,17 +15,24 @@ import {
 } from '../server/llmProvider';
 import {
   buildChapterSpansFromStarts,
+  buildConfirmedChapterSpans,
   buildManualTocChapters,
+  extractDraftTocEntries,
+  inspectPdfBuffer,
   renderChapterPagesFromPdf,
+  scanTocCandidatePages,
   verifyCitationRef,
+  verifyOffsetFromContent,
   type PageWordIndex,
 } from '../server/pdfEngine';
 import {
   assembleShuffledMcqOptions,
   buildDeterministicConceptId,
+  composeTocWithLlm,
   snapTopicToManifest,
   type PipelineLlmCaller,
 } from '../server/ingestWorker';
+import { PDFName, PDFNumber, PDFString, PDFArray, PDFDict } from 'pdf-lib';
 
 describe('Textbook Ingestion Pipeline v2', () => {
   const tempDirs: string[] = [];
@@ -798,6 +805,407 @@ describe('Textbook Ingestion Pipeline v2', () => {
       else process.env.INGEST_BYPASS_PHRASE = prevBypass;
       if (prevLight === undefined) delete process.env.OPENROUTER_MODEL_LIGHT;
       else process.env.OPENROUTER_MODEL_LIGHT = prevLight;
+      server.close();
+      ctx.close();
+    }
+  });
+
+  it('Fold 1: extracts embedded nested PDF bookmarks preserving chapter granularity over coarse Parts', async () => {
+    const doc = await PDFDocument.create();
+    const pages: ReturnType<PDFDocument['addPage']>[] = [];
+    for (let i = 0; i < 16; i++) {
+      const p = doc.addPage([612, 792]);
+      p.drawText(`Page ${i + 1} content about cell biology and metabolism.`, { x: 50, y: 720, size: 12 });
+      pages.push(p);
+    }
+
+    // Build real PDF /Outlines tree: Part I -> (Chapter 1 @ p.2, Chapter 2 @ p.6), Part II -> (Chapter 3 @ p.10), Glossary @ p.14
+    const makeDest = (pageIdx: number) =>
+      doc.context.obj([pages[pageIdx].ref, PDFName.of('Fit')]);
+
+    const outlinesRef = doc.context.nextRef();
+    const part1Ref = doc.context.nextRef();
+    const ch1Ref = doc.context.nextRef();
+    const ch2Ref = doc.context.nextRef();
+    const part2Ref = doc.context.nextRef();
+    const ch3Ref = doc.context.nextRef();
+    const glossaryRef = doc.context.nextRef();
+
+    doc.context.assign(ch1Ref, doc.context.obj({ Title: PDFString.of('Chapter 1: Foundations'), Parent: part1Ref, Next: ch2Ref, Dest: makeDest(1) }));
+    doc.context.assign(ch2Ref, doc.context.obj({ Title: PDFString.of('Chapter 2: Membranes'), Parent: part1Ref, Prev: ch1Ref, Dest: makeDest(5) }));
+    doc.context.assign(part1Ref, doc.context.obj({ Title: PDFString.of('Part I: Basics'), Parent: outlinesRef, First: ch1Ref, Last: ch2Ref, Count: PDFNumber.of(2), Next: part2Ref, Dest: makeDest(1) }));
+    doc.context.assign(ch3Ref, doc.context.obj({ Title: PDFString.of('Chapter 3: Bioenergetics'), Parent: part2Ref, Dest: makeDest(9) }));
+    doc.context.assign(part2Ref, doc.context.obj({ Title: PDFString.of('Part II: Energy'), Parent: outlinesRef, Prev: part1Ref, First: ch3Ref, Last: ch3Ref, Count: PDFNumber.of(1), Next: glossaryRef, Dest: makeDest(9) }));
+    doc.context.assign(glossaryRef, doc.context.obj({ Title: PDFString.of('Glossary'), Parent: outlinesRef, Prev: part2Ref, Dest: makeDest(13) }));
+    doc.context.assign(outlinesRef, doc.context.obj({ Type: PDFName.of('Outlines'), First: part1Ref, Last: glossaryRef, Count: PDFNumber.of(3) }));
+    doc.catalog.set(PDFName.of('Outlines'), outlinesRef);
+
+    const buf = Buffer.from(await doc.save());
+    const inspected = await inspectPdfBuffer(buf, 'Bio Book');
+    assert.equal(inspected.tocSource, 'bookmarks');
+    assert.ok(inspected.bookmarks.length >= 6);
+    assert.equal(inspected.chapters.length, 3);
+    assert.equal(inspected.chapters[0].title, 'Chapter 1: Foundations');
+    assert.equal(inspected.chapters[0].pageStart, 2);
+    assert.equal(inspected.chapters[0].pageEnd, 5);
+    assert.equal(inspected.chapters[1].title, 'Chapter 2: Membranes');
+    assert.equal(inspected.chapters[1].pageStart, 6);
+    assert.equal(inspected.chapters[1].pageEnd, 9);
+    assert.equal(inspected.chapters[2].title, 'Chapter 3: Bioenergetics');
+    assert.equal(inspected.chapters[2].pageStart, 10);
+    assert.equal(inspected.chapters[2].pageEnd, 13); // stopped before Glossary @ p.14
+  });
+
+  it('Fold 2: detects multi-page TOC across a single gap page and halts on 2-page prose stop streak', () => {
+    const pageTexts = [
+      'Cover Title Textbook Edition 5\nPublished by Academic Press\nAll rights reserved.',
+      [
+        'Brief Contents',
+        'Chapter 1: Introduction to Matter ....... 1',
+        'Chapter 2: Atoms and Bonding ........... 25',
+        'Chapter 3: Chemical Reactions .......... 52',
+        'Chapter 4: Solutions and Acids ......... 78',
+      ].join('\n'),
+      'This page is intentionally left blank for printing layout.',
+      [
+        'Detailed Contents',
+        'Chapter 1: Introduction to Matter ....... 1',
+        '1.1 States of Matter .................... 3',
+        'Chapter 2: Atoms and Bonding ........... 25',
+        '2.1 Atomic Structure ................... 27',
+        'Chapter 3: Chemical Reactions .......... 52',
+        'Chapter 4: Solutions and Acids ......... 78',
+        'Glossary .............................. 120',
+      ].join('\n'),
+      [
+        'Preface',
+        'This textbook was written over many years to help curious students master core ideas.',
+        'We thank all reviewers and colleagues who shared feedback on early chapter drafts.',
+        'Every example in this volume aims to connect theory carefully with laboratory work.',
+        'Students should practice working through the conceptual questions at the end of each section.',
+      ].join('\n'),
+      [
+        'Chapter 1: Introduction to Matter',
+        'Matter is anything that occupies space and has measurable mass in the physical universe.',
+        'Scientists classify pure substances into elements and compounds using reproducible experiments.',
+        'Careful observation and controlled measurement allow chemists to test quantitative hypotheses.',
+        'Temperature and pressure govern transitions between solid, liquid, and gaseous phases of matter.',
+      ].join('\n'),
+      [
+        'Contents mentioned casually in later prose should never be scanned after the stop streak.',
+        'Chapter 99: Fake Entry ................. 999',
+        'Chapter 100: Fake Entry ............... 1050',
+      ].join('\n'),
+    ];
+
+    const detected = scanTocCandidatePages(pageTexts, 35);
+    assert.deepEqual(detected.map((p) => p.pageNum), [2, 4]);
+    const draft = extractDraftTocEntries(detected);
+    assert.ok(draft.some((d) => /Chapter 1/.test(d.title) && d.printedPage === 1));
+    assert.ok(draft.some((d) => /Chapter 4/.test(d.title) && d.printedPage === 78));
+    assert.ok(!draft.some((d) => /Fake Entry/.test(d.title)));
+  });
+
+  it('Fold 3 + LLM composition: turns messy draft TOC with no bookmarks into clean deduplicated ordered chapters with content-verified offset', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'osmosis-toc-llm-'));
+    tempDirs.push(tmpDir);
+    const ctx = createOsmosisServer({ dataDir: tmpDir, startWorker: false });
+    const server = ctx.app.listen(0);
+    try {
+      const pageTexts = [
+        'Cover',
+        'Copyright 2026 ISBN 12345',
+        [
+          'Table of Contents',
+          'Chapter 1: Foundations of Life ...... 1',
+          'Chapter 1 Foundations of Life ....... 1',
+          'Chapter 2: Cellular Membranes ...... 3',
+          'Chapter 3: Metabolic Pathways ...... 5',
+          'Glossary ........................... 7',
+        ].join('\n'),
+        'Preface prose about how wonderful biology is for undergraduates everywhere.',
+        'Chapter 1: Foundations of Life\nAll living organisms share common biochemical building blocks and energy rules.',
+        'More chapter 1 content about homeostasis and evolution.',
+        'Chapter 2: Cellular Membranes\nPhospholipid bilayers enclose cells and regulate selective molecular transport.',
+        'More chapter 2 content about active pumps and osmosis.',
+        'Chapter 3: Metabolic Pathways\nEnzymes lower activation energy to catalyze sequential cellular reactions.',
+        'More chapter 3 content about ATP synthesis.',
+        'Glossary\nATP: adenosine triphosphate energy currency.',
+      ];
+
+      const detected = scanTocCandidatePages(pageTexts, 35);
+      const draft = extractDraftTocEntries(detected);
+      let seenPrompt = '';
+      const fakeCaller: PipelineLlmCaller = async ({ request }) => {
+        seenPrompt = request.parts.map((p) => (p.type === 'text' ? p.text : '')).join('\n');
+        return {
+          text: [
+            '{"title":"Chapter 1: Foundations of Life","printedPage":1,"pdfPage":null}',
+            '{"title":"Chapter 2: Cellular Membranes","printedPage":3,"pdfPage":null}',
+            '{"title":"Chapter 3: Metabolic Pathways","printedPage":5,"pdfPage":null}',
+            '{"stopBeforePrintedPage":7}',
+          ].join('\n'),
+          finishReason: 'stop',
+          promptTokens: 100,
+          completionTokens: 60,
+          reasoningTokens: 0,
+          imageCount: 0,
+          estimatedCostUsd: 0.0005,
+          latencyMs: 5,
+          httpStatus: 200,
+          provider: 'openrouter',
+          modelId: 'openrouter/mock-light',
+        };
+      };
+
+      const composed = await composeTocWithLlm({
+        db: ctx.db,
+        gemini: ctx.gemini,
+        llmCaller: fakeCaller,
+        pageTexts,
+        pageCount: pageTexts.length,
+        fallbackTitle: 'Bio',
+        bookmarks: [],
+        tocCandidates: detected,
+        draftToc: draft,
+        labelOffsetPrior: 0, // intentionally wrong prior
+      });
+
+      assert.ok(seenPrompt.includes('DRAFT TOC ENTRIES (Fold 3)'));
+      assert.ok(seenPrompt.includes('DETECTED TOC PAGE TEXT (Fold 2)'));
+      assert.ok(composed);
+      // Actual Chapter 1 is on PDF page 5 (index 4), printed page 1 => offset = +4
+      assert.equal(composed.detectedPageOffset, 4);
+      assert.equal(composed.offsetVerification.confidence, 'high');
+      assert.equal(composed.chapters.length, 3);
+      assert.equal(composed.chapters[0].pageStart, 5);
+      assert.equal(composed.chapters[0].pageEnd, 6);
+      assert.equal(composed.chapters[1].pageStart, 7);
+      assert.equal(composed.chapters[1].pageEnd, 8);
+      assert.equal(composed.chapters[2].pageStart, 9);
+      assert.equal(composed.chapters[2].pageEnd, 10); // stopped before Glossary @ PDF p.11
+    } finally {
+      server.close();
+      ctx.close();
+    }
+  });
+
+  it('ignores misleading C1..C4 /PageLabels prior when actual content offset != label prior', async () => {
+    const doc = await PDFDocument.create();
+    const lines = [
+      'C1 Cover Page Insert',
+      'C2 Inside Cover Insert',
+      'C3 Color Plate Insert',
+      'C4 Color Plate Insert Two',
+      'Title Page Full Textbook',
+      'Table of Contents\nChapter 1: Fluid Mechanics ....... 1\nChapter 2: Thermodynamics ........ 3',
+      'Preface\nWelcome students to the study of fluids and thermal systems across engineering.',
+      'Chapter 1: Fluid Mechanics\nFluids deform continuously under an applied shear stress in equilibrium.',
+      'Fluid mechanics continuity equation and Bernoulli principle derivations.',
+      'Chapter 2: Thermodynamics\nThermodynamics connects heat, work, entropy, and internal energy changes.',
+      'Second law of thermodynamics and Carnot heat engine efficiency.',
+    ];
+    for (const txt of lines) {
+      const p = doc.addPage([612, 792]);
+      const parts = txt.split('\n');
+      parts.forEach((line, idx) => p.drawText(line, { x: 40, y: 740 - idx * 20, size: 11 }));
+    }
+
+    // Set PDF /PageLabels: index 0..3 => C1..C4, index 4.. => 1, 2, 3, ... (label prior = 4, WRONG! Real Ch1 is PDF p.8 => offset = 7!)
+    const nums = doc.context.obj([
+      PDFNumber.of(0),
+      doc.context.obj({ S: PDFName.of('D'), P: PDFString.of('C'), St: PDFNumber.of(1) }),
+      PDFNumber.of(4),
+      doc.context.obj({ S: PDFName.of('D'), St: PDFNumber.of(1) }),
+    ]) as PDFArray;
+    const labelDict = doc.context.obj({ Nums: nums }) as PDFDict;
+    doc.catalog.set(PDFName.of('PageLabels'), labelDict);
+
+    const buf = Buffer.from(await doc.save());
+    const inspected = await inspectPdfBuffer(buf, 'Fluids');
+    // Weak label prior sees C1..C4 -> 1 at index 4
+    assert.equal(inspected.labelOffsetPrior, 4);
+    // Content verification checks actual "Chapter 1: Fluid Mechanics" (PDF p.8 - printed p.1 = 7) & Ch2 (p.10 - 3 = 7)
+    assert.equal(inspected.detectedPageOffset, 7);
+    assert.equal(inspected.offsetVerification.confidence, 'high');
+    assert.equal(inspected.chapters[0].pageStart, 8);
+    assert.equal(inspected.chapters[1].pageStart, 10);
+
+    // Also verify standalone helper never lets labelPrior=0 override content consensus
+    const direct = verifyOffsetFromContent(
+      [
+        { title: 'Chapter 1: Fluid Mechanics', printedPage: 1 },
+        { title: 'Chapter 2: Thermodynamics', printedPage: 3 },
+      ],
+      lines,
+      0
+    );
+    assert.equal(direct.offset, 7);
+    assert.equal(direct.labelPrior, 0);
+  });
+
+  it('filters unchecked chapters when computing endPage and repairs mis-offset documents via /reoffset with 0 credits and 0 LLM calls', async () => {
+    // Part A: Include/exclude endPage computation
+    const confirmed = buildConfirmedChapterSpans(
+      [
+        { title: 'Chapter 1: Intro', tocStart: 1, included: true },
+        { title: 'Chapter 2: Skip Me', tocStart: 20, included: false },
+        { title: 'Chapter 3: Core', tocStart: 40, included: true },
+        { title: 'Appendix A', tocStart: 60, included: false },
+      ],
+      10,
+      100
+    );
+    assert.equal(confirmed.length, 2);
+    assert.equal(confirmed[0].pageStart, 11);
+    assert.equal(confirmed[0].pageEnd, 49); // stops cleanly right before next INCLUDED chapter (p.50)
+    assert.equal(confirmed[1].pageStart, 50);
+    assert.equal(confirmed[1].pageEnd, 100);
+
+    // Part B: /reoffset endpoint shifts chapter ranges + re-verifies citations with 0 LLM calls & 0 credits
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'osmosis-reoffset-'));
+    tempDirs.push(tmpDir);
+    let llmCallCount = 0;
+    const ctx = createOsmosisServer({
+      dataDir: tmpDir,
+      startWorker: false,
+      geminiAdapters: {
+        llmCaller: async () => {
+          llmCallCount += 1;
+          return {
+            text: '',
+            finishReason: 'stop',
+            promptTokens: 0,
+            completionTokens: 0,
+            reasoningTokens: 0,
+            imageCount: 0,
+            estimatedCostUsd: 0,
+            latencyMs: 1,
+            httpStatus: 200,
+            provider: 'openrouter',
+            modelId: 'mock',
+          };
+        },
+      },
+    });
+    const server = ctx.app.listen(0);
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    try {
+      const regRes = await fetch(`${baseUrl}/api/v1/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'reoffset@example.com', password: 'password123', displayName: 'Repair User' }),
+      });
+      const { token, user } = (await regRes.json()) as { token: string; user: { id: string } };
+      const wsId = 'ws-ro-1';
+      await fetch(`${baseUrl}/api/v1/sync/workspace/${wsId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ id: wsId, name: 'Repair WS', settings: {}, questions: [], cards: [], sessions: [], checkpoints: [] }),
+      });
+      const userId = user.id;
+
+      // Give user a tracked balance to verify 0 credits deducted
+      ctx.billing.grantCredits({
+        userId,
+        deltaMicros: 500_000,
+        reason: 'admin_adjust',
+        idempotencyKey: 'test:reoffset-grant',
+      });
+      const balBefore = ctx.billing.ensureBalanceRow(userId).balanceMicros;
+
+      const docId = 'doc-reoffset-1';
+      const assetId = 'ast-reoffset-1';
+      const ts = new Date().toISOString();
+      ctx.db
+        .prepare(
+          `INSERT INTO assets (id, owner_user_id, kind, storage_backend, object_key, mime_type, byte_size, sha256, created_at_utc)
+           VALUES (?, ?, 'source_pdf', 'disk', 'pdfs/reoffset.pdf', 'application/pdf', 100, 'abc123', ?)`
+        )
+        .run(assetId, userId, ts);
+      ctx.db
+        .prepare(
+          `INSERT INTO source_documents (id, user_id, workspace_id, asset_id, title, page_count, toc_json, status, created_at_utc, updated_at_utc)
+           VALUES (?, ?, ?, ?, 'Mis-Offset Book', 20, ?, 'done', ?, ?)`
+        )
+        .run(
+          docId,
+          userId,
+          wsId,
+          assetId,
+          JSON.stringify([{ index: 0, chapterId: 'ch01-intro', title: 'Chapter 1: Intro', pageStart: 1, pageEnd: 10 }]),
+          ts,
+          ts
+        );
+      ctx.db
+        .prepare(
+          `INSERT INTO ingestion_jobs (id, document_id, user_id, chapter_index, chapter_id, chapter_title, page_start, page_end, stage, progress_pct, target_mcq_count, credits_reserved, credits_committed, attempts, created_at_utc, updated_at_utc)
+           VALUES ('job-ro-1', ?, ?, 0, 'ch01-intro', 'Chapter 1: Intro', 1, 10, 'done', 100, 50, 0, 0, 1, ?, ?)`
+        )
+        .run(docId, userId, ts, ts);
+
+      // Put a real word/bbox index at PDF page 6 (actual offset = +4 from old wrong page 2!)
+      const targetIndex: PageWordIndex = {
+        pageNum: 6,
+        width: 612,
+        height: 792,
+        words: [
+          ['Osmosis', 0.1, 0.1, 0.2, 0.12],
+          ['moves', 0.21, 0.1, 0.28, 0.12],
+          ['water', 0.29, 0.1, 0.36, 0.12],
+          ['across', 0.37, 0.1, 0.44, 0.12],
+          ['membranes.', 0.45, 0.1, 0.56, 0.12],
+        ],
+      };
+      const storedIdx = await ctx.objectStore.put('index', 'json', Buffer.from(JSON.stringify(targetIndex), 'utf8'));
+      ctx.db
+        .prepare(
+          `INSERT INTO page_artifacts (document_id, page_num, text_content, needs_vision, figures_json, bbox_index_key)
+           VALUES (?, 6, 'Osmosis moves water across membranes.', 0, '[]', ?)`
+        )
+        .run(docId, storedIdx.objectKey);
+
+      ctx.db
+        .prepare(
+          `INSERT INTO questions (workspace_id, id, chapter, topic, keywords_json, question, options_json, answer, explanation, citation_json, origin, variants_json, progress_json, updated_at_utc)
+           VALUES (?, 'q-ro-1', 'Chapter 1: Intro', 'Transport', '[]', 'What moves?', '["Water","Salt","Iron","Air"]', 0, 'Exp', ?, 'ai', '[]', '{}', ?)`
+        )
+        .run(
+          wsId,
+          JSON.stringify({ documentId: docId, chapterId: 'ch01-intro', pageNum: 2, excerpt: 'Osmosis moves water across membranes', verified: false }),
+          ts
+        );
+
+      const reoffRes = await fetch(`${baseUrl}/api/v1/ingest/documents/${docId}/reoffset`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ delta: 4 }),
+      });
+      assert.equal(reoffRes.status, 200);
+      const reoffJson = (await reoffRes.json()) as {
+        creditsCharged: number;
+        chapters: Array<{ pageStart: number; pageEnd: number }>;
+        citationsUpdated: number;
+        citationsVerified: number;
+      };
+      assert.equal(reoffJson.creditsCharged, 0);
+      assert.equal(reoffJson.chapters[0].pageStart, 5);
+      assert.equal(reoffJson.chapters[0].pageEnd, 14);
+      assert.equal(reoffJson.citationsUpdated, 1);
+      assert.equal(reoffJson.citationsVerified, 1);
+      assert.equal(llmCallCount, 0);
+      assert.equal(ctx.billing.ensureBalanceRow(userId).balanceMicros, balBefore);
+
+      const updatedQ = ctx.db
+        .prepare('SELECT citation_json FROM questions WHERE id = ?')
+        .get('q-ro-1') as { citation_json: string };
+      const parsedCit = JSON.parse(updatedQ.citation_json) as { pageNum: number; verified: boolean; bbox?: number[] };
+      assert.equal(parsedCit.pageNum, 6);
+      assert.equal(parsedCit.verified, true);
+      assert.ok(Array.isArray(parsedCit.bbox) && parsedCit.bbox.length === 4);
+    } finally {
       server.close();
       ctx.close();
     }

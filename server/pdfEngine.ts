@@ -9,18 +9,32 @@ export const MAX_PDF_PAGES = Math.max(50, Number(process.env.INGEST_MAX_PDF_PAGE
 export const WEBP_MAX_WIDTH = Math.max(640, Math.min(2048, Number(process.env.INGEST_WEBP_MAX_WIDTH) || 1152));
 export const WEBP_QUALITY = Math.max(50, Math.min(95, Number(process.env.INGEST_WEBP_QUALITY) || 78));
 
-export type TocSource = 'bookmarks' | 'llm_fallback' | 'chunk_fallback' | 'manual';
+export type TocSource =
+  | 'bookmarks'
+  | 'llm_composed'
+  | 'llm_fallback'
+  | 'draft_heuristic'
+  | 'chunk_fallback'
+  | 'manual';
 
 export interface ChapterStartInput {
   title: string;
   pageStart: number; // 1-indexed inclusive
   pageEnd?: number;  // optional explicit 1-indexed inclusive end page
+  printedPage?: number | null;
+  included?: boolean;
+  source?: 'bookmark' | 'toc' | 'llm' | 'manual';
 }
 
 export interface ManualTocEntry {
-  chapter: string;
-  tocStart: number;
+  chapter?: string;
+  title?: string;
+  tocStart?: number | null;
   tocEnd?: number | null;
+  pageStart?: number | null;
+  pageEnd?: number | null;
+  printedPage?: number | null;
+  included?: boolean;
 }
 
 export interface ParsedChapterSpan {
@@ -29,6 +43,54 @@ export interface ParsedChapterSpan {
   title: string;
   pageStart: number; // 1-indexed inclusive PDF page
   pageEnd: number;   // 1-indexed inclusive PDF page
+  printedPage?: number | null;
+  included?: boolean;
+  source?: 'bookmark' | 'toc' | 'llm' | 'manual';
+}
+
+export interface RawBookmarkEntry {
+  title: string;
+  pdfPage: number; // 1-indexed PDF page
+  depth: number;
+  hasChildren: boolean;
+}
+
+export interface TocCandidatePage {
+  pageNum: number; // 1-indexed PDF page
+  score: number;
+  text: string;
+  lines: string[];
+  isHeadingPage: boolean;
+}
+
+export interface DraftTocEntry {
+  title: string;
+  printedPage: number;
+  tocPdfPage: number; // 1-indexed PDF page where this TOC line appeared
+}
+
+export interface ComposedTocEntry {
+  title: string;
+  printedPage: number | null;
+  pdfPage: number | null;
+  pageEnd?: number | null;
+  source?: 'bookmark' | 'toc' | 'llm' | 'manual';
+  included?: boolean;
+}
+
+export interface OffsetMatchEvidence {
+  title: string;
+  printedPage: number;
+  expectedPdfPage: number;
+  matchedPdfPage: number;
+  score: number;
+}
+
+export interface OffsetVerificationResult {
+  offset: number;
+  confidence: 'high' | 'medium' | 'low' | 'unverified';
+  labelPrior: number | null;
+  matchedEntries: OffsetMatchEvidence[];
 }
 
 /**
@@ -50,7 +112,13 @@ export interface PdfInspectionResult {
   isScannedLikely: boolean;
   tocSource: TocSource;
   needsTocFallback: boolean;
+  needsTocComposition: boolean;
   detectedPageOffset: number; // pdfPage = printedTocPage + detectedPageOffset
+  labelOffsetPrior: number | null; // weak hint from /PageLabels only (never authoritative)
+  offsetVerification: OffsetVerificationResult;
+  bookmarks: RawBookmarkEntry[];
+  tocCandidates: TocCandidatePage[];
+  draftToc: DraftTocEntry[];
   chapters: ParsedChapterSpan[];
   pageTexts: string[];
 }
@@ -291,27 +359,433 @@ function extractBookmarkSpans(doc: mupdf.Document, pageCount: number): BookmarkE
 }
 
 /**
- * Uses PDF Page Labels (when embedded by the publisher) to detect the offset between
- * printed textbook page numbers and 1-indexed PDF page numbers:
- *   pdfPage = printedTocPage + detectedPageOffset
+ * Fold 1: Extract raw embedded PDF bookmarks/outline (preserving depth and highest granularity).
  */
-function detectPrintedPageOffset(doc: mupdf.Document, pageCount: number): number {
+export function extractBookmarkFold(doc: mupdf.Document, pageCount: number): RawBookmarkEntry[] {
+  const rawOutline = doc.loadOutline() as OutlineNode[] | null;
+  if (!Array.isArray(rawOutline) || rawOutline.length === 0) return [];
+  const flat = flattenOutlineTree(doc, rawOutline, pageCount);
+  return flat.map((n) => ({
+    title: n.title,
+    pdfPage: n.pageStart,
+    depth: n.depth,
+    hasChildren: n.hasChildren,
+  }));
+}
+
+/**
+ * Fold 2: Hard-filter front matter (first ~35 pages) to collect contiguous Table of Contents page(s)
+ * using line reconstruction, TOC scoring (headings, dot leaders, trailing page numbers, chapter keywords,
+ * prose penalty), a continuation threshold, and a consecutive non-TOC stop streak.
+ */
+export function scanTocCandidatePages(pageTexts: string[], maxFrontPages = 35): TocCandidatePage[] {
+  const scanLimit = Math.min(pageTexts.length, Math.max(1, maxFrontPages));
+  const START_THRESHOLD = 5.5;
+  const CONTINUATION_THRESHOLD = 3.0;
+  const MAX_STOP_STREAK = 2;
+
+  const reconstructLines = (raw: string): string[] => {
+    const rawLines = String(raw || '')
+      .replace(/\r\n/g, '\n')
+      .replace(/\r/g, '\n')
+      .split('\n')
+      .map((l) => l.replace(/[ \t]+/g, ' ').trim())
+      .filter(Boolean);
+    return rawLines;
+  };
+
+  const scorePage = (lines: string[], fullText: string): { score: number; isHeadingPage: boolean } => {
+    if (lines.length === 0 || fullText.length < 30) return { score: 0, isHeadingPage: false };
+
+    const headBlock = lines.slice(0, 6).join('\n');
+    const hasStrongHeading = /\b(?:table\s+of\s+contents|detailed\s+contents|brief\s+contents)\b/i.test(headBlock);
+    const hasContentsHeading =
+      hasStrongHeading || lines.slice(0, 4).some((l) => /^(?:\d+\s+|i+\s+)?contents\b/i.test(l) && l.length <= 42);
+
+    let dotLeaders = 0;
+    let trailingPageNums = 0;
+    let chapterKeywords = 0;
+    let proseLines = 0;
+
+    for (const line of lines) {
+      if (/(?:\.{2,}|[\u00B7\u2022_]{3,})\s*\d{1,4}\s*$/.test(line)) {
+        dotLeaders += 1;
+      }
+      const hasTrailingNum = /\s\d{1,4}\s*$/.test(line) && !/^\d{1,4}$/.test(line);
+      if (hasTrailingNum && line.length >= 6 && line.length <= 130) {
+        trailingPageNums += 1;
+      }
+      if (/\b(?:chapter|ch\.|unit|part|section|appendix|glossary|index|preface|references)\b/i.test(line)) {
+        chapterKeywords += 1;
+      }
+      // Prose penalty: long sentence-like lines ending in punctuation without a trailing page number
+      const words = line.split(/\s+/).length;
+      if (!hasTrailingNum && words >= 11 && /[.!?;:]$/.test(line)) {
+        proseLines += 1;
+      }
+    }
+
+    const nonEmptyCount = Math.max(1, lines.length);
+    const trailingRatio = trailingPageNums / nonEmptyCount;
+    const proseRatio = proseLines / nonEmptyCount;
+
+    let score = 0;
+    if (hasStrongHeading) score += 7.0;
+    else if (hasContentsHeading) score += 5.0;
+
+    score += Math.min(dotLeaders, 12) * 1.4;
+    score += Math.min(trailingPageNums, 16) * 0.55;
+    if (trailingRatio >= 0.45 && trailingPageNums >= 4) score += 3.5;
+    else if (trailingRatio >= 0.25 && trailingPageNums >= 3) score += 1.5;
+
+    score += Math.min(chapterKeywords, 10) * 0.65;
+
+    // Penalize prose-heavy pages (e.g., preface paragraphs or Chapter 1 opening body text)
+    if (proseLines >= 4 && proseRatio >= 0.35 && dotLeaders < 2) {
+      score -= 4.5;
+    } else if (proseRatio >= 0.55 && dotLeaders < 2) {
+      score -= 6.0;
+    }
+
+    // Avoid counting pure copyright/ISBN pages that happen to have numbers
+    if (/\b(?:isbn|all rights reserved|library of congress|printed in the)\b/i.test(fullText) && !hasContentsHeading) {
+      score -= 4.0;
+    }
+
+    return { score: Number(score.toFixed(2)), isHeadingPage: hasContentsHeading };
+  };
+
+  const collected: TocCandidatePage[] = [];
+  let inToc = false;
+  let stopStreak = 0;
+
+  for (let i = 0; i < scanLimit; i++) {
+    const text = String(pageTexts[i] || '').trim();
+    const lines = reconstructLines(text);
+    const { score, isHeadingPage } = scorePage(lines, text);
+
+    if (!inToc) {
+      if (score >= START_THRESHOLD) {
+        inToc = true;
+        stopStreak = 0;
+        collected.push({ pageNum: i + 1, score, text: text.slice(0, 6000), lines, isHeadingPage });
+      }
+      continue;
+    }
+
+    if (score >= CONTINUATION_THRESHOLD) {
+      stopStreak = 0;
+      collected.push({ pageNum: i + 1, score, text: text.slice(0, 6000), lines, isHeadingPage });
+    } else {
+      stopStreak += 1;
+      if (stopStreak >= MAX_STOP_STREAK) {
+        break;
+      }
+    }
+  }
+
+  return collected;
+}
+
+const TOC_NOISE_LINE_RE =
+  /^(?:table\s+of\s+contents|brief\s+contents|detailed\s+contents|contents|page|continued|on\s+the\s+cover|isbn\b|\d{1,4})$/i;
+
+/**
+ * Fold 3: Lightweight heuristic draft TOC parser over detected TOC pages.
+ * Produces best-effort `{ title, printedPage, tocPdfPage }[]` for the existing LLM to compose cleanly.
+ */
+export function extractDraftTocEntries(tocPages: TocCandidatePage[]): DraftTocEntry[] {
+  const rawEntries: DraftTocEntry[] = [];
+  const seen = new Set<string>();
+
+  const pushEntry = (titleRaw: string, pageRaw: number, tocPdfPage: number) => {
+    const title = titleRaw
+      .replace(/[\s.·•_]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 140);
+    if (!title || title.length < 2) return;
+    if (TOC_NOISE_LINE_RE.test(title)) return;
+    if (!Number.isInteger(pageRaw) || pageRaw < 1 || pageRaw > 2000) return;
+    // Skip likely copyright years appearing on standalone lines
+    if (pageRaw >= 1900 && pageRaw <= 2099 && /\b(?:copyright|edition|©|press|published)\b/i.test(title)) return;
+    const key = `${normalizeTextToken(title)}:${pageRaw}`;
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    rawEntries.push({ title, printedPage: pageRaw, tocPdfPage });
+  };
+
+  for (const page of tocPages) {
+    let pendingTitle = '';
+    for (let i = 0; i < page.lines.length; i++) {
+      const line = page.lines[i].replace(/\s+/g, ' ').trim();
+      if (!line || TOC_NOISE_LINE_RE.test(line)) continue;
+
+      // Pattern A: "Title ... 24" or "Chapter 1: Cell Biology    1"
+      const mTrailing = line.match(/^(.*?)(?:(?:\.{2,}|[\u00B7\u2022_]{2,}|\s{1,}))(\d{1,4})\s*$/);
+      if (mTrailing && mTrailing[1].trim().length >= 2) {
+        const candidateTitle = mTrailing[1].trim();
+        const pageNum = Number(mTrailing[2]);
+        // Avoid treating "Chapter 1" (with no title or trailing number) as printed page 1
+        const isBareChapterHeader = /^(?:chapter|ch\.?|unit|part|section)\s+\d+$/i.test(line);
+        if (!isBareChapterHeader && /[A-Za-z]/.test(candidateTitle)) {
+          const combined = pendingTitle && !/^(?:chapter|ch\.?|unit|part)\b/i.test(candidateTitle)
+            ? `${pendingTitle} ${candidateTitle}`
+            : candidateTitle;
+          pushEntry(combined, pageNum, page.pageNum);
+          pendingTitle = '';
+          continue;
+        }
+      }
+
+      // Pattern B: bare page number finishing a wrapped title line
+      if (/^\d{1,4}$/.test(line) && pendingTitle) {
+        pushEntry(pendingTitle, Number(line), page.pageNum);
+        pendingTitle = '';
+        continue;
+      }
+
+      // Keep short candidate line as potential wrapped title prefix
+      if (/^(?:chapter|ch\.?|unit|part|section|appendix|glossary|index|\d{1,2}[.:]?\s+[A-Za-z])/i.test(line) && line.length <= 100) {
+        pendingTitle = pendingTitle ? `${pendingTitle} ${line}`.slice(0, 140) : line;
+      } else if (pendingTitle && line.length <= 80 && !/[.!]$/.test(line)) {
+        pendingTitle = `${pendingTitle} ${line}`.slice(0, 140);
+      } else {
+        pendingTitle = '';
+      }
+    }
+  }
+
+  return rawEntries.slice(0, 250);
+}
+
+/**
+ * Extracts a WEAK offset prior from PDF `/PageLabels` (if embedded).
+ * Never trusted on its own: handles prefixed front matter like `C1, C2, C3, C4`
+ * resetting to `1, 2, 3, 4`, returning `null` if no numeric `"1"` label is found.
+ */
+export function getPageLabelPrior(doc: mupdf.Document, pageCount: number): number | null {
   const scanLimit = Math.min(pageCount, 80);
+  const labels: Array<{ idx: number; label: string }> = [];
   for (let i = 0; i < scanLimit; i++) {
     const page = doc.loadPage(i);
     try {
       const label = typeof page.getLabel === 'function' ? String(page.getLabel() || '').trim() : '';
-      if (label === '1') {
-        // If printed page "1" is PDF page 25 (index 24), offset = 24
-        return i;
-      }
+      labels.push({ idx: i, label });
     } catch {
-      // ignore pages without labels
+      labels.push({ idx: i, label: '' });
     } finally {
       page.destroy();
     }
   }
-  return 0;
+
+  // Prefer the transition into plain Arabic "1" (especially after prefixed labels like C1..C4 or roman i..xxiv)
+  for (let i = 0; i < labels.length; i++) {
+    const cur = labels[i].label;
+    if (cur !== '1') continue;
+    const prev = i > 0 ? labels[i - 1].label : '';
+    const next = i + 1 < labels.length ? labels[i + 1].label : '';
+    const looksSequential = next === '' || next === '2';
+    if (looksSequential && (i === 0 || prev !== '1')) {
+      return i; // pdfPage (1-indexed) = printedPage + i
+    }
+  }
+  return null;
+}
+
+const STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'over', 'under',
+  'about', 'chapter', 'unit', 'part', 'section', 'introduction', 'overview', 'of', 'in', 'to', 'a', 'an', 'on', 'at', 'by', 'or', 'as', 'is',
+]);
+
+function extractEntryMatchSignals(title: string): { chapterNum: number | null; keywords: string[]; corePhrase: string } {
+  const cleaned = String(title || '').replace(/\s+/g, ' ').trim();
+  const chMatch = cleaned.match(/^(?:chapter|ch\.?)\s*(\d+)\b[:.\s-]*(.*)$/i) || cleaned.match(/^(\d{1,2})(?:[.:]\s+|\s+)(.*)$/);
+  const chapterNum = chMatch ? Number(chMatch[1]) : null;
+  const remainder = chMatch && chMatch[2] ? chMatch[2].trim() : cleaned;
+  const tokens = tokenizeForMatching(remainder);
+  const keywords = Array.from(new Set(tokens.filter((t) => t.length >= 3 && !STOPWORDS.has(t)))).slice(0, 8);
+  return {
+    chapterNum: Number.isFinite(chapterNum) ? chapterNum : null,
+    keywords,
+    corePhrase: remainder.toLowerCase().replace(/[^a-z0-9\s]+/g, ' ').replace(/\s+/g, ' ').trim(),
+  };
+}
+
+/**
+ * Verifies `offset = actualPdfPageIndex - printedPage` (1-indexed: `pdfPage = printedPage + offset`)
+ * by matching 2–4 composed/draft TOC entries against actual page headings/text.
+ * `/PageLabels` (`labelPrior`) is strictly a weak tie-breaker and never overrides content consensus.
+ */
+export function verifyOffsetFromContent(
+  entries: Array<{ title: string; printedPage: number }>,
+  pageTexts: string[],
+  labelPrior: number | null = null,
+  opts?: { searchWindow?: number; tocPageNums?: number[] }
+): OffsetVerificationResult {
+  const pageCount = pageTexts.length;
+  const tocSet = new Set<number>(opts?.tocPageNums || []);
+
+  // Pick up to 4 clean non-back-matter entries spread near the beginning of the book
+  const candidates = entries
+    .filter(
+      (e) =>
+        e &&
+        typeof e.title === 'string' &&
+        e.title.trim().length >= 2 &&
+        Number.isFinite(Number(e.printedPage)) &&
+        Number(e.printedPage) >= 1 &&
+        !BACK_MATTER_RE.test(e.title.trim()) &&
+        !/^(?:contents|table of contents|preface|copyright|dedication|cover)/i.test(e.title.trim())
+    )
+    .slice(0, 4);
+
+  if (candidates.length === 0 || pageCount === 0) {
+    return {
+      offset: labelPrior ?? 0,
+      confidence: 'unverified',
+      labelPrior,
+      matchedEntries: [],
+    };
+  }
+
+  const maxWindow = opts?.searchWindow ?? Math.min(120, Math.max(40, Math.floor(pageCount * 0.6)));
+  const minOffset = -10;
+  const maxOffset = Math.min(maxWindow, Math.max(20, pageCount - 1));
+
+  // Precompute heading & top-body normalized strings per page once
+  const pageMeta = pageTexts.map((raw, i) => {
+    const text = String(raw || '');
+    const lines = text
+      .split(/\r?\n/)
+      .map((l) => l.replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+    const headingText = lines.slice(0, 10).join(' ').toLowerCase();
+    const topBody = text.slice(0, 1600).toLowerCase();
+    const headingTokens = new Set(tokenizeForMatching(headingText));
+    const bodyTokens = new Set(tokenizeForMatching(topBody));
+    const looksLikeToc =
+      tocSet.has(i + 1) ||
+      (/\btable\s+of\s+contents\b|\bbrief\s+contents\b|\bdetailed\s+contents\b/i.test(headingText) &&
+        (text.match(/\.{2,}\s*\d{1,4}/g)?.length || 0) >= 2) ||
+      (lines.filter((l) => /(?:\.{2,}|\s{2,})\d{1,4}\s*$/.test(l)).length >= 5);
+    return { pageNum: i + 1, lines, headingText, topBody, headingTokens, bodyTokens, looksLikeToc };
+  });
+
+  const scoreEntryOnPage = (
+    sig: ReturnType<typeof extractEntryMatchSignals>,
+    page: (typeof pageMeta)[number]
+  ): number => {
+    if (page.looksLikeToc) return 0; // Never let a TOC page match its own chapter heading!
+    if (page.topBody.length < 10) return 0;
+
+    let score = 0;
+    const headNorm = page.headingText.replace(/[^a-z0-9\s]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const bodyNorm = page.topBody.replace(/[^a-z0-9\s]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+    // Explicit "Chapter N" heading line check
+    if (sig.chapterNum !== null) {
+      const chRe = new RegExp(`\\b(?:chapter|ch\\.?)\\s*${sig.chapterNum}\\b`, 'i');
+      const numLeadRe = new RegExp(`^\\s*${sig.chapterNum}\\s*(?:[.:]|$)`, 'i');
+      if (page.lines.slice(0, 8).some((l) => chRe.test(l))) {
+        score += 3.5;
+      } else if (page.lines.slice(0, 4).some((l) => numLeadRe.test(l))) {
+        score += 1.5;
+      }
+    }
+
+    // Core phrase match
+    if (sig.corePhrase.length >= 5) {
+      if (headNorm.includes(sig.corePhrase)) score += 4.5;
+      else if (bodyNorm.includes(sig.corePhrase)) score += 2.2;
+    }
+
+    // Keyword overlap in headings (weighted stronger) and top body
+    if (sig.keywords.length > 0) {
+      let headHits = 0;
+      let bodyHits = 0;
+      for (const kw of sig.keywords) {
+        if (page.headingTokens.has(kw)) headHits += 1;
+        else if (page.bodyTokens.has(kw)) bodyHits += 1;
+      }
+      score += (headHits / sig.keywords.length) * 3.0;
+      score += (bodyHits / sig.keywords.length) * 1.2;
+    }
+
+    return Number(score.toFixed(3));
+  };
+
+  // Tally content score per candidate offset
+  const offsetTotals = new Map<
+    number,
+    { totalScore: number; strongHits: number; evidence: OffsetMatchEvidence[] }
+  >();
+
+  for (const entry of candidates) {
+    const sig = extractEntryMatchSignals(entry.title);
+    const printedPage = Math.floor(Number(entry.printedPage));
+    const perOffsetScores: Array<{ offset: number; pdfPage: number; score: number }> = [];
+
+    for (let delta = minOffset; delta <= maxOffset; delta++) {
+      const pdfPage = printedPage + delta;
+      if (pdfPage < 1 || pdfPage > pageCount) continue;
+      const sc = scoreEntryOnPage(sig, pageMeta[pdfPage - 1]);
+      if (sc >= 2.0) {
+        perOffsetScores.push({ offset: delta, pdfPage, score: sc });
+      }
+    }
+
+    for (const hit of perOffsetScores) {
+      const cur = offsetTotals.get(hit.offset) || { totalScore: 0, strongHits: 0, evidence: [] };
+      cur.totalScore += hit.score;
+      if (hit.score >= 3.0) cur.strongHits += 1;
+      cur.evidence.push({
+        title: entry.title,
+        printedPage,
+        expectedPdfPage: printedPage + hit.offset,
+        matchedPdfPage: hit.pdfPage,
+        score: hit.score,
+      });
+      offsetTotals.set(hit.offset, cur);
+    }
+  }
+
+  let bestOffset: number | null = null;
+  let bestScore = -1;
+  let bestStrongHits = 0;
+  let bestEvidence: OffsetMatchEvidence[] = [];
+
+  for (const [offset, info] of offsetTotals.entries()) {
+    // Weak tie-breaker ONLY: +0.05 for labelPrior, strictly unable to overturn content evidence
+    const adjusted = info.totalScore + (labelPrior !== null && offset === labelPrior ? 0.05 : 0);
+    if (adjusted > bestScore) {
+      bestScore = adjusted;
+      bestOffset = offset;
+      bestStrongHits = info.strongHits;
+      bestEvidence = info.evidence;
+    }
+  }
+
+  if (bestOffset === null || bestEvidence.length === 0) {
+    return {
+      offset: labelPrior ?? 0,
+      confidence: 'unverified',
+      labelPrior,
+      matchedEntries: [],
+    };
+  }
+
+  const uniqueMatched = bestEvidence.length;
+  let confidence: OffsetVerificationResult['confidence'] = 'low';
+  if (uniqueMatched >= 2 && bestStrongHits >= 2) confidence = 'high';
+  else if (uniqueMatched >= 2 || (bestStrongHits >= 1 && bestScore >= 4.5)) confidence = 'medium';
+
+  return {
+    offset: bestOffset,
+    confidence,
+    labelPrior,
+    matchedEntries: bestEvidence,
+  };
 }
 
 export function buildChapterSpansFromStarts(
@@ -321,22 +795,35 @@ export function buildChapterSpansFromStarts(
   stopBeforePage?: number
 ): ParsedChapterSpan[] {
   const clean = starts
+    .filter((s) => s.included !== false)
     .map((s) => {
       const pageStart = Math.max(1, Math.min(pageCount, Math.floor(Number(s.pageStart) || 1)));
-      const rawEnd = s.pageEnd !== undefined && s.pageEnd !== null && Number.isFinite(Number(s.pageEnd))
-        ? Math.floor(Number(s.pageEnd))
-        : undefined;
+      const rawEnd =
+        s.pageEnd !== undefined && s.pageEnd !== null && Number.isFinite(Number(s.pageEnd))
+          ? Math.floor(Number(s.pageEnd))
+          : undefined;
       const pageEnd = rawEnd !== undefined ? Math.max(pageStart, Math.min(pageCount, rawEnd)) : undefined;
       return {
         title: String(s.title || '').replace(/\s+/g, ' ').trim().slice(0, 120) || 'Chapter',
         pageStart,
         pageEnd,
+        printedPage:
+          s.printedPage !== undefined && s.printedPage !== null && Number.isFinite(Number(s.printedPage))
+            ? Math.floor(Number(s.printedPage))
+            : null,
+        source: s.source,
       };
     })
     .sort((a, b) => a.pageStart - b.pageStart);
 
   // Deduplicate identical start pages (preserving an explicit pageEnd if provided)
-  const deduped: Array<{ title: string; pageStart: number; pageEnd?: number }> = [];
+  const deduped: Array<{
+    title: string;
+    pageStart: number;
+    pageEnd?: number;
+    printedPage: number | null;
+    source?: 'bookmark' | 'toc' | 'llm' | 'manual';
+  }> = [];
   for (const item of clean) {
     if (!deduped.length || deduped[deduped.length - 1].pageStart !== item.pageStart) {
       deduped.push(item);
@@ -353,6 +840,7 @@ export function buildChapterSpansFromStarts(
         title: `Chapter 1 (${fallbackTitle})`,
         pageStart: 1,
         pageEnd: pageCount,
+        included: true,
       },
     ];
   }
@@ -379,16 +867,20 @@ export function buildChapterSpansFromStarts(
       title: deduped[i].title,
       pageStart: start,
       pageEnd: end,
+      printedPage: deduped[i].printedPage,
+      included: true,
+      source: deduped[i].source,
     });
   }
   return spans;
 }
 
 /**
- * Converts user-entered manual TOC rows (printed page numbers + optional end page + PDF page offset)
- * into deterministic 1-indexed PDF chapter spans. Rejects rows that fall completely out of range.
+ * Converts confirmed/editable chapter rows into deterministic 1-indexed PDF chapter spans.
+ * Respects `included` checkboxes and computes `endPage` from the next included ordered chapter
+ * (or explicit end page / document end).
  */
-export function buildManualTocChapters(
+export function buildConfirmedChapterSpans(
   entries: ManualTocEntry[],
   pageOffset: number,
   pageCount: number
@@ -397,14 +889,39 @@ export function buildManualTocChapters(
   const converted: ChapterStartInput[] = [];
 
   for (const raw of entries) {
-    const chLabelRaw = String(raw?.chapter ?? '').replace(/\s+/g, ' ').trim();
-    const tocStart = Math.floor(Number(raw?.tocStart));
-    if (!Number.isFinite(tocStart)) continue;
-    const pdfStart = tocStart + offset;
-    if (pdfStart < 1 || pdfStart > pageCount) {
-      throw new Error(
-        `Chapter "${chLabelRaw || '?'}" start page ${tocStart} (PDF page ${pdfStart}) is outside 1–${pageCount}. Adjust the PDF page offset or start page.`
-      );
+    if (raw?.included === false) continue;
+
+    const chLabelRaw = String(raw?.title ?? raw?.chapter ?? '').replace(/\s+/g, ' ').trim();
+    const hasDirectStart =
+      raw?.pageStart !== undefined && raw?.pageStart !== null && String(raw.pageStart).trim() !== '';
+    const hasTocStart =
+      raw?.tocStart !== undefined && raw?.tocStart !== null && String(raw.tocStart).trim() !== '';
+
+    let pdfStart: number;
+    let printedPage: number | null = null;
+    if (hasTocStart) {
+      const tocStart = Math.floor(Number(raw.tocStart));
+      if (!Number.isFinite(tocStart)) continue;
+      printedPage = tocStart;
+      pdfStart = tocStart + offset;
+      if (pdfStart < 1 || pdfStart > pageCount) {
+        throw new Error(
+          `Chapter "${chLabelRaw || '?'}" start page ${tocStart} (PDF page ${pdfStart}) is outside 1–${pageCount}. Adjust the PDF page offset or start page.`
+        );
+      }
+    } else if (hasDirectStart) {
+      pdfStart = Math.floor(Number(raw.pageStart));
+      if (!Number.isFinite(pdfStart) || pdfStart < 1 || pdfStart > pageCount) {
+        throw new Error(
+          `Chapter "${chLabelRaw || '?'}" PDF start page ${raw.pageStart} is outside 1–${pageCount}.`
+        );
+      }
+      printedPage =
+        raw.printedPage !== undefined && raw.printedPage !== null && Number.isFinite(Number(raw.printedPage))
+          ? Math.floor(Number(raw.printedPage))
+          : null;
+    } else {
+      continue;
     }
 
     let pdfEnd: number | undefined;
@@ -413,10 +930,26 @@ export function buildManualTocChapters(
       if (!Number.isFinite(tocEnd)) {
         throw new Error(`Chapter "${chLabelRaw || '?'}" end page is invalid.`);
       }
-      if (tocEnd < tocStart) {
-        throw new Error(`Chapter "${chLabelRaw || '?'}" end page (${tocEnd}) cannot be before start page (${tocStart}).`);
+      if (printedPage !== null && tocEnd < printedPage) {
+        throw new Error(
+          `Chapter "${chLabelRaw || '?'}" end page (${tocEnd}) cannot be before start page (${printedPage}).`
+        );
       }
       pdfEnd = Math.min(pageCount, tocEnd + offset);
+      if (pdfEnd < pdfStart) {
+        throw new Error(`Chapter "${chLabelRaw || '?'}" computed end page cannot be before start page.`);
+      }
+    } else if (raw?.pageEnd !== undefined && raw?.pageEnd !== null && String(raw.pageEnd).trim() !== '') {
+      const explicitEnd = Math.floor(Number(raw.pageEnd));
+      if (!Number.isFinite(explicitEnd)) {
+        throw new Error(`Chapter "${chLabelRaw || '?'}" end page is invalid.`);
+      }
+      if (explicitEnd < pdfStart) {
+        throw new Error(
+          `Chapter "${chLabelRaw || '?'}" end page (${explicitEnd}) cannot be before start page (${pdfStart}).`
+        );
+      }
+      pdfEnd = Math.min(pageCount, explicitEnd);
     }
 
     const title = chLabelRaw
@@ -425,14 +958,25 @@ export function buildManualTocChapters(
         : chLabelRaw.slice(0, 120)
       : `Chapter ${converted.length + 1}`;
 
-    converted.push({ title, pageStart: pdfStart, pageEnd: pdfEnd });
+    converted.push({ title, pageStart: pdfStart, pageEnd: pdfEnd, printedPage, included: true, source: 'manual' });
   }
 
   if (!converted.length) {
-    throw new Error('Add at least one chapter with a valid starting page.');
+    throw new Error('Select at least one chapter with a valid starting page.');
   }
 
   return buildChapterSpansFromStarts(converted, pageCount);
+}
+
+/**
+ * Legacy alias for manual TOC rows using printed page numbers + offset.
+ */
+export function buildManualTocChapters(
+  entries: ManualTocEntry[],
+  pageOffset: number,
+  pageCount: number
+): ParsedChapterSpan[] {
+  return buildConfirmedChapterSpans(entries, pageOffset, pageCount);
 }
 
 export function buildHeuristicChunkChapters(pageCount: number, pageTexts: string[], fallbackTitle = 'Uploaded PDF'): ParsedChapterSpan[] {
@@ -455,6 +999,7 @@ export function buildHeuristicChunkChapters(pageCount: number, pageTexts: string
       title,
       pageStart: cursor,
       pageEnd: end,
+      included: true,
     });
     cursor = end + 1;
     idx += 1;
@@ -544,8 +1089,9 @@ export function extractPageWordsAndText(page: mupdf.Page, pageNum: number): { te
 }
 
 /**
- * Inspects an uploaded PDF using MuPDF.js WASM to gather page count, real bookmark
- * outline chapters, extracted page text, and whether a cheap LLM TOC fallback should run.
+ * Inspects an uploaded PDF using MuPDF.js WASM, running the 3-fold TOC discovery
+ * (Fold 1 bookmarks, Fold 2 hard-filtered TOC page scan, Fold 3 draft TOC extractor)
+ * plus weak `/PageLabels` prior and content-verified offset detection.
  */
 export async function inspectPdfBuffer(buffer: Buffer, fallbackTitle = 'Uploaded PDF'): Promise<PdfInspectionResult> {
   if (!isValidPdfMagic(buffer)) {
@@ -602,9 +1148,29 @@ export async function inspectPdfBuffer(buffer: Buffer, fallbackTitle = 'Uploaded
     const isScannedLikely = nonEmptyTextPages < Math.max(1, Math.floor(pageCount * 0.25));
     if (isScannedLikely) estimatedVisionPages = pageCount;
 
-    const detectedPageOffset = detectPrintedPageOffset(doc, pageCount);
+    // Weak prior ONLY from /PageLabels (never trusted alone)
+    const labelOffsetPrior = getPageLabelPrior(doc, pageCount);
+
+    // Fold 1: Embedded bookmarks/outline
+    const bookmarks = extractBookmarkFold(doc, pageCount);
     const { starts: bookmarkStarts, stopBeforePage } = extractBookmarkSpans(doc, pageCount);
-    let tocSource: TocSource = 'bookmarks';
+
+    // Fold 2: Hard-filter front-matter TOC pages with continuation & stop streak
+    const tocCandidates = scanTocCandidatePages(pageTexts, 35);
+
+    // Fold 3: Quick heuristic draft TOC over detected TOC pages
+    const draftToc = extractDraftTocEntries(tocCandidates);
+
+    // Content-verify offset against actual page headings/text
+    const offsetVerification = verifyOffsetFromContent(
+      draftToc.map((d) => ({ title: d.title, printedPage: d.printedPage })),
+      pageTexts,
+      labelOffsetPrior,
+      { tocPageNums: tocCandidates.map((p) => p.pageNum) }
+    );
+    const detectedPageOffset = offsetVerification.offset;
+
+    let tocSource: TocSource = 'chunk_fallback';
     let needsTocFallback = false;
     let chapters: ParsedChapterSpan[];
 
@@ -613,15 +1179,49 @@ export async function inspectPdfBuffer(buffer: Buffer, fallbackTitle = 'Uploaded
       (bookmarkStarts.length >= 2 && avgSpan >= 4 && avgSpan <= 120) ||
       (pageCount <= 40 && bookmarkStarts.length >= 1);
 
+    const draftChaptersValid = draftToc.filter((d) => {
+      const pdfPage = d.printedPage + detectedPageOffset;
+      return pdfPage >= 1 && pdfPage <= pageCount && !BACK_MATTER_RE.test(d.title);
+    });
+
     if (bookmarksLookGood) {
-      chapters = buildChapterSpansFromStarts(bookmarkStarts, pageCount, fallbackTitle, stopBeforePage);
+      chapters = buildChapterSpansFromStarts(
+        bookmarkStarts.map((b) => ({
+          title: b.title,
+          pageStart: b.pageStart,
+          printedPage: Math.max(1, b.pageStart - detectedPageOffset),
+          included: true,
+          source: 'bookmark' as const,
+        })),
+        pageCount,
+        fallbackTitle,
+        stopBeforePage
+      );
       tocSource = 'bookmarks';
       needsTocFallback = false;
+    } else if (draftChaptersValid.length >= 2 && offsetVerification.confidence !== 'unverified') {
+      const stopDraft = draftToc.find((d) => BACK_MATTER_RE.test(d.title) && d.printedPage + detectedPageOffset > draftChaptersValid[draftChaptersValid.length - 1].printedPage + detectedPageOffset);
+      chapters = buildChapterSpansFromStarts(
+        draftChaptersValid.map((d) => ({
+          title: d.title,
+          pageStart: d.printedPage + detectedPageOffset,
+          printedPage: d.printedPage,
+          included: true,
+          source: 'toc' as const,
+        })),
+        pageCount,
+        fallbackTitle,
+        stopDraft ? stopDraft.printedPage + detectedPageOffset : undefined
+      );
+      tocSource = 'draft_heuristic';
+      needsTocFallback = true;
     } else {
       chapters = buildHeuristicChunkChapters(pageCount, pageTexts, fallbackTitle);
       tocSource = 'chunk_fallback';
-      needsTocFallback = pageCount > 35 && !isScannedLikely;
+      needsTocFallback = (tocCandidates.length > 0 || pageCount > 35) && !isScannedLikely;
     }
+
+    const needsTocComposition = !isScannedLikely && (bookmarks.length > 0 || tocCandidates.length > 0 || draftToc.length > 0);
 
     return {
       pageCount,
@@ -629,7 +1229,13 @@ export async function inspectPdfBuffer(buffer: Buffer, fallbackTitle = 'Uploaded
       isScannedLikely,
       tocSource,
       needsTocFallback,
+      needsTocComposition,
       detectedPageOffset,
+      labelOffsetPrior,
+      offsetVerification,
+      bookmarks,
+      tocCandidates,
+      draftToc,
       chapters,
       pageTexts,
     };

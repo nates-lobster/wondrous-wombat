@@ -30,14 +30,22 @@ import {
   normalizeMcqDensity,
 } from './llmProvider';
 import {
-  detectTocViaLightLlm,
+  composeTocWithLlm,
   IngestWorker,
   inspectPdfBuffer,
   isValidPdfMagic,
   MAX_PDF_BYTES,
   type IngestPipelineAdapters,
 } from './ingestWorker';
-import { buildManualTocChapters, type ManualTocEntry } from './pdfEngine';
+import {
+  buildConfirmedChapterSpans,
+  loadPageWordIndex,
+  verifyCitationRef,
+  verifyOffsetFromContent,
+  type ManualTocEntry,
+  type PageWordIndex,
+  type ParsedChapterSpan,
+} from './pdfEngine';
 
 function verifyIngestBypassPhrase(provided: unknown): { ok: boolean; configured: boolean; error?: string } {
   const expected = String(process.env.INGEST_BYPASS_PHRASE || '').trim();
@@ -2044,22 +2052,31 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       const cfg = getPipelineConfig();
       const docId = `doc-${crypto.randomUUID().slice(0, 12)}`;
 
-      // Cheap light-model TOC fallback on first ~15 pages when PDF bookmarks are missing/degenerate
+      // 3-fold discovery (Fold 1 bookmarks, Fold 2 detected TOC pages, Fold 3 draft heuristic) -> existing light LLM composition
       let chapters = inspected.chapters;
       let tocSource = inspected.tocSource;
-      if (inspected.needsTocFallback) {
-        const llmChapters = await detectTocViaLightLlm({
+      let detectedPageOffset = inspected.detectedPageOffset;
+      let offsetVerification = inspected.offsetVerification;
+      if (inspected.needsTocComposition || inspected.needsTocFallback) {
+        const composed = await composeTocWithLlm({
           db,
           gemini,
           config: cfg,
+          llmCaller: options.geminiAdapters?.llmCaller,
           documentId: docId,
           pageTexts: inspected.pageTexts,
           pageCount: inspected.pageCount,
           fallbackTitle: title,
+          bookmarks: inspected.bookmarks,
+          tocCandidates: inspected.tocCandidates,
+          draftToc: inspected.draftToc,
+          labelOffsetPrior: inspected.labelOffsetPrior,
         });
-        if (llmChapters && llmChapters.length >= 2) {
-          chapters = llmChapters;
-          tocSource = 'llm_fallback';
+        if (composed && composed.chapters.length >= 2) {
+          chapters = composed.chapters;
+          tocSource = 'llm_composed';
+          detectedPageOffset = composed.detectedPageOffset;
+          offsetVerification = composed.offsetVerification;
         }
       }
 
@@ -2140,7 +2157,11 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
         title,
         pageCount: inspected.pageCount,
         billablePages,
-        detectedPageOffset: inspected.detectedPageOffset,
+        detectedPageOffset,
+        labelOffsetPrior: inspected.labelOffsetPrior,
+        offsetVerification,
+        tocPagesDetected: inspected.tocCandidates.map((p) => p.pageNum),
+        draftTocCount: inspected.draftToc.length,
         estimatedVisionPages: inspected.estimatedVisionPages,
         isScannedLikely: inspected.isScannedLikely,
         tocSource,
@@ -2198,16 +2219,33 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       const sanitizedEntries: ManualTocEntry[] = rawEntries.map((item: unknown) => {
         const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
         return {
-          chapter: clampString(obj.chapter, 100, ''),
-          tocStart: Number(obj.tocStart),
+          chapter: clampString(obj.chapter, 120, ''),
+          title: clampString(obj.title, 120, ''),
+          tocStart:
+            obj.tocStart === null || obj.tocStart === undefined || String(obj.tocStart).trim() === ''
+              ? null
+              : Number(obj.tocStart),
           tocEnd:
             obj.tocEnd === null || obj.tocEnd === undefined || String(obj.tocEnd).trim() === ''
               ? null
               : Number(obj.tocEnd),
+          pageStart:
+            obj.pageStart === null || obj.pageStart === undefined || String(obj.pageStart).trim() === ''
+              ? null
+              : Number(obj.pageStart),
+          pageEnd:
+            obj.pageEnd === null || obj.pageEnd === undefined || String(obj.pageEnd).trim() === ''
+              ? null
+              : Number(obj.pageEnd),
+          printedPage:
+            obj.printedPage === null || obj.printedPage === undefined || String(obj.printedPage).trim() === ''
+              ? null
+              : Number(obj.printedPage),
+          included: obj.included === false ? false : true,
         };
       });
       const pageOffset = Number.isFinite(Number(req.body?.pageOffset)) ? Math.floor(Number(req.body.pageOffset)) : 0;
-      const chapters = buildManualTocChapters(sanitizedEntries, pageOffset, Number(doc.page_count));
+      const chapters = buildConfirmedChapterSpans(sanitizedEntries, pageOffset, Number(doc.page_count));
       const cfg = getPipelineConfig();
       const mcqDensity = normalizeMcqDensity(req.body?.mcqDensity ?? doc.mcq_density);
       const billablePages = Math.max(
@@ -2221,6 +2259,19 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
         150: computeWholeBookQuoteCredits(billablePages, 150, cfg).creditsRequired,
       };
 
+      // Re-verify the user-adjusted offset against stored page_artifacts text (zero LLM calls)
+      const storedPages = db
+        .prepare('SELECT page_num, text_content FROM page_artifacts WHERE document_id = ? ORDER BY page_num ASC')
+        .all(documentId) as Array<{ page_num: number; text_content: string }>;
+      const pageTexts = storedPages.map((p) => String(p.text_content || ''));
+      const offsetVerification = verifyOffsetFromContent(
+        chapters
+          .filter((c) => typeof c.printedPage === 'number' && c.printedPage >= 1)
+          .map((c) => ({ title: c.title, printedPage: c.printedPage! })),
+        pageTexts,
+        pageOffset
+      );
+
       db.prepare(
         `UPDATE source_documents SET toc_json = ?, toc_source = 'manual', updated_at_utc = ? WHERE id = ?`
       ).run(JSON.stringify(chapters), nowIso(), documentId);
@@ -2229,6 +2280,7 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
         documentId,
         tocSource: 'manual',
         pageOffset,
+        offsetVerification,
         chapters,
         billablePages,
         densityQuotes,
@@ -2237,6 +2289,229 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       });
     } catch (err) {
       res.status(400).json({ error: (err as Error).message || 'Could not update chapters.' });
+    }
+  });
+
+  /**
+   * Repair a previously mis-offset uploaded document WITHOUT re-billing or re-running LLM generation:
+   * shifts chapter startPage/endPage by `delta` and re-verifies existing citation anchors (`ref` -> pdfPageNum + bbox).
+   */
+  app.post('/api/v1/ingest/documents/:id/reoffset', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const user = req.user!;
+      const documentId = clampString(req.params.id, 100);
+      const doc = db
+        .prepare('SELECT id, workspace_id, page_count, toc_json FROM source_documents WHERE id = ? AND user_id = ?')
+        .get(documentId, user.id) as
+        | { id: string; workspace_id: string; page_count: number; toc_json: string }
+        | undefined;
+      if (!doc) {
+        res.status(404).json({ error: 'Document not found.' });
+        return;
+      }
+      const deltaRaw = Number(req.body?.delta);
+      if (!Number.isFinite(deltaRaw) || !Number.isInteger(deltaRaw)) {
+        res.status(400).json({ error: 'Provide an integer page offset delta.' });
+        return;
+      }
+      const delta = Math.max(-500, Math.min(500, deltaRaw));
+      const pageCount = Math.max(1, Number(doc.page_count));
+
+      const existingChapters = safeJsonParse<ParsedChapterSpan[]>(doc.toc_json, []);
+      if (!existingChapters.length) {
+        res.status(400).json({ error: 'Document has no chapters to shift.' });
+        return;
+      }
+
+      const shiftedChapters: ParsedChapterSpan[] = existingChapters.map((ch) => {
+        const nextStart = Math.max(1, Math.min(pageCount, Math.floor(ch.pageStart) + delta));
+        const nextEnd = Math.max(nextStart, Math.min(pageCount, Math.floor(ch.pageEnd) + delta));
+        return { ...ch, pageStart: nextStart, pageEnd: nextEnd };
+      });
+
+      const ts = nowIso();
+      db.prepare('UPDATE source_documents SET toc_json = ?, updated_at_utc = ? WHERE id = ?').run(
+        JSON.stringify(shiftedChapters),
+        ts,
+        documentId
+      );
+
+      // Shift ingestion_jobs bounds so retry/viewer match updated ranges
+      const jobRows = db
+        .prepare('SELECT id, page_start, page_end FROM ingestion_jobs WHERE document_id = ?')
+        .all(documentId) as Array<{ id: string; page_start: number; page_end: number }>;
+      const updJob = db.prepare(
+        'UPDATE ingestion_jobs SET page_start = ?, page_end = ?, updated_at_utc = ? WHERE id = ?'
+      );
+      for (const j of jobRows) {
+        const nextStart = Math.max(1, Math.min(pageCount, Number(j.page_start) + delta));
+        const nextEnd = Math.max(nextStart, Math.min(pageCount, Number(j.page_end) + delta));
+        updJob.run(nextStart, nextEnd, ts, j.id);
+      }
+
+      // Load existing word/bbox indexes for citation re-verification (no LLM calls, no re-billing)
+      const artifactRows = db
+        .prepare('SELECT page_num, bbox_index_key FROM page_artifacts WHERE document_id = ? AND bbox_index_key IS NOT NULL ORDER BY page_num ASC')
+        .all(documentId) as Array<{ page_num: number; bbox_index_key: string }>;
+      const wordIndexes: PageWordIndex[] = [];
+      for (const row of artifactRows) {
+        const loaded = await loadPageWordIndex(objectStore, row.bbox_index_key);
+        if (loaded) wordIndexes.push(loaded);
+      }
+
+      let citationsUpdated = 0;
+      let citationsVerified = 0;
+      const reverifyCitation = (citRaw: string | null): { changed: boolean; nextJson: string | null; verified: boolean } => {
+        if (!citRaw) return { changed: false, nextJson: null, verified: false };
+        const cit = safeJsonParse<Record<string, unknown> | null>(citRaw, null);
+        if (!cit || String(cit.documentId || '') !== documentId) {
+          return { changed: false, nextJson: citRaw, verified: false };
+        }
+        const oldPage = Number(cit.pageNum);
+        const hintPage = Number.isFinite(oldPage) && oldPage >= 1
+          ? Math.max(1, Math.min(pageCount, Math.floor(oldPage) + delta))
+          : 1;
+        const refText = typeof cit.excerpt === 'string' ? cit.excerpt : '';
+        if (wordIndexes.length > 0 && refText.trim().length >= 3) {
+          const check = verifyCitationRef(refText, hintPage, wordIndexes);
+          const nextCit = {
+            ...cit,
+            pageNum: check.pageNum,
+            bbox: check.bbox ?? cit.bbox,
+            excerpt: check.excerpt || refText,
+            verified: check.verified,
+          };
+          return { changed: true, nextJson: JSON.stringify(nextCit), verified: check.verified };
+        }
+        const nextCit = { ...cit, pageNum: hintPage };
+        return { changed: true, nextJson: JSON.stringify(nextCit), verified: Boolean(cit.verified) };
+      };
+
+      const qRows = db
+        .prepare('SELECT * FROM questions WHERE workspace_id = ? AND citation_json LIKE ?')
+        .all(doc.workspace_id, `%${documentId}%`) as Array<Record<string, unknown>>;
+      const cRows = db
+        .prepare('SELECT * FROM cards WHERE workspace_id = ? AND citation_json LIKE ?')
+        .all(doc.workspace_id, `%${documentId}%`) as Array<Record<string, unknown>>;
+      const frqRows = db
+        .prepare('SELECT * FROM frq_prompts WHERE workspace_id = ? AND citation_json LIKE ?')
+        .all(doc.workspace_id, `%${documentId}%`) as Array<Record<string, unknown>>;
+
+      const updQ = db.prepare('UPDATE questions SET citation_json = ?, updated_at_utc = ? WHERE workspace_id = ? AND id = ?');
+      const updC = db.prepare('UPDATE cards SET citation_json = ?, updated_at_utc = ? WHERE workspace_id = ? AND id = ?');
+      const updF = db.prepare('UPDATE frq_prompts SET citation_json = ?, updated_at_utc = ? WHERE workspace_id = ? AND id = ?');
+      const insLog = db.prepare(
+        `INSERT OR IGNORE INTO sync_changelog (user_id, workspace_id, entity_type, entity_id, mutation_id, op, payload_json, updated_at_utc)
+         VALUES (?, ?, ?, ?, ?, 'upsert', ?, ?)`
+      );
+
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        for (const q of qRows) {
+          const resCit = reverifyCitation(q.citation_json as string | null);
+          if (!resCit.changed || !resCit.nextJson) continue;
+          const nextCitation = safeJsonParse(resCit.nextJson, undefined);
+          updQ.run(resCit.nextJson, ts, doc.workspace_id, String(q.id));
+          citationsUpdated += 1;
+          if (resCit.verified) citationsVerified += 1;
+          insLog.run(
+            user.id,
+            doc.workspace_id,
+            'question',
+            String(q.id),
+            `reoffset:${documentId}:${delta}:${ts}:q:${String(q.id)}`,
+            JSON.stringify({
+              id: String(q.id),
+              conceptId: q.concept_id ? String(q.concept_id) : undefined,
+              chapter: String(q.chapter),
+              topic: String(q.topic),
+              keywords: safeJsonParse(q.keywords_json as string, []),
+              question: String(q.question),
+              options: safeJsonParse(q.options_json as string, []),
+              answer: Number(q.answer),
+              explanation: String(q.explanation || ''),
+              citation: nextCitation,
+              origin: q.origin ? String(q.origin) : 'ai',
+              variants: safeJsonParse(q.variants_json as string, []),
+              progress: safeJsonParse(q.progress_json as string, {}),
+              updatedAt: ts,
+            }),
+            ts
+          );
+        }
+        for (const c of cRows) {
+          const resCit = reverifyCitation(c.citation_json as string | null);
+          if (!resCit.changed || !resCit.nextJson) continue;
+          const nextCitation = safeJsonParse(resCit.nextJson, undefined);
+          updC.run(resCit.nextJson, ts, doc.workspace_id, String(c.id));
+          citationsUpdated += 1;
+          if (resCit.verified) citationsVerified += 1;
+          insLog.run(
+            user.id,
+            doc.workspace_id,
+            'card',
+            String(c.id),
+            `reoffset:${documentId}:${delta}:${ts}:c:${String(c.id)}`,
+            JSON.stringify({
+              id: String(c.id),
+              conceptId: c.concept_id ? String(c.concept_id) : undefined,
+              chapter: String(c.chapter),
+              topic: String(c.topic),
+              point: String(c.point),
+              cardKind: c.card_kind ? String(c.card_kind) : 'keypoint',
+              bullets: safeJsonParse(c.bullets_json as string, []),
+              citation: nextCitation,
+              reviewedAt: c.reviewed_at_utc ? String(c.reviewed_at_utc) : null,
+              updatedAt: ts,
+            }),
+            ts
+          );
+        }
+        for (const f of frqRows) {
+          const resCit = reverifyCitation(f.citation_json as string | null);
+          if (!resCit.changed || !resCit.nextJson) continue;
+          const nextCitation = safeJsonParse(resCit.nextJson, undefined);
+          updF.run(resCit.nextJson, ts, doc.workspace_id, String(f.id));
+          citationsUpdated += 1;
+          if (resCit.verified) citationsVerified += 1;
+          insLog.run(
+            user.id,
+            doc.workspace_id,
+            'frq',
+            String(f.id),
+            `reoffset:${documentId}:${delta}:${ts}:f:${String(f.id)}`,
+            JSON.stringify({
+              id: String(f.id),
+              conceptId: f.concept_id ? String(f.concept_id) : '',
+              chapter: String(f.chapter),
+              topic: String(f.topic),
+              prompt: String(f.prompt),
+              rubricClaims: safeJsonParse(f.rubric_claims_json as string, []),
+              citation: nextCitation,
+              sampleAnswer: String(f.sample_answer || ''),
+              attempts: safeJsonParse(f.attempts_json as string, []),
+              updatedAt: ts,
+            }),
+            ts
+          );
+        }
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+
+      res.json({
+        ok: true,
+        documentId,
+        delta,
+        creditsCharged: 0,
+        chapters: shiftedChapters,
+        citationsUpdated,
+        citationsVerified,
+      });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message || 'Could not shift document offset.' });
     }
   });
 

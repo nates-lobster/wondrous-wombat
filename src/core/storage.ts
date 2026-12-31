@@ -535,7 +535,16 @@ export const api = {
       documentId: string;
       tocSource: string;
       pageOffset: number;
-      chapters: Array<{ index: number; chapterId?: string; title: string; pageStart: number; pageEnd: number }>;
+      offsetVerification?: import('./types').OffsetVerificationSummary;
+      chapters: Array<{
+        index: number;
+        chapterId?: string;
+        title: string;
+        pageStart: number;
+        pageEnd: number;
+        printedPage?: number | null;
+        included?: boolean;
+      }>;
       billablePages: number;
       densityQuotes: Record<import('./types').McqDensityOption, number>;
       estimatedMcqs: number;
@@ -543,6 +552,19 @@ export const api = {
     }>(`/api/v1/ingest/documents/${encodeURIComponent(documentId)}/toc`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+  reoffsetDocument: (documentId: string, delta: number) =>
+    apiFetch<{
+      ok: boolean;
+      documentId: string;
+      delta: number;
+      creditsCharged: number;
+      chapters: Array<{ index: number; chapterId?: string; title: string; pageStart: number; pageEnd: number }>;
+      citationsUpdated: number;
+      citationsVerified: number;
+    }>(`/api/v1/ingest/documents/${encodeURIComponent(documentId)}/reoffset`, {
+      method: 'POST',
+      body: JSON.stringify({ delta }),
     }),
   startIngestion: (payload: {
     documentId: string;

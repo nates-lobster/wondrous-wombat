@@ -503,10 +503,28 @@ export interface SourceDocumentSummary {
 
 export type McqDensityOption = 50 | 100 | 150;
 
+export interface OffsetVerificationSummary {
+  offset: number;
+  confidence: 'high' | 'medium' | 'low' | 'unverified';
+  labelPrior: number | null;
+  matchedEntries: Array<{
+    title: string;
+    printedPage: number;
+    expectedPdfPage: number;
+    matchedPdfPage: number;
+    score: number;
+  }>;
+}
+
 export interface ManualTocEntry {
-  chapter: string;
-  tocStart: number;
+  chapter?: string;
+  title?: string;
+  tocStart?: number | null;
   tocEnd?: number | null;
+  pageStart?: number | null;
+  pageEnd?: number | null;
+  printedPage?: number | null;
+  included?: boolean;
 }
 
 export interface PdfQuoteResponse {
@@ -515,10 +533,30 @@ export interface PdfQuoteResponse {
   pageCount: number;
   billablePages?: number;
   detectedPageOffset?: number;
+  labelOffsetPrior?: number | null;
+  offsetVerification?: OffsetVerificationSummary;
+  tocPagesDetected?: number[];
+  draftTocCount?: number;
   estimatedVisionPages: number;
   isScannedLikely: boolean;
-  tocSource?: 'bookmarks' | 'llm_fallback' | 'chunk_fallback' | 'manual' | string;
-  chapters: Array<{ index: number; chapterId?: string; title: string; pageStart: number; pageEnd: number }>;
+  tocSource?:
+    | 'bookmarks'
+    | 'llm_composed'
+    | 'llm_fallback'
+    | 'draft_heuristic'
+    | 'chunk_fallback'
+    | 'manual'
+    | string;
+  chapters: Array<{
+    index: number;
+    chapterId?: string;
+    title: string;
+    pageStart: number;
+    pageEnd: number;
+    printedPage?: number | null;
+    included?: boolean;
+    source?: 'bookmark' | 'toc' | 'llm' | 'manual';
+  }>;
   mcqDensity?: McqDensityOption;
   densityMultiplier?: number;
   baseRateCreditsPerPage?: number;
