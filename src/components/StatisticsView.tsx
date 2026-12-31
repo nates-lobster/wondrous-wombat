@@ -194,7 +194,7 @@ export function StatisticsView() {
         <section className="glass-panel rounded-2xl p-5 flex flex-col justify-between">
           <div>
             <h3 className="text-sm font-semibold text-[var(--text-primary)]">Mastery stage distribution</h3>
-            <div className="mt-4 flex h-3 w-full overflow-hidden border border-[var(--border-base)] bg-[var(--bg-canvas)]">
+            <div className="mt-4 flex h-3 w-full overflow-hidden rounded-full border border-[var(--glass-line)] bg-[var(--bg-canvas)]/70">
               {STAGES.map(({ id, colorVar }) => {
                 const count = stats.stageCounts[id];
                 if (!count) return null;
@@ -212,7 +212,7 @@ export function StatisticsView() {
                 <div key={id} className="flex items-center justify-between gap-2">
                   <span className="flex items-center gap-1.5 text-[var(--text-secondary)]">
                     <span
-                      className="h-2.5 w-2.5 rounded-sm shrink-0"
+                      className="h-2.5 w-2.5 rounded-full shrink-0"
                       style={{ backgroundColor: colorVar }}
                       aria-hidden="true"
                     />

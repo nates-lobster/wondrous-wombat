@@ -5,22 +5,38 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
+const OPEN_INSTALL_SHEET_EVENT = 'osmosis:open-install-sheet';
+
+export function requestOpenInstallSheet() {
+  window.dispatchEvent(new CustomEvent(OPEN_INSTALL_SHEET_EVENT));
+}
+
+export function onOpenInstallSheet(cb: () => void) {
+  window.addEventListener(OPEN_INSTALL_SHEET_EVENT, cb);
+  return () => window.removeEventListener(OPEN_INSTALL_SHEET_EVENT, cb);
+}
+
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalled, setIsInstalled] = useState(false);
   const [isIOS, setIsIOS] = useState(false);
+  const [isAndroid, setIsAndroid] = useState(false);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    const isStandalone =
+    const checkStandalone = () =>
       window.matchMedia('(display-mode: standalone)').matches ||
       (window.navigator as unknown as { standalone?: boolean }).standalone === true;
-    setIsInstalled(isStandalone);
 
-    const userAgent = window.navigator.userAgent.toLowerCase();
-    const isIOSDevice = /iphone|ipad|ipod/.test(userAgent);
+    setIsInstalled(checkStandalone());
+
+    const ua = window.navigator.userAgent.toLowerCase();
+    const isIOSDevice =
+      /iphone|ipad|ipod/.test(ua) ||
+      (window.navigator.platform === 'MacIntel' && window.navigator.maxTouchPoints > 1);
     setIsIOS(isIOSDevice);
+    setIsAndroid(/android/.test(ua));
 
     const mediaQuery = window.matchMedia('(display-mode: standalone)');
     const handleDisplayModeChange = (e: MediaQueryListEvent) => {
@@ -67,6 +83,7 @@ export function usePWAInstall() {
     isInstallable: Boolean(deferredPrompt),
     isInstalled,
     isIOS,
+    isAndroid,
     install,
   };
 }

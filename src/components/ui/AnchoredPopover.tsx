@@ -134,7 +134,7 @@ export function AnchoredPopover({
           maxHeight: coords.maxH,
           zIndex,
         }}
-        className="glass-overlay overflow-y-auto overflow-x-hidden rounded-xl text-[var(--text-primary)]"
+        className="liquid-dock overflow-y-auto overflow-x-hidden rounded-2xl text-[var(--text-primary)]"
       >
         {children}
       </div>

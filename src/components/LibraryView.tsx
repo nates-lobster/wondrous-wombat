@@ -1,4 +1,5 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { LiquidSegmented } from './ui/LiquidControls';
 import {
   Check,
   ChevronDown,
@@ -20,6 +21,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { QuestionSpreadsheet } from './QuestionSpreadsheet';
+import { DOCK_ACTION_EVENT } from './MobileDock';
 import type {
   FrqPrompt,
   FrqRubricClaim,
@@ -42,6 +44,7 @@ import { FRQ_PROMPT_GUIDE_MD, MCQ_PROMPT_GUIDE_MD } from '../core/promptGuides';
 import { api } from '../core/storage';
 import {
   getEffectiveStage,
+  getEnabledModes,
   getStageLabel,
   overrideKey,
   resolveEffectiveConfig,
@@ -95,17 +98,27 @@ export function LibraryView() {
   const { pushToast } = useToast();
 
   const [tab, setTab] = useState<BankTab>(() => {
+    const enabled = getEnabledModes(activeWorkspace.settings);
     try {
       const pending = window.sessionStorage.getItem('osmosis:libraryTab');
       if (pending === 'frq' || pending === 'mcq' || pending === 'cards') {
         window.sessionStorage.removeItem('osmosis:libraryTab');
-        return pending;
+        if (enabled.includes(pending)) return pending;
       }
     } catch {
       // ignore storage errors
     }
-    return 'mcq';
+    return enabled[0] || 'mcq';
   });
+
+  useEffect(() => {
+    const enabled = getEnabledModes(activeWorkspace.settings);
+    if (!enabled.includes(tab)) {
+      setTab(enabled[0] || 'mcq');
+      setChapterFilter('');
+      setSelectedIds(new Set());
+    }
+  }, [activeWorkspace.id, activeWorkspace.settings, tab]);
 
   const [search, setSearch] = useState('');
   const [chapterFilter, setChapterFilter] = useState('');
@@ -358,6 +371,17 @@ export function LibraryView() {
     setImportText('');
     setAddOpen(true);
   };
+
+  useEffect(() => {
+    const onDockAction = (e: Event) => {
+      const detail = (e as CustomEvent<{ view?: string }>).detail;
+      if (detail?.view === 'library') {
+        openAddModal(tab);
+      }
+    };
+    window.addEventListener(DOCK_ACTION_EVENT, onDockAction);
+    return () => window.removeEventListener(DOCK_ACTION_EVENT, onDockAction);
+  }, [tab]);
 
   const handleCopyPromptGuide = async (kind: BankTab) => {
     if (kind === 'cards') return;
@@ -929,69 +953,84 @@ export function LibraryView() {
         </div>
       </div>
 
-      {/* Unified MCQ | FRQ tab switcher */}
-      <div
-        role="tablist"
-        aria-label="Question bank item type"
-        className="inline-flex rounded-xl border border-[var(--glass-line)] bg-[var(--bg-subtle)]/50 p-1"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'mcq'}
-          onClick={() => {
-            setTab('mcq');
-            setChapterFilter('');
-            setSelectedIds(new Set());
-          }}
-          className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors ${
-            tab === 'mcq'
-              ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-sm'
-              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-          }`}
-        >
-          <span>Multiple Choice</span>
-          <span className="font-mono text-[11px] tabular-nums opacity-75">
-            {activeWorkspace.questions.length}
-          </span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'frq'}
-          onClick={() => {
-            setTab('frq');
-            setChapterFilter('');
-            setSelectedIds(new Set());
-          }}
-          className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors ${
-            tab === 'frq'
-              ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-sm'
-              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-          }`}
-        >
-          <span>Free Response</span>
-          <span className="font-mono text-[11px] tabular-nums opacity-75">{allFrqs.length}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'cards'}
-          onClick={() => {
-            setTab('cards');
-            setChapterFilter('');
-            setSelectedIds(new Set());
-          }}
-          className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors ${
-            tab === 'cards'
-              ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-sm'
-              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-          }`}
-        >
-          <span>Key-Point Cards</span>
-          <span className="font-mono text-[11px] tabular-nums opacity-75">{allCards.length}</span>
-        </button>
-      </div>
+      {/* Opinionated mode tab switcher — only shows enabled workspace modes */}
+      {(() => {
+        const enabled = getEnabledModes(activeWorkspace.settings);
+        const showMcq = enabled.includes('mcq');
+        const showFrq = enabled.includes('frq');
+        const showCards = enabled.includes('cards');
+        if (enabled.length <= 1) return null;
+        return (
+          <div
+            role="tablist"
+            aria-label="Question bank item type"
+            className="inline-flex rounded-xl border border-[var(--glass-line)] bg-[var(--bg-subtle)]/50 p-1"
+          >
+            {showMcq && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'mcq'}
+                onClick={() => {
+                  setTab('mcq');
+                  setChapterFilter('');
+                  setSelectedIds(new Set());
+                }}
+                className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                  tab === 'mcq'
+                    ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-sm'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <span>Multiple Choice</span>
+                <span className="font-mono text-[11px] tabular-nums opacity-75">
+                  {activeWorkspace.questions.length}
+                </span>
+              </button>
+            )}
+            {showFrq && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'frq'}
+                onClick={() => {
+                  setTab('frq');
+                  setChapterFilter('');
+                  setSelectedIds(new Set());
+                }}
+                className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                  tab === 'frq'
+                    ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-sm'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <span>Free Response</span>
+                <span className="font-mono text-[11px] tabular-nums opacity-75">{allFrqs.length}</span>
+              </button>
+            )}
+            {showCards && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'cards'}
+                onClick={() => {
+                  setTab('cards');
+                  setChapterFilter('');
+                  setSelectedIds(new Set());
+                }}
+                className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                  tab === 'cards'
+                    ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-sm'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <span>Key-Point Cards</span>
+                <span className="font-mono text-[11px] tabular-nums opacity-75">{allCards.length}</span>
+              </button>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Bulk action bar when MCQs are selected */}
       {tab === 'mcq' && selectedIds.size > 0 && (
@@ -1121,38 +1160,34 @@ export function LibraryView() {
           </div>
         )}
         {tab !== 'cards' && (
-          <div
-            data-tour="library-view-toggle"
-            className="tactile-track inline-flex h-11 shrink-0 items-center gap-0.5 p-1"
-            role="group"
-            aria-label="Question bank layout"
-          >
-            <button
-              type="button"
-              aria-pressed={mcqViewMode === 'grouped'}
-              onClick={() => setMcqViewMode('grouped')}
-              className={`inline-flex h-full items-center gap-1.5 px-3 text-xs font-medium transition-colors whitespace-nowrap ${
-                mcqViewMode === 'grouped'
-                  ? 'tactile-thumb-accent'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <List className="h-3.5 w-3.5" />
-              Grouped
-            </button>
-            <button
-              type="button"
-              aria-pressed={mcqViewMode === 'spreadsheet'}
-              onClick={() => setMcqViewMode('spreadsheet')}
-              className={`inline-flex h-full items-center gap-1.5 px-3 text-xs font-medium transition-colors whitespace-nowrap ${
-                mcqViewMode === 'spreadsheet'
-                  ? 'tactile-thumb-accent'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <Table2 className="h-3.5 w-3.5" />
-              Spreadsheet
-            </button>
+          <div data-tour="library-view-toggle" className="shrink-0">
+            <LiquidSegmented<'grouped' | 'spreadsheet'>
+              ariaLabel="Question bank layout"
+              size="md"
+              tone="accent"
+              value={mcqViewMode}
+              onChange={setMcqViewMode}
+              options={[
+                {
+                  value: 'grouped',
+                  label: (
+                    <span className="inline-flex items-center gap-1.5">
+                      <List className="h-3.5 w-3.5" />
+                      Grouped
+                    </span>
+                  ),
+                },
+                {
+                  value: 'spreadsheet',
+                  label: (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Table2 className="h-3.5 w-3.5" />
+                      Spreadsheet
+                    </span>
+                  ),
+                },
+              ]}
+            />
           </div>
         )}
       </div>

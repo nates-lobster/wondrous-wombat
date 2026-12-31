@@ -3,6 +3,7 @@ import { api } from '../core/storage';
 import { useOsmosis } from '../context/OsmosisContext';
 import { Modal } from './ui/Modal';
 import { OsmosisLogo } from './ui/OsmosisLogo';
+import { LiquidSegmented } from './ui/LiquidControls';
 
 export function AuthModal() {
   const { authModalOpen, authModalMode, closeAuthModal, loginWithEmail, registerWithEmail, smtpConfigured } = useOsmosis();
@@ -72,32 +73,20 @@ export function AuthModal() {
           </div>
         </div>
 
-        <div className="tactile-track grid grid-cols-2 gap-1 p-1 text-xs font-medium">
-          <button
-            type="button"
-            onClick={() => {
-              setMode('login');
-              setError('');
-            }}
-            className={`px-2 py-1.5 leading-tight transition-colors ${
-              mode === 'login' ? 'tactile-thumb' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            Sign in
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setMode('register');
-              setError('');
-            }}
-            className={`px-2 py-1.5 leading-tight transition-colors ${
-              mode === 'register' ? 'tactile-thumb' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            Create account
-          </button>
-        </div>
+        <LiquidSegmented<'login' | 'register'>
+          ariaLabel="Account mode"
+          fullWidth
+          size="md"
+          value={mode === 'register' ? 'register' : 'login'}
+          onChange={(next) => {
+            setMode(next);
+            setError('');
+          }}
+          options={[
+            { value: 'login', label: 'Sign in' },
+            { value: 'register', label: 'Create account' },
+          ]}
+        />
 
         {mode === 'register' && (
           <label className="block text-sm font-medium text-[var(--text-secondary)]">

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { LiquidSegmented, LiquidSwitch } from './ui/LiquidControls';
 import {
   Check,
   Coins,
@@ -282,29 +283,20 @@ export function CommunityLibraryView() {
       </div>
 
       {/* Tabs */}
-      <div className="tactile-track inline-flex w-full sm:w-auto gap-0.5 p-1">
-        {(
-          [
-            ['publish', 'Prepare & share'],
-            ['drafts', `My drafts (${drafts.length})`],
-            ['browse', 'Browse library'],
-          ] as Array<[LibraryTab, string]>
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={tab === id}
-            onClick={() => setTab(id)}
-            className={`flex-1 sm:flex-none px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-              tab === id
-                ? 'tactile-thumb-accent'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <LiquidSegmented<LibraryTab>
+        ariaLabel="Community library sections"
+        size="md"
+        tone="accent"
+        value={tab}
+        onChange={setTab}
+        className="w-full sm:w-auto"
+        fullWidth={false}
+        options={[
+          { value: 'publish', label: 'Prepare & share' },
+          { value: 'drafts', label: `My drafts (${drafts.length})` },
+          { value: 'browse', label: 'Browse library' },
+        ]}
+      />
 
       {/* TAB 1: PREPARE & SHARE */}
       {tab === 'publish' && (
@@ -321,32 +313,34 @@ export function CommunityLibraryView() {
                 </p>
               </div>
 
-              <div className="tactile-track grid grid-cols-2 gap-1 p-1">
-                <button
-                  type="button"
-                  onClick={() => setVisibility('public_draft')}
-                  className={`flex items-center justify-center gap-2 py-2 text-xs font-medium transition-colors ${
-                    visibility === 'public_draft'
-                      ? 'tactile-thumb-accent'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <Globe className="h-3.5 w-3.5" />
-                  Public Library (draft)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setVisibility('private')}
-                  className={`flex items-center justify-center gap-2 py-2 text-xs font-medium transition-colors ${
-                    visibility === 'private'
-                      ? 'tactile-thumb-accent'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <Lock className="h-3.5 w-3.5" />
-                  Private share
-                </button>
-              </div>
+              <LiquidSegmented<'public_draft' | 'private'>
+                ariaLabel="Listing visibility"
+                fullWidth
+                size="md"
+                tone="accent"
+                value={visibility}
+                onChange={setVisibility}
+                options={[
+                  {
+                    value: 'public_draft',
+                    label: (
+                      <span className="inline-flex items-center gap-1.5">
+                        <Globe className="h-3.5 w-3.5" />
+                        Public Library (draft)
+                      </span>
+                    ),
+                  },
+                  {
+                    value: 'private',
+                    label: (
+                      <span className="inline-flex items-center gap-1.5">
+                        <Lock className="h-3.5 w-3.5" />
+                        Private share
+                      </span>
+                    ),
+                  },
+                ]}
+              />
 
               <label className="block text-xs font-medium text-[var(--text-secondary)]">
                 Title
@@ -429,25 +423,16 @@ export function CommunityLibraryView() {
                         </span>
                       )}
                     </div>
-                    <div className="tactile-track inline-flex p-0.5 gap-0.5">
-                      <button
-                        type="button"
-                        onClick={() => r.set(false)}
-                        className={`px-2.5 py-0.5 text-[11px] font-medium ${
-                          !r.value ? 'tactile-thumb-accent' : 'text-[var(--text-muted)]'
-                        }`}
-                      >
-                        Hold back
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => r.set(true)}
-                        className={`px-2.5 py-0.5 text-[11px] font-medium ${
-                          r.value ? 'tactile-thumb-accent' : 'text-[var(--text-muted)]'
-                        }`}
-                      >
-                        Include
-                      </button>
+                    <div className="inline-flex items-center gap-2.5 shrink-0">
+                      <span className="text-[11px] text-[var(--text-muted)]">
+                        {r.value ? 'Include' : 'Hold back'}
+                      </span>
+                      <LiquidSwitch
+                        checked={r.value}
+                        onChange={r.set}
+                        ariaLabel={r.label}
+                        size="sm"
+                      />
                     </div>
                   </div>
                 ))}
@@ -539,30 +524,18 @@ export function CommunityLibraryView() {
                 </div>
               </div>
 
-              <div className="tactile-track grid grid-cols-2 gap-1 p-1">
-                <button
-                  type="button"
-                  onClick={() => setPricingMode('free')}
-                  className={`py-1.5 text-xs font-medium ${
-                    pricingMode === 'free'
-                      ? 'tactile-thumb-accent'
-                      : 'text-[var(--text-secondary)]'
-                  }`}
-                >
-                  Free to scholars
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPricingMode('tokens')}
-                  className={`py-1.5 text-xs font-medium ${
-                    pricingMode === 'tokens'
-                      ? 'tactile-thumb-accent'
-                      : 'text-[var(--text-secondary)]'
-                  }`}
-                >
-                  Token-priced
-                </button>
-              </div>
+              <LiquidSegmented<'free' | 'tokens'>
+                ariaLabel="Pricing mode"
+                fullWidth
+                size="md"
+                tone="accent"
+                value={pricingMode}
+                onChange={setPricingMode}
+                options={[
+                  { value: 'free', label: 'Free to scholars' },
+                  { value: 'tokens', label: 'Token-priced' },
+                ]}
+              />
 
               {pricingMode === 'tokens' ? (
                 <div className="space-y-3.5 text-xs">
@@ -593,22 +566,18 @@ export function CommunityLibraryView() {
 
                   <div className="space-y-1.5">
                     <span className="text-[var(--text-secondary)]">Creator payback target</span>
-                    <div className="tactile-track grid grid-cols-2 gap-1 p-1">
-                      {([1.5, 2] as Array<1.5 | 2>).map((mult) => (
-                        <button
-                          key={mult}
-                          type="button"
-                          onClick={() => setPaybackMultiplier(mult)}
-                          className={`py-1.5 font-mono text-xs tabular-nums ${
-                            paybackMultiplier === mult
-                              ? 'tactile-thumb-accent'
-                              : 'text-[var(--text-secondary)]'
-                          }`}
-                        >
-                          {Math.round(mult * 100)}% of cost
-                        </button>
-                      ))}
-                    </div>
+                    <LiquidSegmented<1.5 | 2>
+                      ariaLabel="Creator payback target"
+                      fullWidth
+                      size="sm"
+                      tone="accent"
+                      value={paybackMultiplier}
+                      onChange={setPaybackMultiplier}
+                      options={([1.5, 2] as Array<1.5 | 2>).map((mult) => ({
+                        value: mult,
+                        label: <span className="font-mono tabular-nums">{Math.round(mult * 100)}% of cost</span>,
+                      }))}
+                    />
                   </div>
 
                   <div className="space-y-1.5">
@@ -618,22 +587,18 @@ export function CommunityLibraryView() {
                         {postPaybackCreatorPct}% creator / {100 - postPaybackCreatorPct}% platform
                       </span>
                     </div>
-                    <div className="tactile-track grid grid-cols-3 gap-1 p-1">
-                      {[60, 70, 80].map((pct) => (
-                        <button
-                          key={pct}
-                          type="button"
-                          onClick={() => setPostPaybackCreatorPct(pct)}
-                          className={`py-1 font-mono text-[11px] tabular-nums ${
-                            postPaybackCreatorPct === pct
-                              ? 'tactile-thumb-accent'
-                              : 'text-[var(--text-secondary)]'
-                          }`}
-                        >
-                          {pct} / {100 - pct}
-                        </button>
-                      ))}
-                    </div>
+                    <LiquidSegmented<number>
+                      ariaLabel="Commission split after payback"
+                      fullWidth
+                      size="sm"
+                      tone="accent"
+                      value={postPaybackCreatorPct}
+                      onChange={setPostPaybackCreatorPct}
+                      options={[60, 70, 80].map((pct) => ({
+                        value: pct,
+                        label: <span className="font-mono tabular-nums">{pct} / {100 - pct}</span>,
+                      }))}
+                    />
                   </div>
 
                   <div className="border border-[var(--border-base)] bg-[var(--bg-elevated)] p-3.5 space-y-2 text-[11.5px]">

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -18,6 +18,17 @@ import { useOsmosis } from '../context/OsmosisContext';
 import { useToast } from './ui/ToastProvider';
 import { Modal } from './ui/Modal';
 import { ConfirmDialog } from './ui/ConfirmDialog';
+import { ChapterDeckCard } from './ui/ChapterDeckCard';
+import { triggerCelebration } from './ui/ConfettiBurst';
+import { CARDS_DOCK_STATE_EVENT, DOCK_ACTION_EVENT, type CardsDockState } from './MobileDock';
+import {
+  STUDY_MODE_META,
+  getNextChapterFlowStep,
+  isChapterCompleted,
+  isModeEnabled,
+  readChapterFlow,
+  writeChapterFlow,
+} from '../core/engine';
 
 type CardsStage = 'table' | 'topics' | 'study' | 'done';
 
@@ -37,6 +48,7 @@ export function FlashcardsView() {
     cardsFilterLink,
     consumeCardsFilterLink,
     openRunSetup,
+    startRun,
     setView,
   } = useOsmosis();
   const { pushToast } = useToast();
@@ -53,6 +65,9 @@ export function FlashcardsView() {
   const [stillLearningIds, setStillLearningIds] = useState<string[]>([]);
   const [history, setHistory] = useState<StudyHistoryItem[]>([]);
   const [cardAnim, setCardAnim] = useState<'none' | 'left' | 'right' | 'cycle'>('none');
+  const [dragX, setDragX] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+  const swipeRef = useRef<{ startX: number; startY: number; active: boolean } | null>(null);
 
   // Add / edit modal
   const [addOpen, setAddOpen] = useState(false);
@@ -315,6 +330,140 @@ export function FlashcardsView() {
     setAddOpen(true);
   };
 
+  useEffect(() => {
+    const detail: CardsDockState = {
+      stage,
+      canStartTopics: eligibleTopicCards.length > 0,
+    };
+    window.dispatchEvent(new CustomEvent(CARDS_DOCK_STATE_EVENT, { detail }));
+  }, [stage, eligibleTopicCards.length]);
+
+  useEffect(() => {
+    return () => {
+      window.dispatchEvent(
+        new CustomEvent(CARDS_DOCK_STATE_EVENT, {
+          detail: { stage: 'table', canStartTopics: false } satisfies CardsDockState,
+        })
+      );
+    };
+  }, []);
+
+  const celebratedStageRef = useRef(false);
+  useEffect(() => {
+    if (stage !== 'done') {
+      celebratedStageRef.current = false;
+      return;
+    }
+    if (celebratedStageRef.current) return;
+    celebratedStageRef.current = true;
+    if (selectedChapter && isChapterCompleted(activeWorkspace, selectedChapter)) {
+      triggerCelebration('chapter');
+      return;
+    }
+    const total = learnedIds.length + stillLearningIds.length;
+    if (total > 0 && learnedIds.length / total >= 0.7) {
+      triggerCelebration('lesson');
+    }
+  }, [stage, selectedChapter, activeWorkspace, learnedIds.length, stillLearningIds.length]);
+
+  useEffect(() => {
+    setDragX(0);
+    setIsDragging(false);
+    swipeRef.current = null;
+  }, [activeCard?.id, stage]);
+
+  const handleCardPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (cardAnim !== 'none') return;
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    swipeRef.current = { startX: e.clientX, startY: e.clientY, active: false };
+    setIsDragging(false);
+  };
+
+  const handleCardPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const s = swipeRef.current;
+    if (!s || cardAnim !== 'none') return;
+    const dx = e.clientX - s.startX;
+    const dy = e.clientY - s.startY;
+    if (!s.active) {
+      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.1) {
+        s.active = true;
+        setIsDragging(true);
+        try {
+          e.currentTarget.setPointerCapture?.(e.pointerId);
+        } catch {
+          // ignore pointer capture issues
+        }
+      } else if (Math.abs(dy) > 18) {
+        swipeRef.current = null;
+        return;
+      }
+    }
+    if (s.active) {
+      setDragX(Math.max(-180, Math.min(180, dx)));
+    }
+  };
+
+  const handleCardPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const s = swipeRef.current;
+    swipeRef.current = null;
+    setIsDragging(false);
+    if (!s?.active) {
+      setDragX(0);
+      return;
+    }
+    try {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    } catch {
+      // ignore
+    }
+    const dx = e.clientX - s.startX;
+    if (Math.abs(dx) >= 72) {
+      setDragX(0);
+      performStudyAction(dx > 0 ? 'learned' : 'learning');
+    } else {
+      setDragX(0);
+    }
+  };
+
+  useEffect(() => {
+    const onDockAction = (e: Event) => {
+      const detail = (e as CustomEvent<{ view?: string }>).detail;
+      if (detail?.view !== 'flashcards') return;
+      if (stage === 'study' && activeCard) {
+        performStudyAction('cycle');
+        return;
+      }
+      if (stage === 'topics' && eligibleTopicCards.length > 0) {
+        startSessionWithCards(eligibleTopicCards);
+        return;
+      }
+      if (chapterDecks.length > 0) {
+        const unlearned = activeWorkspace.cards.filter((c) => !c.reviewedAt);
+        const pool = unlearned.length > 0 ? unlearned : activeWorkspace.cards;
+        setSelectedChapter(chapterDecks[0].chapter);
+        startSessionWithCards(pool);
+        return;
+      }
+      setEditingCard(null);
+      setNewChapter(selectedChapter || '');
+      setNewTopic('');
+      setNewContent('');
+      setAddOpen(true);
+    };
+    window.addEventListener(DOCK_ACTION_EVENT, onDockAction);
+    return () => window.removeEventListener(DOCK_ACTION_EVENT, onDockAction);
+  }, [
+    stage,
+    activeCard,
+    eligibleTopicCards,
+    chapterDecks,
+    activeWorkspace.cards,
+    selectedChapter,
+    performStudyAction,
+    startSessionWithCards,
+  ]);
+
   const handleSaveCard = (e: React.FormEvent) => {
     e.preventDefault();
     const lines = newContent
@@ -372,9 +521,15 @@ export function FlashcardsView() {
     : 0;
 
   return (
-    <div className="animate-osmosis-in mx-auto max-w-5xl space-y-6 p-4 sm:p-6 lg:p-8">
-      {/* Header */}
-      <div>
+    <div
+      className={`animate-osmosis-in mx-auto max-w-5xl px-4 py-3 sm:p-6 lg:p-8 ${
+        stage === 'topics' || stage === 'study'
+          ? 'h-[calc(100dvh-7rem-env(safe-area-inset-top))] overflow-hidden flex flex-col gap-3 lg:h-auto lg:overflow-visible lg:space-y-6 lg:block'
+          : 'space-y-6'
+      }`}
+    >
+      {/* Header (condensed when actively studying/previewing on mobile so 0 scroll needed) */}
+      <div className={stage === 'topics' || stage === 'study' ? 'hidden lg:block' : ''}>
         <h2 className="font-display text-xl font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
           Key-point cards
         </h2>
@@ -404,7 +559,7 @@ export function FlashcardsView() {
               </button>
             </div>
           ) : (
-            <div className="tactile-track p-5 sm:p-7">
+            <div className="glass-panel p-5 sm:p-6">
               <div className="mb-5 flex flex-wrap items-baseline justify-between gap-2 text-xs text-[var(--text-muted)]">
                 <span>Pick a chapter deck to choose topics and start reviewing</span>
                 <span className="font-mono tabular-nums">
@@ -412,62 +567,31 @@ export function FlashcardsView() {
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                 {chapterDecks.map((deck) => {
                   const pct =
                     deck.cards.length > 0
                       ? Math.round((deck.learnedCount / deck.cards.length) * 100)
                       : 0;
                   return (
-                    <button
+                    <ChapterDeckCard
                       key={deck.chapter}
-                      type="button"
+                      title={deck.chapter}
+                      stackCount={deck.cards.length}
+                      total={Math.max(1, deck.cards.length)}
+                      segments={[
+                        {
+                          key: 'learned',
+                          value: deck.learnedCount,
+                          colorVar: 'var(--state-mastered)',
+                        },
+                      ]}
+                      percent={pct}
+                      ringLabel="learned"
+                      metaLine={`${deck.topics.length} topic${deck.topics.length === 1 ? '' : 's'} · ${deck.cards.length} card${deck.cards.length === 1 ? '' : 's'}`}
+                      footerText={`${deck.learnedCount}/${deck.cards.length} learned`}
                       onClick={() => openChapterDeck(deck.chapter)}
-                      className="group relative text-left pt-2 pr-2 pb-2"
-                    >
-                      {/* Stacked physical cards underneath */}
-                      {deck.cards.length > 1 && (
-                        <div
-                          aria-hidden="true"
-                          className="pointer-events-none absolute inset-x-1.5 bottom-0.5 top-3.5 translate-x-1.5 border border-[var(--border-base)] bg-[var(--bg-elevated)] transition-transform duration-150 group-hover:translate-x-2.5 group-hover:translate-y-0.5"
-                        />
-                      )}
-                      {deck.cards.length > 2 && (
-                        <div
-                          aria-hidden="true"
-                          className="pointer-events-none absolute inset-x-0.5 bottom-1 top-2.5 translate-x-1 border border-[var(--border-strong)] bg-[var(--bg-surface)] transition-transform duration-150 group-hover:translate-x-1.5"
-                        />
-                      )}
-
-                      {/* Top card face */}
-                      <div className="glass-interactive relative flex h-44 flex-col justify-between p-5 transition-transform duration-150 group-hover:-translate-y-0.5">
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                            {deck.topics.length} topic{deck.topics.length === 1 ? '' : 's'}
-                          </span>
-                          <span className="font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
-                            {deck.cards.length} card{deck.cards.length === 1 ? '' : 's'}
-                          </span>
-                        </div>
-
-                        <h3 className="font-display text-lg font-semibold leading-snug tracking-[-0.02em] text-[var(--text-primary)] group-hover:text-[var(--accent-text)] transition-colors line-clamp-2">
-                          {deck.chapter}
-                        </h3>
-
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] tabular-nums">
-                            <span>{deck.learnedCount}/{deck.cards.length} learned</span>
-                            <span className="font-mono">{pct}%</span>
-                          </div>
-                          <div className="h-1.5 w-full overflow-hidden border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
-                            <div
-                              className="h-full bg-[var(--state-mastered)] transition-all duration-200"
-                              style={{ width: `${pct}%` }}
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    </button>
+                    />
                   );
                 })}
               </div>
@@ -476,10 +600,10 @@ export function FlashcardsView() {
         </section>
       )}
 
-      {/* STAGE 2: TOPIC MENU FOR SELECTED CHAPTER */}
+      {/* STAGE 2: TOPIC MENU FOR SELECTED CHAPTER — viewport locked on mobile */}
       {stage === 'topics' && activeDeck && (
-        <section className="space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        <section className="flex flex-1 min-h-0 flex-col gap-3 lg:space-y-5 lg:block">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => setStage('table')}
@@ -494,7 +618,7 @@ export function FlashcardsView() {
                 onClick={() =>
                   openRunSetup({ chapters: [activeDeck.chapter], label: activeDeck.chapter })
                 }
-                className="btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                className="btn-glass inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
                 <Play className="h-3.5 w-3.5" />
                 Drill {activeDeck.chapter} ({chapterQuestionCount} Q)
@@ -502,41 +626,41 @@ export function FlashcardsView() {
             )}
           </div>
 
-          <div className="glass-panel p-5 sm:p-6 space-y-5">
-            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--glass-line)] pb-4">
+          <div className="glass-panel flex flex-1 min-h-0 flex-col p-4 sm:p-6 space-y-3.5 sm:space-y-5">
+            <div className="flex shrink-0 flex-wrap items-start justify-between gap-3 border-b border-[var(--glass-line)] pb-3 sm:pb-4">
               <div>
                 <div className="text-xs text-[var(--text-muted)]">Chapter deck</div>
-                <h3 className="font-display mt-0.5 text-2xl font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
+                <h3 className="font-display mt-0.5 text-xl sm:text-2xl font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
                   {activeDeck.chapter}
                 </h3>
-                <p className="mt-1 text-xs text-[var(--text-muted)] tabular-nums">
-                  {activeDeck.learnedCount} of {activeDeck.cards.length} learned · Choose which topics to study
+                <p className="mt-0.5 text-xs text-[var(--text-muted)] tabular-nums">
+                  {activeDeck.learnedCount} of {activeDeck.cards.length} learned · {eligibleTopicCards.length} ready
                 </p>
               </div>
               <button
                 type="button"
                 disabled={eligibleTopicCards.length === 0}
                 onClick={() => startSessionWithCards(eligibleTopicCards)}
-                className="btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium whitespace-nowrap disabled:opacity-45"
+                className="btn-primary hidden lg:inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-medium whitespace-nowrap disabled:opacity-45"
               >
                 Start reviewing ({eligibleTopicCards.length})
                 <ArrowRight className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 text-xs">
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setSelectedTopics(new Set(activeDeck.topics.map((t) => t.topic)))}
-                  className="btn-glass px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)]"
+                  className="btn-glass rounded-full px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)]"
                 >
                   Select all
                 </button>
                 <button
                   type="button"
                   onClick={() => setSelectedTopics(new Set())}
-                  className="btn-glass px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)]"
+                  className="btn-glass rounded-full px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)]"
                 >
                   Clear
                 </button>
@@ -553,7 +677,7 @@ export function FlashcardsView() {
               </label>
             </div>
 
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="flex-1 min-h-0 overflow-y-auto pr-0.5 grid grid-cols-1 gap-2 sm:grid-cols-2 content-start">
               {activeDeck.topics.map((t) => {
                 const checked = selectedTopics.has(t.topic);
                 const topicUnlearned = t.cards.length - t.learnedCount;
@@ -562,7 +686,7 @@ export function FlashcardsView() {
                     key={t.topic}
                     type="button"
                     onClick={() => toggleTopic(t.topic)}
-                    className={`flex items-center justify-between gap-3 border px-3.5 py-3 text-left transition-colors ${
+                    className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-3 text-left transition-colors ${
                       checked
                         ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]'
                         : 'border-[var(--border-base)] bg-[var(--bg-canvas)]/45 hover:bg-[var(--bg-subtle)]'
@@ -570,7 +694,7 @@ export function FlashcardsView() {
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
                       <span
-                        className={`flex h-4 w-4 shrink-0 items-center justify-center border ${
+                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-md border ${
                           checked
                             ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--cta-fg)]'
                             : 'border-[var(--border-strong)] bg-[var(--bg-surface)]'
@@ -608,7 +732,7 @@ export function FlashcardsView() {
               </button>
 
               {showManageList && (
-                <div className="mt-3 divide-y divide-[var(--border-hairline)] border border-[var(--border-base)] bg-[var(--bg-canvas)]/40">
+                <div className="mt-3 divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-base)] bg-[var(--bg-canvas)]/40">
                   {activeDeck.cards.map((c) => (
                     <div
                       key={c.id}
@@ -655,156 +779,193 @@ export function FlashcardsView() {
         </section>
       )}
 
-      {/* STAGE 3: QUIZLET-STYLE ONE-SIDED CARD RUNNER */}
+      {/* STAGE 3: QUIZLET-STYLE SWIPEABLE ONE-SIDED CARD RUNNER — viewport locked on mobile */}
       {stage === 'study' && activeCard && (
-        <section className="mx-auto max-w-2xl space-y-5">
-          <div className="flex items-center justify-between gap-3 text-xs">
-            <button
-              type="button"
-              onClick={() => setStage('topics')}
-              className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              Back to topics
-            </button>
-            <div className="flex items-center gap-4 font-mono tabular-nums text-[11px]">
-              <span className="text-[var(--state-learning)]">
-                Still learning: {stillLearningIds.length}
-              </span>
-              <span className="text-[var(--state-mastered)]">
-                Learned: {learnedIds.length}
-              </span>
-              <span className="text-[var(--text-muted)]">
-                {sessionCompleted + 1} / {sessionTotal}
-              </span>
-            </div>
-          </div>
-
-          <div className="h-1.5 w-full overflow-hidden border border-[var(--border-base)] bg-[var(--bg-canvas)]">
-            <div
-              className="h-full bg-[var(--accent)] transition-all duration-200"
-              style={{
-                width: `${sessionTotal > 0 ? Math.round((sessionCompleted / sessionTotal) * 100) : 0}%`,
-              }}
-            />
-          </div>
-
-          {/* Stacked one-sided card */}
-          <div className="relative pb-3">
-            {queueIds.length > 1 && (
-              <>
-                {queueIds.length > 2 && (
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-x-5 -bottom-0.5 top-5 border border-[var(--border-hairline)] bg-[var(--bg-canvas)]"
-                  />
-                )}
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-x-2.5 bottom-1 top-2.5 border border-[var(--border-base)] bg-[var(--bg-subtle)]"
-                />
-              </>
-            )}
-            <div
-              key={activeCard.id}
-              className={`glass-panel relative flex min-h-[290px] flex-col justify-between p-6 sm:p-10 ${
-                cardAnim === 'left'
-                  ? 'animate-card-exit-left'
-                  : cardAnim === 'right'
-                  ? 'animate-card-exit-right'
-                  : cardAnim === 'cycle'
-                  ? 'animate-card-exit-cycle'
-                  : 'animate-card-enter-stack'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
-                <span>
-                  {activeCard.chapter} · {activeCard.topic}
-                </span>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => openEditCard(activeCard)}
-                    aria-label="Edit card"
-                    className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDeleteTarget(activeCard)}
-                    aria-label="Delete card"
-                    className="p-1 text-[var(--text-muted)] hover:text-[var(--state-due)]"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
-
-              <div className="my-8 flex-1 flex flex-col justify-center">
-                {activeCard.bullets && activeCard.bullets.length > 0 ? (
-                  <ul className="space-y-3 text-base leading-relaxed text-[var(--text-primary)] list-disc pl-5 sm:text-lg">
-                    {activeCard.bullets.map((b, i) => (
-                      <li key={i}>{b}</li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="text-xl font-medium leading-relaxed tracking-[-0.015em] text-[var(--text-primary)] sm:text-2xl text-balance">
-                    {activeCard.point}
-                  </p>
-                )}
-              </div>
-
-              <div className="text-center text-[11px] text-[var(--text-muted)]">
-                {queueIds.length > 1
-                  ? `${queueIds.length} card${queueIds.length === 1 ? '' : 's'} left in this stack`
-                  : 'Last card in this stack'}
-              </div>
-            </div>
-          </div>
-
-          {/* Quizlet-style 3-action control bar */}
-          <div className="grid grid-cols-3 gap-2.5">
-            <button
-              type="button"
-              onClick={() => performStudyAction('learning')}
-              className="btn-glass flex items-center justify-center gap-2 py-3 text-xs sm:text-sm font-medium text-[var(--state-learning)]"
-            >
-              <kbd className="keycap hidden sm:inline-flex">←</kbd>
-              <span>Still learning</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => performStudyAction('cycle')}
-              className="btn-glass flex items-center justify-center gap-2 py-3 text-xs sm:text-sm font-medium text-[var(--text-secondary)]"
-            >
-              <kbd className="keycap hidden sm:inline-flex">Space</kbd>
-              <span>Cycle</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => performStudyAction('learned')}
-              className="btn-primary flex items-center justify-center gap-2 py-3 text-xs sm:text-sm font-medium"
-            >
-              <span>Learned</span>
-              <kbd className="keycap hidden sm:inline-flex">→</kbd>
-            </button>
-          </div>
-
-          {history.length > 0 && (
-            <div className="flex justify-center">
+        <section className="mx-auto flex w-full max-w-2xl flex-1 min-h-0 flex-col justify-between gap-3 lg:block lg:space-y-5">
+          <div className="space-y-2.5 shrink-0">
+            <div className="flex items-center justify-between gap-3 text-xs">
               <button
                 type="button"
-                onClick={handleUndo}
-                className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                onClick={() => setStage('topics')}
+                className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
-                <Undo2 className="h-3.5 w-3.5" />
-                Undo last card
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Back to topics
+              </button>
+              <div className="flex items-center gap-3 sm:gap-4 font-mono tabular-nums text-[11px]">
+                <span className="text-[var(--state-learning)]">
+                  Review: {stillLearningIds.length}
+                </span>
+                <span className="text-[var(--state-mastered)]">
+                  Learned: {learnedIds.length}
+                </span>
+                <span className="text-[var(--text-muted)]">
+                  {sessionCompleted + 1} / {sessionTotal}
+                </span>
+              </div>
+            </div>
+
+            <div className="h-2 w-full overflow-hidden rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/80">
+              <div
+                className="progress-gloss h-full rounded-full bg-[var(--accent)] transition-all duration-200"
+                style={{
+                  width: `${sessionTotal > 0 ? Math.round((sessionCompleted / sessionTotal) * 100) : 0}%`,
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Stacked Swipeable Card */}
+          <div className="relative flex-1 min-h-0 flex items-center pb-2 lg:block">
+            <div className="relative w-full">
+              {queueIds.length > 1 && (
+                <>
+                  {queueIds.length > 2 && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-5 -bottom-0.5 top-5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/90"
+                    />
+                  )}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-2.5 bottom-1 top-2.5 rounded-2xl border border-[var(--border-base)] bg-[var(--bg-subtle)]/85 shadow-sm"
+                  />
+                </>
+              )}
+              <div
+                key={activeCard.id}
+                onPointerDown={handleCardPointerDown}
+                onPointerMove={handleCardPointerMove}
+                onPointerUp={handleCardPointerUp}
+                onPointerCancel={handleCardPointerUp}
+                style={
+                  dragX !== 0 || isDragging
+                    ? {
+                        transform: `translate3d(${dragX}px, 0, 0) rotate(${(dragX * 0.045).toFixed(2)}deg)`,
+                        transition: isDragging ? 'none' : 'transform 220ms cubic-bezier(0.16, 1, 0.3, 1)',
+                      }
+                    : undefined
+                }
+                className={`glass-panel relative flex min-h-[260px] sm:min-h-[300px] touch-pan-y select-none flex-col justify-between p-5 sm:p-10 ${
+                  cardAnim === 'left'
+                    ? 'animate-card-exit-left'
+                    : cardAnim === 'right'
+                    ? 'animate-card-exit-right'
+                    : cardAnim === 'cycle'
+                    ? 'animate-card-exit-cycle'
+                    : dragX === 0 && !isDragging
+                    ? 'animate-card-enter-stack'
+                    : ''
+                }`}
+              >
+                {/* Live directional swipe pill indicator */}
+                {dragX > 22 && (
+                  <div className="pointer-events-none absolute left-4 top-4 rounded-full border border-[var(--state-mastered)] bg-[var(--state-mastered-soft)] px-3 py-1 text-xs font-semibold text-[var(--state-mastered)]">
+                    Learned
+                  </div>
+                )}
+                {dragX < -22 && (
+                  <div className="pointer-events-none absolute right-4 top-4 rounded-full border border-[var(--state-learning)] bg-[var(--state-learning-soft)] px-3 py-1 text-xs font-semibold text-[var(--state-learning)]">
+                    Still learning
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+                  <span className="truncate">
+                    {activeCard.chapter} · {activeCard.topic}
+                  </span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => openEditCard(activeCard)}
+                      aria-label="Edit card"
+                      className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTarget(activeCard)}
+                      aria-label="Delete card"
+                      className="p-1 text-[var(--text-muted)] hover:text-[var(--state-due)]"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="my-5 sm:my-8 flex-1 flex flex-col justify-center">
+                  {activeCard.bullets && activeCard.bullets.length > 0 ? (
+                    <ul className="space-y-2.5 text-[15px] leading-relaxed text-[var(--text-primary)] list-disc pl-5 sm:text-lg">
+                      {activeCard.bullets.map((b, i) => (
+                        <li key={i}>{b}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-lg font-medium leading-relaxed tracking-[-0.015em] text-[var(--text-primary)] sm:text-2xl text-balance">
+                      {activeCard.point}
+                    </p>
+                  )}
+                </div>
+
+                <div className="text-center text-[11px] text-[var(--text-muted)]">
+                  {queueIds.length > 1
+                    ? `${queueIds.length} card${queueIds.length === 1 ? '' : 's'} left in this stack`
+                    : 'Last card in this stack'}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="shrink-0 space-y-2">
+            {/* Subtle swipe hint on mobile instead of buttons */}
+            <p className="text-center text-[11px] text-[var(--text-muted)] lg:hidden">
+              Swipe left: Still learning · Swipe right: Learned
+            </p>
+
+            {/* Desktop 3-action control bar */}
+            <div className="hidden lg:grid grid-cols-3 gap-2.5">
+              <button
+                type="button"
+                onClick={() => performStudyAction('learning')}
+                className="btn-glass flex items-center justify-center gap-2 py-3 text-xs sm:text-sm font-medium text-[var(--state-learning)]"
+              >
+                <kbd className="keycap hidden sm:inline-flex">←</kbd>
+                <span>Still learning</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => performStudyAction('cycle')}
+                className="btn-glass flex items-center justify-center gap-2 py-3 text-xs sm:text-sm font-medium text-[var(--text-secondary)]"
+              >
+                <kbd className="keycap hidden sm:inline-flex">Space</kbd>
+                <span>Cycle</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => performStudyAction('learned')}
+                className="btn-primary flex items-center justify-center gap-2 py-3 text-xs sm:text-sm font-medium"
+              >
+                <span>Learned</span>
+                <kbd className="keycap hidden sm:inline-flex">→</kbd>
               </button>
             </div>
-          )}
+
+            {history.length > 0 && (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                  Undo last card
+                </button>
+              </div>
+            )}
+          </div>
         </section>
       )}
 
@@ -824,7 +985,7 @@ export function FlashcardsView() {
             </p>
           </div>
 
-          <div className="grid grid-cols-2 divide-x divide-[var(--glass-line)] border border-[var(--glass-line)] bg-[var(--bg-canvas)]/45">
+          <div className="grid grid-cols-2 divide-x divide-[var(--glass-line)] overflow-hidden rounded-xl border border-[var(--glass-line)] bg-[var(--bg-canvas)]/45">
             <div className="p-4">
               <div className="text-[11px] text-[var(--text-muted)]">Learned</div>
               <div className="mt-1 font-display text-3xl font-semibold tabular-nums text-[var(--state-mastered)]">
@@ -872,18 +1033,77 @@ export function FlashcardsView() {
               All chapter decks
             </button>
 
-            {chapterQuestionCount > 0 && (
-              <button
-                type="button"
-                onClick={() =>
-                  openRunSetup({ chapters: [selectedChapter], label: selectedChapter })
-                }
-                className="btn-primary inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-medium"
-              >
-                <Play className="h-3.5 w-3.5 fill-current" />
-                Drill {selectedChapter} questions
-              </button>
-            )}
+            {(() => {
+              const flow = readChapterFlow();
+              const matchesFlow = flow && flow.chapter === selectedChapter;
+              const nextStep = matchesFlow ? getNextChapterFlowStep(flow, 'cards') : null;
+              const hasMcq =
+                isModeEnabled(activeWorkspace.settings, 'mcq') && chapterQuestionCount > 0;
+              const hasFrq =
+                isModeEnabled(activeWorkspace.settings, 'frq') &&
+                (activeWorkspace.frqPrompts || []).some(
+                  (p) => (p.chapter || 'Unsorted') === selectedChapter
+                );
+
+              if (nextStep === 'mcq' && hasMcq) {
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      writeChapterFlow({ ...flow!, currentStep: 'mcq' });
+                      startRun({
+                        mode: 'targeted',
+                        count: 'all',
+                        chapters: [selectedChapter],
+                        prioritizeUnmastered: true,
+                        label: selectedChapter,
+                      });
+                    }}
+                    className="btn-primary inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-medium"
+                  >
+                    <ArrowRight className="h-3.5 w-3.5" />
+                    Continue to {STUDY_MODE_META.mcq.label}
+                  </button>
+                );
+              }
+
+              if (nextStep === 'frq' && hasFrq) {
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      writeChapterFlow({ ...flow!, currentStep: 'frq' });
+                      try {
+                        window.sessionStorage.setItem(
+                          'osmosis:frqLaunch',
+                          JSON.stringify({ chapters: [selectedChapter], count: 'all' })
+                        );
+                      } catch {
+                        // ignore storage errors
+                      }
+                      setView('frq');
+                    }}
+                    className="btn-primary inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-medium"
+                  >
+                    <ArrowRight className="h-3.5 w-3.5" />
+                    Continue to {STUDY_MODE_META.frq.label}
+                  </button>
+                );
+              }
+
+              return hasMcq ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    openRunSetup({ chapters: [selectedChapter], label: selectedChapter })
+                  }
+                  className="btn-primary inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-medium"
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  Drill {selectedChapter} questions
+                </button>
+              ) : null;
+            })()}
           </div>
         </section>
       )}

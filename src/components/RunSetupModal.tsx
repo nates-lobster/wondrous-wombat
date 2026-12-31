@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { LiquidSegmented } from './ui/LiquidControls';
 import { Bookmark, ChevronDown, ChevronRight, Trash2 } from 'lucide-react';
 import type { RunCountOption, RunMode } from '../core/types';
 import { getEffectiveStage, getScopeImportance, resolveEffectiveConfig } from '../core/engine';
@@ -269,7 +270,7 @@ export function RunSetupModal() {
     sessionType === 'mcq' ? 'questions' : sessionType === 'frq' ? 'prompts' : 'cards';
 
   const subtitleParts: string[] = [];
-  if (scopeStats.due > 0) subtitleParts.push(`${scopeStats.due} due`);
+  if (scopeStats.due > 0) subtitleParts.push(`${scopeStats.due} weak`);
   if (scopeStats.unseen > 0) subtitleParts.push(`${scopeStats.unseen} new`);
   if (subtitleParts.length === 0) subtitleParts.push(`${scopeStats.total} ready`);
 
@@ -317,36 +318,26 @@ export function RunSetupModal() {
           {/* Unified Study Type Switcher */}
           <div>
             <div className="mb-1.5 text-xs font-medium text-[var(--text-muted)]">Type</div>
-            <div
-              className={`tactile-track grid gap-1 p-1 ${
-                typeOptions.length === 3 ? 'grid-cols-3' : 'grid-cols-2'
-              }`}
-              role="group"
-              aria-label="Study session type"
-            >
-              {typeOptions.map((opt) => {
-                const active = sessionType === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => {
-                      setSessionType(opt.id);
-                      setTopic('');
-                    }}
-                    className={`flex items-center justify-center gap-1.5 py-2 px-2 text-xs font-medium transition-colors whitespace-nowrap ${
-                      active
-                        ? 'tactile-thumb-accent'
-                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
+            <LiquidSegmented<SessionType>
+              ariaLabel="Study session type"
+              fullWidth
+              size="md"
+              tone="accent"
+              value={sessionType}
+              onChange={(next) => {
+                setSessionType(next);
+                setTopic('');
+              }}
+              options={typeOptions.map((opt) => ({
+                value: opt.id,
+                label: (
+                  <span className="inline-flex items-center gap-1.5">
                     <span>{opt.label}</span>
-                    <span className="font-mono text-[11px] tabular-nums opacity-75">{opt.count}</span>
-                  </button>
-                );
-              })}
-            </div>
+                    <span className="font-mono text-[11px] tabular-nums opacity-70">{opt.count}</span>
+                  </span>
+                ),
+              }))}
+            />
           </div>
 
           {/* Saved presets (MCQ only, shown once user has presets) */}
@@ -357,7 +348,7 @@ export function RunSetupModal() {
                 {activeWorkspace.presets.map((p) => (
                   <div
                     key={p.id}
-                    className="inline-flex items-center border border-[var(--glass-line)] bg-[var(--bg-elevated)] text-xs"
+                    className="inline-flex items-center overflow-hidden rounded-full border border-[var(--glass-line)] bg-[var(--bg-elevated)] text-xs"
                   >
                     <button
                       type="button"
@@ -373,7 +364,7 @@ export function RunSetupModal() {
                         setEditingScope(true);
                         if (isLoop || p.timed || p.mode === 'comprehensive') setMoreOpen(true);
                       }}
-                      className="px-2.5 py-1.5 font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] whitespace-nowrap"
+                      className="px-3 py-1.5 font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] whitespace-nowrap"
                     >
                       {p.name}
                     </button>
@@ -381,7 +372,7 @@ export function RunSetupModal() {
                       type="button"
                       aria-label={`Delete preset ${p.name}`}
                       onClick={() => setDeletePresetTarget({ id: p.id, name: p.name })}
-                      className="border-l border-[var(--glass-line)] px-1.5 py-1.5 text-[var(--text-muted)] hover:text-[var(--state-due)]"
+                      className="border-l border-[var(--glass-line)] px-2 py-1.5 text-[var(--text-muted)] hover:text-[var(--state-due)]"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -394,7 +385,7 @@ export function RunSetupModal() {
           {/* Scope: locked to selected chapter when launched from a chapter row */}
           {!editingScope && (selectedChapters.length > 0 || topic) ? (
             <div className="space-y-3">
-              <div className="flex items-center justify-between gap-3 border border-[var(--glass-line)] bg-[var(--bg-elevated)]/60 px-3.5 py-2.5">
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--glass-line)] bg-[var(--bg-elevated)]/60 px-3.5 py-2.5">
                 <div className="min-w-0 text-sm text-[var(--text-primary)]">
                   <span className="text-xs text-[var(--text-muted)] mr-2">Chapter</span>
                   <span className="font-medium truncate">{lockedScopeLabel}</span>
@@ -505,34 +496,20 @@ export function RunSetupModal() {
             <div className="mb-1.5 text-xs font-medium text-[var(--text-muted)] capitalize">
               {itemNoun}
             </div>
-            <div
-              className={`tactile-track grid gap-1 p-1 ${
-                countOptions.length === 5 ? 'grid-cols-5' : 'grid-cols-4'
-              } ${sessionType === 'mcq' && timed && loopUntilTimeout ? 'opacity-50' : ''}`}
-              role="group"
-              aria-label={`Number of ${itemNoun}`}
-            >
-              {countOptions.map((opt) => {
-                const active =
-                  count === opt.value && !(sessionType === 'mcq' && timed && loopUntilTimeout);
-                return (
-                  <button
-                    key={String(opt.value)}
-                    type="button"
-                    disabled={sessionType === 'mcq' && timed && loopUntilTimeout}
-                    aria-pressed={active}
-                    onClick={() => setCount(opt.value)}
-                    className={`py-2 text-xs font-medium tabular-nums transition-colors whitespace-nowrap ${
-                      active
-                        ? 'tactile-thumb-accent'
-                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
+            <LiquidSegmented<RunCountOption>
+              ariaLabel={`Number of ${itemNoun}`}
+              fullWidth
+              circular
+              size="md"
+              tone="accent"
+              disabled={sessionType === 'mcq' && timed && loopUntilTimeout}
+              value={sessionType === 'mcq' && timed && loopUntilTimeout ? null : count}
+              onChange={setCount}
+              options={countOptions.map((opt) => ({
+                value: opt.value,
+                label: <span className="font-mono tabular-nums">{opt.label}</span>,
+              }))}
+            />
             {sessionType === 'mcq' && timed && loopUntilTimeout && (
               <p className="mt-1.5 text-xs text-[var(--text-muted)] tabular-nums">
                 Repeats all {scopeStats.total} question{scopeStats.total === 1 ? '' : 's'} until time runs out.
@@ -542,7 +519,7 @@ export function RunSetupModal() {
 
           {/* Cards-specific filter */}
           {sessionType === 'cards' && (
-            <label className="flex cursor-pointer items-center justify-between gap-3 border border-[var(--glass-line)] px-3.5 py-2.5 text-xs">
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--glass-line)] px-3.5 py-2.5 text-xs">
               <span className="font-medium text-[var(--text-primary)]">Unlearned cards only</span>
               <input
                 type="checkbox"
@@ -598,7 +575,7 @@ export function RunSetupModal() {
                           type="button"
                           onClick={() => setOrder(item.id)}
                           aria-pressed={order === item.id}
-                          className={`border p-3 text-left transition-colors ${
+                          className={`rounded-xl border p-3 text-left transition-colors ${
                             order === item.id
                               ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]'
                               : 'border-[var(--glass-line)] bg-[var(--bg-elevated)]/60 hover:border-[var(--glass-line-hover)]'
@@ -611,7 +588,7 @@ export function RunSetupModal() {
                     </div>
                   </div>
 
-                  <div className="border border-[var(--glass-line)] bg-[var(--bg-elevated)]/40 px-3.5 py-2.5">
+                  <div className="rounded-xl border border-[var(--glass-line)] bg-[var(--bg-elevated)]/40 px-3.5 py-2.5">
                     <label className="flex cursor-pointer items-center justify-between gap-3">
                       <span className="text-xs font-medium text-[var(--text-primary)]">Time limit</span>
                       <input
@@ -650,10 +627,10 @@ export function RunSetupModal() {
                     )}
                   </div>
 
-                  <label className="flex cursor-pointer items-center justify-between gap-3 border border-[var(--glass-line)] px-3.5 py-2.5 text-xs">
+                  <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--glass-line)] px-3.5 py-2.5 text-xs">
                     <div>
                       <span className="font-medium text-[var(--text-primary)]">Hide choices first</span>
-                      <span className="ml-2 text-[var(--text-muted)]">Press R to reveal options</span>
+                      <span className="ml-2 hidden text-[var(--text-muted)] lg:inline">Press R to reveal options</span>
                     </div>
                     <input
                       type="checkbox"

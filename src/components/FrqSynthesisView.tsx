@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -16,13 +16,23 @@ import {
 } from 'lucide-react';
 import { useOsmosis } from '../context/OsmosisContext';
 import { api } from '../core/storage';
-import { getScopeImportance, SCOPE_IMPORTANCE_LABELS, topicCompositeKey } from '../core/engine';
+import {
+  STUDY_MODE_META,
+  getScopeImportance,
+  isChapterCompleted,
+  readChapterFlow,
+  SCOPE_IMPORTANCE_LABELS,
+  topicCompositeKey,
+  writeChapterFlow,
+} from '../core/engine';
 import { getShortcutDigit } from '../core/platform';
 import type { FrqAttempt, FrqPrompt, FrqRubricClaim } from '../core/types';
 import { useToast } from './ui/ToastProvider';
 import { ChapterDeckCard } from './ui/ChapterDeckCard';
+import { triggerCelebration } from './ui/ConfettiBurst';
 import { Modal } from './ui/Modal';
 import { ConfirmDialog } from './ui/ConfirmDialog';
+import { DOCK_ACTION_EVENT } from './MobileDock';
 
 type FrqViewMode = 'browse' | 'session' | 'done';
 
@@ -348,6 +358,46 @@ export function FrqSynthesisView() {
     setEditorOpen(true);
   };
 
+  useEffect(() => {
+    const onDockAction = (e: Event) => {
+      const detail = (e as CustomEvent<{ view?: string }>).detail;
+      if (detail?.view !== 'frq') return;
+      if (mode === 'session') {
+        const textarea = document.querySelector<HTMLTextAreaElement>('main textarea');
+        if (textarea) {
+          textarea.focus();
+          textarea.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          return;
+        }
+      }
+      if (mode === 'browse') {
+        if (activeChapterDeck && activeChapterDeck.items.length > 0) {
+          startSession(activeChapterDeck.items, activeChapterDeck.chapter, 0);
+          return;
+        }
+        const pool = activePrompts.length > 0 ? activePrompts : allPrompts;
+        if (pool.length > 0) {
+          startSession(pool, 'All chapters', 0);
+          return;
+        }
+      }
+      setDraftPrompt({
+        id: `frq-${Date.now().toString(36)}`,
+        chapter: selectedChapter || 'General',
+        topic: 'General',
+        conceptId: '',
+        prompt: '',
+        sampleAnswer: '',
+        rubricClaims: [{ id: 'c1', label: '', weight: 1, conceptId: '' }],
+        attempts: [],
+        updatedAt: new Date().toISOString(),
+      });
+      setEditorOpen(true);
+    };
+    window.addEventListener(DOCK_ACTION_EVENT, onDockAction);
+    return () => window.removeEventListener(DOCK_ACTION_EVENT, onDockAction);
+  }, [mode, activeChapterDeck, activePrompts, allPrompts, selectedChapter, startSession]);
+
   const handleSaveDraft = (e: React.FormEvent) => {
     e.preventDefault();
     if (!draftPrompt || !draftPrompt.prompt.trim()) return;
@@ -398,6 +448,30 @@ export function FrqSynthesisView() {
     const missedIds = sessionResults.filter((r) => r.earned < r.total).map((r) => r.promptId);
     return { totalEarned, totalPossible, pct, missedIds };
   }, [sessionResults]);
+
+  const celebratedFrqRef = useRef(false);
+  useEffect(() => {
+    if (mode !== 'done') {
+      celebratedFrqRef.current = false;
+      return;
+    }
+    if (celebratedFrqRef.current) return;
+    celebratedFrqRef.current = true;
+    const chaptersCompleted = Array.from(
+      new Set(
+        sessionIds
+          .map((id) => promptsById.get(id)?.chapter || 'Unsorted')
+          .filter(Boolean)
+      )
+    ).some((ch) => isChapterCompleted(activeWorkspace, ch));
+    if (chaptersCompleted) {
+      triggerCelebration('chapter');
+      return;
+    }
+    if (summary.totalPossible > 0 && summary.pct >= 75) {
+      triggerCelebration('lesson');
+    }
+  }, [mode, sessionIds, promptsById, activeWorkspace, summary.pct, summary.totalPossible]);
 
   const hasCitation = Boolean(
     currentPrompt?.citation &&
@@ -459,7 +533,7 @@ export function FrqSynthesisView() {
             </h2>
           </div>
 
-          <div className="grid grid-cols-3 divide-x divide-[var(--glass-line)] border border-[var(--glass-line)] bg-[var(--bg-canvas)]/45">
+          <div className="grid grid-cols-3 divide-x divide-[var(--glass-line)] overflow-hidden rounded-xl border border-[var(--glass-line)] bg-[var(--bg-canvas)]/45">
             <div className="p-4">
               <div className="text-[11px] text-[var(--text-muted)]">Score</div>
               <div className="mt-1 font-display text-2xl font-semibold tabular-nums text-[var(--text-primary)]">
@@ -505,12 +579,24 @@ export function FrqSynthesisView() {
             </button>
             <button
               type="button"
-              onClick={() => setMode('browse')}
+              onClick={() => {
+                writeChapterFlow(null);
+                setView('dashboard');
+              }}
               className="btn-glass inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium text-[var(--text-secondary)]"
             >
-              Back to chapters
+              Back to Overview
             </button>
           </div>
+          {(() => {
+            const flow = readChapterFlow();
+            if (!flow || flow.chapter !== sessionLabel) return null;
+            return (
+              <p className="text-xs text-[var(--text-muted)]">
+                Chapter path complete: {flow.steps.map((s) => `${STUDY_MODE_META[s].shortLabel} ✓`).join(' → ')}
+              </p>
+            );
+          })()}
         </div>
       </div>
     );
@@ -543,7 +629,7 @@ export function FrqSynthesisView() {
                   0
                 )
               }
-              className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm whitespace-nowrap shrink-0"
+              className="btn-primary hidden lg:inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm whitespace-nowrap shrink-0"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
               Start all ({totalActiveCount})
@@ -578,7 +664,7 @@ export function FrqSynthesisView() {
                   onClick={() =>
                     startSession(activeChapterDeck.items, activeChapterDeck.chapter, 0)
                   }
-                  className="btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium whitespace-nowrap shrink-0"
+                  className="btn-primary hidden lg:inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-medium whitespace-nowrap shrink-0"
                 >
                   <Play className="h-3.5 w-3.5 fill-current" />
                   Practice all ({activeChapterDeck.items.length})
@@ -628,7 +714,7 @@ export function FrqSynthesisView() {
             </div>
           </section>
         ) : (
-          <section className="tactile-track p-5 sm:p-7">
+          <section className="glass-panel p-5 sm:p-6">
             <div className="mb-5 flex flex-wrap items-baseline justify-between gap-2 text-xs text-[var(--text-muted)]">
               <span>Pick a chapter deck to browse prompts and start practicing</span>
               <span className="font-mono tabular-nums">
@@ -636,7 +722,7 @@ export function FrqSynthesisView() {
               </span>
             </div>
 
-            <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
               {chapters.map(({ chapter, items, attempted, fullCredit, partial, topicCount }) => {
                 const pct = items.length > 0 ? Math.round((attempted / items.length) * 100) : 0;
                 return (
@@ -700,9 +786,9 @@ export function FrqSynthesisView() {
       </div>
 
       {/* Progress rail */}
-      <div className="h-1.5 w-full overflow-hidden border border-[var(--border-base)] bg-[var(--bg-canvas)]">
+      <div className="h-1.5 w-full overflow-hidden rounded-full border border-[var(--border-base)] bg-[var(--bg-canvas)]">
         <div
-          className="h-full bg-[var(--accent)] transition-[width] duration-200 ease-out"
+          className="h-full rounded-full bg-[var(--accent)] transition-[width] duration-200 ease-out"
           style={{ width: `${progressPct}%` }}
         />
       </div>
@@ -798,10 +884,10 @@ export function FrqSynthesisView() {
 
         {/* Self-grade checklist inside card */}
         {selfGradeOpen && !lastResult && (
-          <div className="border border-[var(--glass-line)] bg-[var(--bg-subtle)]/40 p-4 space-y-3">
+          <div className="rounded-xl border border-[var(--glass-line)] bg-[var(--bg-subtle)]/40 p-4 space-y-3">
             <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
               <span>Check each item your answer covered</span>
-              <span className="font-mono">Keys 1–{currentPrompt.rubricClaims.length}</span>
+              <span className="hidden font-mono lg:inline">Keys 1–{currentPrompt.rubricClaims.length}</span>
             </div>
             <div className="space-y-2">
               {currentPrompt.rubricClaims.map((claim, idx) => {
@@ -809,7 +895,7 @@ export function FrqSynthesisView() {
                 return (
                   <label
                     key={claim.id}
-                    className={`flex cursor-pointer items-start gap-3 border px-3 py-2.5 text-sm transition-colors ${
+                    className={`flex cursor-pointer items-start gap-3 rounded-xl border px-3 py-2.5 text-sm transition-colors ${
                       checked
                         ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
                         : 'border-[var(--glass-line)] hover:bg-[var(--bg-subtle)]/60 text-[var(--text-secondary)]'
@@ -825,7 +911,8 @@ export function FrqSynthesisView() {
                     />
                     <span className="flex-1 leading-snug">{claim.label}</span>
                     <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)] shrink-0">
-                      {idx + 1} · {claim.weight} pt
+                      <span className="hidden lg:inline">{idx + 1} · </span>
+                      {claim.weight} pt
                     </span>
                   </label>
                 );
@@ -836,7 +923,7 @@ export function FrqSynthesisView() {
 
         {/* Reference answer */}
         {showSample && currentPrompt.sampleAnswer && (
-          <div className="border border-[var(--glass-line)] bg-[var(--bg-canvas)]/50 p-4 space-y-1">
+          <div className="rounded-xl border border-[var(--glass-line)] bg-[var(--bg-canvas)]/50 p-4 space-y-1">
             <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
               Reference answer
             </div>

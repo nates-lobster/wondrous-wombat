@@ -1,9 +1,10 @@
 import React from 'react';
-import { Coins, Menu } from 'lucide-react';
+import { Coins } from 'lucide-react';
 import type { AppView } from '../core/types';
 import { useOsmosis } from '../context/OsmosisContext';
 import { requestOpenBilling } from '../core/version';
 import { PWAInstallButton } from './PWAInstallButton';
+import { OsmosisLogo } from './ui/OsmosisLogo';
 import { Z_HEADER } from './ui/Portal';
 
 const VIEW_LABELS: Record<AppView, string> = {
@@ -18,7 +19,7 @@ const VIEW_LABELS: Record<AppView, string> = {
   admin: 'Admin Inbox',
 };
 
-export function TopBar({ onOpenMenu }: { onOpenMenu: () => void }) {
+export function TopBar() {
   const {
     view,
     activeWorkspace,
@@ -46,21 +47,15 @@ export function TopBar({ onOpenMenu }: { onOpenMenu: () => void }) {
 
   return (
     <header
-      className="glass-chrome sticky top-0 flex h-14 items-center justify-between gap-3 border-b border-[var(--glass-line)] px-4 sm:px-6 shrink-0"
+      className="glass-chrome sticky top-0 hidden h-14 items-center justify-between gap-3 border-b border-[var(--glass-line)] px-4 sm:px-6 lg:flex shrink-0"
       style={{ zIndex: Z_HEADER }}
     >
       <div className="flex min-w-0 items-center gap-2.5">
-        <button
-          type="button"
-          onClick={onOpenMenu}
-          aria-label="Open navigation menu"
-          className="btn-glass inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] lg:hidden"
-        >
-          <Menu className="h-4 w-4" />
-        </button>
+        <OsmosisLogo size={22} className="shrink-0 lg:hidden" />
+
         <div className="flex min-w-0 items-baseline gap-2 text-[13px]">
-          <span className="hidden truncate text-[var(--text-muted)] sm:inline">{activeWorkspace.name}</span>
-          <span className="hidden text-[var(--text-muted)]/60 sm:inline" aria-hidden="true">/</span>
+          <span className="hidden truncate text-[var(--text-muted)] lg:inline">{activeWorkspace.name}</span>
+          <span className="hidden text-[var(--text-muted)]/60 lg:inline" aria-hidden="true">/</span>
           <h1 className="font-display truncate text-[15px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
             {VIEW_LABELS[view]}
           </h1>
@@ -91,13 +86,15 @@ export function TopBar({ onOpenMenu }: { onOpenMenu: () => void }) {
           <button
             type="button"
             onClick={requestOpenBilling}
-            className="btn-glass inline-flex h-8 items-center gap-1.5 px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] whitespace-nowrap"
+            className="btn-glass inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] whitespace-nowrap"
           >
             <Coins className="h-3.5 w-3.5 text-[var(--accent-text)]" />
             <span className="hidden sm:inline">Credits</span>
           </button>
         )}
-        <PWAInstallButton variant="compact" />
+        <div className="hidden lg:inline-flex">
+          <PWAInstallButton variant="compact" />
+        </div>
       </div>
     </header>
   );

@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
-  Check,
   Coins,
   Copy,
   FileUp,
@@ -33,19 +32,27 @@ import {
   DEMO_TOPIC,
 } from '../core/seed';
 import { MCQ_PROMPT_GUIDE_MD } from '../core/promptGuides';
-import { STRICTNESS_PRESETS } from '../core/engine';
+import {
+  STRICTNESS_PRESETS,
+  getEnabledModes,
+  modesToSettingsPatch,
+} from '../core/engine';
 import type {
   RunCountOption,
   StrictnessPresetId,
+  StudyContentMode,
   WorkspaceSettings,
 } from '../core/types';
 import { useOsmosis } from '../context/OsmosisContext';
 import { OsmosisLogo } from './ui/OsmosisLogo';
 import { Portal, Z_DIALOG } from './ui/Portal';
 import { useToast } from './ui/ToastProvider';
+import { ColorSwatchRow, StudyModeChecklist } from './ui/WorkspaceFormModal';
+import { LiquidSegmented, LiquidSwitch } from './ui/LiquidControls';
 
 type FlowPhase =
   | 'closed'
+  | 'welcome'
   | 'calibrate'
   | 'demo'
   | 'account'
@@ -71,7 +78,6 @@ interface DemoStepDef {
   title: string;
   body: string;
   selector: string;
-  side: 'top' | 'bottom' | 'left' | 'right';
 }
 
 const DEMO_STEPS: DemoStepDef[] = [
@@ -80,77 +86,66 @@ const DEMO_STEPS: DemoStepDef[] = [
     title: 'Try an easy question',
     body: 'Pick the right answer, then press Confirm (or Enter).',
     selector: '[data-tour="study-options"]',
-    side: 'top',
   },
   {
     id: 'q1_next',
     title: 'Right answer!',
     body: 'Notice "Next in Nd" — spaced repetition pushes correct items further out. Click Next to continue.',
     selector: '[data-tour="study-next"]',
-    side: 'top',
   },
   {
     id: 'q2_select',
     title: 'Now try a tough one',
     body: 'Pick any option and confirm — you will miss this one on purpose so we can show the study tools.',
     selector: '[data-tour="study-options"]',
-    side: 'top',
   },
   {
     id: 'q2_card',
     title: 'Open the Key-Point Card',
     body: 'Missed a question? Tap Card for a fast summary without leaving the quiz.',
     selector: '[data-tour="study-card"]',
-    side: 'top',
   },
   {
     id: 'q2_explain',
     title: 'Try AI Explain',
     body: 'Tap Explain for a breakdown of every choice. (Free preview during this lesson.)',
     selector: '[data-tour="study-explain"]',
-    side: 'top',
   },
   {
     id: 'q2_source',
     title: 'Verify the linked Source',
     body: 'Tap Source to jump straight to the exact excerpt your question came from.',
     selector: '[data-tour="study-source"]',
-    side: 'top',
   },
   {
     id: 'q2_next',
     title: 'One last question',
     body: 'Click Next — keep an eye out for a sneaky mistake.',
     selector: '[data-tour="study-next"]',
-    side: 'top',
   },
   {
     id: 'q3_select',
     title: 'Spot the mistake',
     body: 'Pick "Press E" and confirm. Notice how choice 3 is misspelled and wrongly marked correct.',
     selector: '[data-tour="study-options"]',
-    side: 'top',
   },
   {
     id: 'q3_flag',
     title: 'Flag it for review',
     body: 'Tap Flag (or press F) to bookmark this question in your Question Bank so you can revisit it later.',
     selector: '[data-tour="study-flag"]',
-    side: 'bottom',
   },
   {
     id: 'q3_edit',
     title: 'Fix it with Edit',
     body: 'Tap Edit (or press E) to fix the spelling of "panceake" and mark "Press E" as the correct answer.',
     selector: '[data-tour="study-edit"]',
-    side: 'top',
   },
   {
     id: 'q3_finish',
     title: 'Nice fix!',
     body: 'You know the full Osmosis loop. Click View summary to set up your own workspace.',
     selector: '[data-tour="study-next"]',
-    side: 'top',
   },
 ];
 
@@ -181,6 +176,12 @@ function findVisibleRect(selector?: string): TargetRect | null {
   return null;
 }
 
+function overlapArea(a: TargetRect, b: TargetRect): number {
+  const xOverlap = Math.max(0, Math.min(a.left + a.width, b.left + b.width) - Math.max(a.left, b.left));
+  const yOverlap = Math.max(0, Math.min(a.top + a.height, b.top + b.height) - Math.max(a.top, b.top));
+  return xOverlap * yOverlap;
+}
+
 export function WelcomeTour() {
   const {
     ready,
@@ -201,6 +202,7 @@ export function WelcomeTour() {
   const [demoStepIdx, setDemoStepIdx] = useState(0);
   const [updateStepIdx, setUpdateStepIdx] = useState(0);
   const [targetRect, setTargetRect] = useState<TargetRect | null>(null);
+  const [contentRect, setContentRect] = useState<TargetRect | null>(null);
   const [modalObscuring, setModalObscuring] = useState(false);
   const [viewport, setViewport] = useState<{ w: number; h: number }>({
     w: typeof window !== 'undefined' ? window.innerWidth : 1280,
@@ -217,8 +219,12 @@ export function WelcomeTour() {
   const [passesToMaster, setPassesToMaster] = useState(
     existingProfile?.passesToMaster || activeWorkspace.settings.passesToMasterOverride || 2
   );
-  const [questionFormat, setQuestionFormat] = useState<'both' | 'mcq' | 'frq'>(
-    existingProfile?.questionFormat || activeWorkspace.settings.questionFormat || 'both'
+  const [enabledModes, setEnabledModes] = useState<StudyContentMode[]>(() => {
+    if (existingProfile?.enabledModes?.length) return existingProfile.enabledModes;
+    return getEnabledModes(activeWorkspace.settings);
+  });
+  const [wsColor, setWsColor] = useState<string | null>(
+    existingProfile?.accentColor ?? activeWorkspace.settings.accentColor ?? null
   );
   const [strictnessPreset, setStrictnessPreset] = useState<StrictnessPresetId>(
     activeWorkspace.settings.strictnessPreset || 'standard'
@@ -241,13 +247,13 @@ export function WelcomeTour() {
   const [wsCreated, setWsCreated] = useState(false);
   const awaitingAuthRef = useRef(false);
 
-  // Trigger onboarding automatically on first visit (no sign-up wall!)
+  // Trigger welcoming onboarding automatically on first visit (no sign-up wall)
   useEffect(() => {
     if (!ready || shareToken) return;
     if (!readOnboardingSeen()) {
       const timer = window.setTimeout(() => {
         setCalStep(0);
-        setPhase('calibrate');
+        setPhase('welcome');
       }, 280);
       return () => window.clearTimeout(timer);
     }
@@ -258,7 +264,7 @@ export function WelcomeTour() {
     const onReplay = () => {
       setCalStep(0);
       setWsCreated(false);
-      setPhase('calibrate');
+      setPhase('welcome');
     };
     const onUpdate = () => {
       setUpdateStepIdx(0);
@@ -337,7 +343,6 @@ export function WelcomeTour() {
     const cursor = activeWorkspace.activeDraft?.cursor;
     const activeQ = activeWorkspace.activeDraft?.items[cursor ?? -1]?.questionId;
     if (!activeWorkspace.activeDraft && currentDemoStep?.id === 'q3_finish') {
-      // User finished the 3-question lesson! Move cleanly to Account (before spending credits).
       setWsName(subject.trim() || 'My Course');
       setPhase(user ? 'create_workspace' : 'account');
       return;
@@ -349,7 +354,7 @@ export function WelcomeTour() {
     }
   }, [phase, activeWorkspace.activeDraft, currentDemoStep, subject, user]);
 
-  // Compute target element bounding rect for glowing ring + cursor bubble
+  // Compute target element + main study content bounding rects so bubble avoids blocking content
   const activeSelector =
     phase === 'demo' && !modalObscuring
       ? currentDemoStep?.selector
@@ -361,16 +366,18 @@ export function WelcomeTour() {
     setViewport({ w: window.innerWidth, h: window.innerHeight });
     if (!activeSelector) {
       setTargetRect(null);
+      setContentRect(null);
       return;
     }
     setTargetRect(findVisibleRect(activeSelector));
+    setContentRect(findVisibleRect('[data-tour="study-article"]'));
   }, [activeSelector]);
 
   useEffect(() => {
     if (phase !== 'demo' && phase !== 'update_tour') return;
     updateRect();
     const raf = window.requestAnimationFrame(updateRect);
-    const id = window.setInterval(updateRect, 350);
+    const id = window.setInterval(updateRect, 300);
     window.addEventListener('resize', updateRect);
     window.addEventListener('scroll', updateRect, true);
     return () => {
@@ -381,7 +388,6 @@ export function WelcomeTour() {
     };
   }, [phase, updateRect]);
 
-  // Sync view when update tour runs
   useEffect(() => {
     if (phase !== 'update_tour') return;
     const step = UPDATE_TOUR_STEPS[updateStepIdx];
@@ -390,22 +396,23 @@ export function WelcomeTour() {
 
   const buildSettingsPatch = useCallback((): Partial<WorkspaceSettings> => {
     return {
+      ...modesToSettingsPatch(enabledModes),
+      accentColor: wsColor,
       strictnessPreset,
       passesToMasterOverride: passesToMaster,
       targetExamDate: examDate || null,
       examDate: examDate || null,
-      questionFormat,
-      frqEnabled: questionFormat !== 'mcq',
       defaultCount,
       confidenceEnabled,
       shuffleOptions,
       blindRecallDefault,
     };
   }, [
+    enabledModes,
+    wsColor,
     strictnessPreset,
     passesToMaster,
     examDate,
-    questionFormat,
     defaultCount,
     confidenceEnabled,
     shuffleOptions,
@@ -413,22 +420,25 @@ export function WelcomeTour() {
   ]);
 
   const persistProfile = useCallback(() => {
+    const modePatch = modesToSettingsPatch(enabledModes);
     const profile: OnboardingProfile = {
       useCase,
       subject: subject.trim(),
       examDate: examDate || null,
-      questionFormat,
+      questionFormat: modePatch.questionFormat || 'both',
+      enabledModes,
+      accentColor: wsColor,
       passesToMaster,
       updatedAt: new Date().toISOString(),
     };
     writeOnboardingProfile(profile);
-  }, [useCase, subject, examDate, questionFormat, passesToMaster]);
+  }, [useCase, subject, examDate, enabledModes, wsColor, passesToMaster]);
 
   const handleStartDemoLesson = useCallback(() => {
     persistProfile();
     updateWorkspaceSettings(buildSettingsPatch());
 
-    // Start scripted 3-question Osmosis lesson in order (no shuffle)
+    // Start scripted 3-question Osmosis lesson in exact order (no shuffle)
     const demoIds = [DEMO_Q_EASY_ID, DEMO_Q_WRONG_ID, DEMO_Q_TYPO_ID].filter((id) =>
       activeWorkspace.questions.some((q) => q.id === id)
     );
@@ -469,12 +479,7 @@ export function WelcomeTour() {
     writeOnboardingSeen();
     setPhase('closed');
     setTargetRect(null);
-  }, []);
-
-  const handleSkipCalibration = useCallback(() => {
-    writeOnboardingSeen();
-    setPhase('closed');
-    setTargetRect(null);
+    setContentRect(null);
   }, []);
 
   const handleSkipDemo = useCallback(() => {
@@ -511,7 +516,7 @@ export function WelcomeTour() {
     [wsName, subject, wsCreated, createWorkspace, buildSettingsPatch, setView, openPdfUpload, pushToast, user]
   );
 
-  // Live exam-date preview calculation inside Calibration Step 2
+  // Live exam-date preview inside calibration
   const examPreview = useMemo(() => {
     if (!examDate) return null;
     const ms = Date.parse(`${examDate}T23:59:59Z`) - Date.now();
@@ -525,46 +530,85 @@ export function WelcomeTour() {
     return { daysToExam, studyDays, sampleDaily, isPast: false, inBuffer };
   }, [examDate, passesToMaster]);
 
-  // Compute non-blocking cursor + bubble positioning
-  const bubbleWidth = Math.min(316, viewport.w - 32);
+  // Non-blocking walkthrough bubble positioning:
+  // Always dock in an open viewport edge/corner that avoids BOTH the highlighted
+  // target and the main study question card so content is never covered.
+  const margin = 16;
+  const estBubbleH = 148;
+  const isCompactViewport = viewport.w < 1024;
+  const bubbleWidth = isCompactViewport
+    ? Math.min(viewport.w - margin * 2, 460)
+    : Math.min(284, Math.max(230, viewport.w * 0.22));
+
   let cursorPos: { top: number; left: number } | null = null;
   let bubbleStyle: React.CSSProperties = {
-    bottom: 24,
-    right: 24,
+    bottom: margin,
+    right: margin,
     width: bubbleWidth,
   };
 
-  if (phase === 'demo' && targetRect && !modalObscuring) {
-    const cx = targetRect.left + Math.min(targetRect.width * 0.55, targetRect.width - 14);
-    const cy = targetRect.top + Math.min(targetRect.height * 0.65, targetRect.height - 6);
-    cursorPos = {
-      top: Math.max(8, Math.min(viewport.h - 28, cy)),
-      left: Math.max(8, Math.min(viewport.w - 28, cx)),
-    };
-
-    const estBubbleHeight = 152;
-    const spaceAbove = targetRect.top - 18;
-    const spaceBelow = viewport.h - (targetRect.top + targetRect.height) - 18;
-
-    const left = Math.min(
-      Math.max(16, cursorPos.left - bubbleWidth / 2),
-      viewport.w - bubbleWidth - 16
-    );
-
-    if (spaceAbove >= estBubbleHeight || (currentDemoStep.side === 'top' && spaceAbove >= 115)) {
-      bubbleStyle = {
-        top: Math.max(16, targetRect.top - estBubbleHeight - 10),
-        left,
-        width: bubbleWidth,
+  if (phase === 'demo' && !modalObscuring) {
+    if (targetRect) {
+      const cx = targetRect.left + Math.min(targetRect.width * 0.55, targetRect.width - 14);
+      const cy = targetRect.top + Math.min(targetRect.height * 0.65, targetRect.height - 6);
+      cursorPos = {
+        top: Math.max(8, Math.min(viewport.h - 28, cy)),
+        left: Math.max(8, Math.min(viewport.w - 28, cx)),
       };
-    } else if (spaceBelow >= 130) {
-      bubbleStyle = {
-        top: Math.min(viewport.h - estBubbleHeight - 16, targetRect.top + targetRect.height + 16),
-        left,
-        width: bubbleWidth,
-      };
+    }
+
+    if (isCompactViewport) {
+      // On narrow/tablet viewports, dock neatly at bottom edge (or top-right if target is near bottom)
+      const targetLow = targetRect ? targetRect.top + targetRect.height > viewport.h - estBubbleH - 36 : false;
+      bubbleStyle = targetLow
+        ? {
+            top: 64,
+            left: Math.max(margin, (viewport.w - bubbleWidth) / 2),
+            width: bubbleWidth,
+          }
+        : {
+            bottom: margin,
+            left: Math.max(margin, (viewport.w - bubbleWidth) / 2),
+            width: bubbleWidth,
+          };
     } else {
-      bubbleStyle = { bottom: 20, right: 20, width: bubbleWidth };
+      // Desktop: evaluate open corners/margins outside the main question card
+      const candidates: Array<{ style: React.CSSProperties; rect: TargetRect; pref: number }> = [
+        {
+          style: { bottom: margin, right: margin, width: bubbleWidth },
+          rect: { top: viewport.h - margin - estBubbleH, left: viewport.w - margin - bubbleWidth, width: bubbleWidth, height: estBubbleH },
+          pref: 0,
+        },
+        {
+          style: { top: 72, right: margin, width: bubbleWidth },
+          rect: { top: 72, left: viewport.w - margin - bubbleWidth, width: bubbleWidth, height: estBubbleH },
+          pref: 1,
+        },
+        {
+          style: { bottom: margin, left: margin, width: bubbleWidth },
+          rect: { top: viewport.h - margin - estBubbleH, left: margin, width: bubbleWidth, height: estBubbleH },
+          pref: 2,
+        },
+        {
+          style: { top: 72, left: margin, width: bubbleWidth },
+          rect: { top: 72, left: margin, width: bubbleWidth, height: estBubbleH },
+          pref: 3,
+        },
+      ];
+
+      let best = candidates[0];
+      let bestScore = Infinity;
+      for (const c of candidates) {
+        const targetOverlap = targetRect ? overlapArea(c.rect, targetRect) : 0;
+        const articleOverlap = contentRect ? overlapArea(c.rect, contentRect) : 0;
+        // Heavily penalize overlapping either the target or the question card
+        const score = targetOverlap * 10 + articleOverlap * 2 + c.pref;
+        if (score < bestScore) {
+          bestScore = score;
+          best = c;
+        }
+      }
+      bubbleStyle = best.style;
     }
   }
 
@@ -572,35 +616,97 @@ export function WelcomeTour() {
 
   return (
     <Portal>
-      {/* ===================== PHASE 1: NATURAL CALIBRATION ===================== */}
+      {/* ===================== PHASE 0: WELCOMING ARRIVAL ===================== */}
+      {phase === 'welcome' && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Welcome to Osmosis"
+          className="fixed inset-0 flex items-center justify-center bg-[var(--modal-scrim)] p-4"
+          style={{ zIndex: Z_DIALOG }}
+        >
+          <div className="glass-overlay w-full max-w-md overflow-hidden">
+            <div className="flex items-center justify-between px-6 pt-5">
+              <div className="flex items-center gap-2.5">
+                <OsmosisLogo size={32} className="shrink-0" />
+                <span className="font-display text-base font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+                  Osmosis
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleFinishOnboarding}
+                aria-label="Close welcome screen"
+                className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4 px-6 py-6">
+              <h2 className="font-display text-2xl font-semibold tracking-[-0.025em] text-[var(--text-primary)] text-balance">
+                Welcome — study at a pace that sticks.
+              </h2>
+              <p className="text-sm leading-relaxed text-[var(--text-secondary)]">
+                You’re starting inside <strong className="text-[var(--text-primary)]">Osmosis Basics</strong>, a tiny starter workspace that walks you through how cards, active recall, and spaced repetition fit together. No sign-up needed to explore.
+              </p>
+              <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+                Whenever you’re ready, we’ll take a minute to pick the study modes you want and try three quick sample questions.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 border-t border-[var(--glass-line)] px-6 py-4">
+              <button
+                type="button"
+                onClick={handleFinishOnboarding}
+                className="text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                I’ll explore on my own
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCalStep(0);
+                  setPhase('calibrate');
+                }}
+                className="btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium"
+              >
+                Get started
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================== PHASE 1: GENTLE CALIBRATION ===================== */}
       {phase === 'calibrate' && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Set up Osmosis"
+          aria-label="Personalize Osmosis"
           className="fixed inset-0 flex items-center justify-center bg-[var(--modal-scrim)] p-4"
           style={{ zIndex: Z_DIALOG }}
         >
           <div className="glass-overlay w-full max-w-lg overflow-hidden">
-            {/* Header */}
             <div className="flex items-start justify-between gap-3 border-b border-[var(--glass-line)] px-5 py-4">
               <div className="flex items-center gap-3">
-                <OsmosisLogo size={34} className="shrink-0" />
+                <OsmosisLogo size={32} className="shrink-0" />
                 <div>
                   <div className="font-mono text-[10.5px] text-[var(--accent-text)] tabular-nums">
-                    Step {calStep + 1} of 4 · Setup
+                    Step {calStep + 1} of 4 · Optional preferences
                   </div>
                   <h2 className="font-display text-lg font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-                    {calStep === 0 && 'What are you studying for?'}
+                    {calStep === 0 && 'What brings you here?'}
                     {calStep === 1 && 'Exam date & mastery passes'}
-                    {calStep === 2 && 'Preferred question format'}
-                    {calStep === 3 && 'Fine-tune your study feel'}
+                    {calStep === 2 && 'Pick what you want to use'}
+                    {calStep === 3 && 'Study feel & color'}
                   </h2>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={handleSkipCalibration}
+                onClick={handleFinishOnboarding}
                 aria-label="Close setup"
                 className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               >
@@ -608,12 +714,11 @@ export function WelcomeTour() {
               </button>
             </div>
 
-            {/* Body */}
             <div className="p-5 space-y-4">
               {calStep === 0 && (
                 <>
                   <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                    No account needed yet. Answer a few quick questions so we can tailor your workspace, then take a 1-minute interactive lesson inside <strong className="text-[var(--text-primary)]">Osmosis Basics</strong>.
+                    Pick whichever fits best so we can keep your workspace focused on what matters.
                   </p>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {USE_CASE_OPTIONS.map((opt) => {
@@ -623,12 +728,14 @@ export function WelcomeTour() {
                           key={opt.id}
                           type="button"
                           onClick={() => setUseCase(opt.id)}
-                          className={`p-3 text-left transition-colors ${
-                            active ? 'tactile-thumb-accent' : 'glass-interactive'
+                          className={`border p-3 text-left transition-colors ${
+                            active
+                              ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]'
+                              : 'border-[var(--border-base)] bg-[var(--bg-canvas)]/45 hover:border-[var(--border-strong)]'
                           }`}
                         >
                           <div className="text-xs font-semibold text-[var(--text-primary)]">{opt.label}</div>
-                          <div className="mt-0.5 text-[11px] opacity-80">{opt.desc}</div>
+                          <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">{opt.desc}</div>
                         </button>
                       );
                     })}
@@ -671,7 +778,7 @@ export function WelcomeTour() {
                       </div>
                     </label>
                     <p className="text-[11px] text-[var(--text-muted)]">
-                      Adds a daily goal progress bar on your Overview divided to finish all material 1 week before your exam.
+                      If set, a quiet daily goal bar paces your review so you finish 1 week before your exam.
                     </p>
                   </div>
 
@@ -679,27 +786,18 @@ export function WelcomeTour() {
                     <div className="text-xs font-medium text-[var(--text-secondary)]">
                       Passes through the material
                     </div>
-                    <div className="tactile-track grid grid-cols-3 gap-1 p-1">
-                      {[
-                        { val: 1, label: '1 pass', hint: 'Faster refresh' },
-                        { val: 2, label: '2 passes', hint: 'Recommended' },
-                        { val: 3, label: '3 passes', hint: 'Thorough prep' },
-                      ].map((opt) => (
-                        <button
-                          key={opt.val}
-                          type="button"
-                          onClick={() => setPassesToMaster(opt.val)}
-                          className={`py-2.5 text-center transition-colors ${
-                            passesToMaster === opt.val
-                              ? 'tactile-thumb-accent'
-                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                          }`}
-                        >
-                          <div className="text-xs font-semibold">{opt.label}</div>
-                          <div className="text-[10.5px] opacity-80">{opt.hint}</div>
-                        </button>
-                      ))}
-                    </div>
+                    <LiquidSegmented<number>
+                      ariaLabel="Passes through the material"
+                      fullWidth
+                      tone="accent"
+                      value={passesToMaster}
+                      onChange={setPassesToMaster}
+                      options={[
+                        { value: 1, label: '1 pass', hint: 'Faster refresh' },
+                        { value: 2, label: '2 passes', hint: 'Recommended' },
+                        { value: 3, label: '3 passes', hint: 'Thorough prep' },
+                      ]}
+                    />
                   </div>
 
                   {examPreview && !examPreview.isPast && (
@@ -718,89 +816,56 @@ export function WelcomeTour() {
 
               {calStep === 2 && (
                 <>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    Choose which question types to highlight across your workspace. You can change this anytime in Settings.
+                  <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                    Check the study modes you want in your workspace. Unused modes stay out of your way.
                   </p>
-                  <div className="space-y-2.5">
-                    {([
-                      {
-                        id: 'both',
-                        title: 'Both MCQ & Free Response',
-                        desc: 'Fast recognition drills plus rubric-graded written synthesis.',
-                      },
-                      {
-                        id: 'mcq',
-                        title: 'Multiple choice only (MCQ)',
-                        desc: 'Focused active-recall quizzes and Key-Point Cards.',
-                      },
-                      {
-                        id: 'frq',
-                        title: 'Free Response focus (FRQ)',
-                        desc: 'Emphasize written prompts alongside supporting decks.',
-                      },
-                    ] as const).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setQuestionFormat(opt.id)}
-                        className={`flex w-full items-start justify-between gap-3 p-3.5 text-left transition-colors ${
-                          questionFormat === opt.id ? 'tactile-thumb-accent' : 'glass-interactive'
-                        }`}
-                      >
-                        <div>
-                          <div className="text-xs font-semibold text-[var(--text-primary)]">{opt.title}</div>
-                          <div className="mt-0.5 text-[11px] opacity-80">{opt.desc}</div>
-                        </div>
-                        {questionFormat === opt.id && <Check className="mt-0.5 h-4 w-4 shrink-0" />}
-                      </button>
-                    ))}
-                  </div>
+                  <StudyModeChecklist selected={enabledModes} onChange={setEnabledModes} />
                 </>
               )}
 
               {calStep === 3 && (
                 <div className="space-y-4">
                   <div className="space-y-1.5">
-                    <div className="text-xs font-medium text-[var(--text-secondary)]">Review strictness</div>
-                    <div className="tactile-track grid grid-cols-3 gap-1 p-1">
-                      {Object.values(STRICTNESS_PRESETS).map((preset) => (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() => setStrictnessPreset(preset.id)}
-                          className={`py-2 text-center text-xs font-medium transition-colors ${
-                            strictnessPreset === preset.id
-                              ? 'tactile-thumb-accent'
-                              : 'text-[var(--text-secondary)]'
-                          }`}
-                        >
-                          {preset.label}
-                        </button>
-                      ))}
+                    <div className="text-xs font-medium text-[var(--text-secondary)]">Workspace color (optional)</div>
+                    <ColorSwatchRow value={wsColor} onChange={setWsColor} />
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <div className="text-xs font-medium text-[var(--text-secondary)]">Review strictness</div>
+                      <LiquidSegmented<StrictnessPresetId>
+                        ariaLabel="Review strictness"
+                        fullWidth
+                        size="sm"
+                        tone="accent"
+                        value={strictnessPreset}
+                        onChange={setStrictnessPreset}
+                        options={Object.values(STRICTNESS_PRESETS).map((preset) => ({
+                          value: preset.id,
+                          label: preset.label,
+                        }))}
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="text-xs font-medium text-[var(--text-secondary)]">Default session length</div>
+                      <LiquidSegmented<RunCountOption>
+                        ariaLabel="Default session length"
+                        fullWidth
+                        circular
+                        size="sm"
+                        tone="accent"
+                        value={defaultCount}
+                        onChange={setDefaultCount}
+                        options={([5, 10, 20, 'all'] as RunCountOption[]).map((cnt) => ({
+                          value: cnt,
+                          label: <span className="font-mono tabular-nums">{cnt === 'all' ? 'All' : cnt}</span>,
+                        }))}
+                      />
                     </div>
                   </div>
 
-                  <div className="space-y-1.5">
-                    <div className="text-xs font-medium text-[var(--text-secondary)]">Default session length</div>
-                    <div className="tactile-track grid grid-cols-4 gap-1 p-1">
-                      {([5, 10, 20, 'all'] as RunCountOption[]).map((cnt) => (
-                        <button
-                          key={String(cnt)}
-                          type="button"
-                          onClick={() => setDefaultCount(cnt)}
-                          className={`py-1.5 font-mono text-xs tabular-nums transition-colors ${
-                            defaultCount === cnt
-                              ? 'tactile-thumb-accent'
-                              : 'text-[var(--text-secondary)]'
-                          }`}
-                        >
-                          {cnt === 'all' ? 'All' : cnt}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="divide-y divide-[var(--border-hairline)] border border-[var(--border-base)] bg-[var(--bg-canvas)]/40">
+                  <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--glass-line)] bg-[var(--bg-canvas)]/40">
                     {[
                       {
                         label: 'Shuffle answer choices',
@@ -826,51 +891,38 @@ export function WelcomeTour() {
                           <div className="text-xs font-medium text-[var(--text-primary)]">{row.label}</div>
                           <div className="text-[11px] text-[var(--text-muted)]">{row.desc}</div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => row.set(!row.val)}
-                          aria-pressed={row.val}
-                          className={`px-3 py-1 text-[11px] font-medium transition-colors ${
-                            row.val ? 'tactile-thumb-accent' : 'btn-glass text-[var(--text-secondary)]'
-                          }`}
-                        >
-                          {row.val ? 'On' : 'Off'}
-                        </button>
+                        <LiquidSwitch
+                          checked={row.val}
+                          onChange={row.set}
+                          ariaLabel={row.label}
+                          size="sm"
+                        />
                       </div>
                     ))}
                   </div>
                 </div>
               )}
 
-              {/* Progress bar */}
-              <div className="h-1 w-full overflow-hidden border border-[var(--border-base)] bg-[var(--bg-canvas)]">
+              <div className="h-1 w-full overflow-hidden rounded-full border border-[var(--glass-line)] bg-[var(--bg-canvas)]/70">
                 <div
-                  className="h-full bg-[var(--accent)] transition-all duration-200"
+                  className="h-full rounded-full bg-[var(--accent)] transition-all duration-200"
                   style={{ width: `${Math.round(((calStep + 1) / 4) * 100)}%` }}
                 />
               </div>
             </div>
 
-            {/* Footer */}
             <div className="flex items-center justify-between gap-3 border-t border-[var(--glass-line)] px-5 py-3.5">
-              {calStep === 0 ? (
-                <button
-                  type="button"
-                  onClick={handleSkipCalibration}
-                  className="text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                >
-                  Skip for now
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setCalStep((s) => Math.max(0, s - 1))}
-                  className="btn-glass inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  Back
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  if (calStep === 0) setPhase('welcome');
+                  else setCalStep((s) => Math.max(0, s - 1));
+                }}
+                className="btn-glass inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Back
+              </button>
 
               {calStep < 3 ? (
                 <button
@@ -888,7 +940,7 @@ export function WelcomeTour() {
                   className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-xs font-medium"
                 >
                   <Play className="h-3.5 w-3.5 fill-current" />
-                  Start interactive lesson
+                  Try quick demo
                 </button>
               )}
             </div>
@@ -896,7 +948,7 @@ export function WelcomeTour() {
         </div>
       )}
 
-      {/* ===================== PHASE 2: NON-BLOCKING CURSOR-BUBBLE DEMO ===================== */}
+      {/* ===================== PHASE 2: NON-BLOCKING WALKTHROUGH ===================== */}
       {phase === 'demo' && !modalObscuring && (
         <div
           data-feedback-ignore="true"
@@ -917,7 +969,7 @@ export function WelcomeTour() {
             />
           )}
 
-          {/* Floating pointer cursor attached near the highlighted target */}
+          {/* Floating pointer cursor near the target */}
           {cursorPos && (
             <div
               aria-hidden="true"
@@ -928,7 +980,7 @@ export function WelcomeTour() {
             </div>
           )}
 
-          {/* Crisp speech bubble (never blocks the rest of the screen) */}
+          {/* Docked corner bubble positioned strictly clear of active content */}
           <div
             className="pointer-events-auto fixed border border-[var(--accent-border)] bg-[var(--bg-elevated)] p-3.5 shadow-[var(--tactile-shadow-lg)] transition-all duration-200"
             style={bubbleStyle}
@@ -984,7 +1036,7 @@ export function WelcomeTour() {
         </div>
       )}
 
-      {/* ===================== PHASE 3A: ACCOUNT & TRIAL CREDITS (BEFORE SPENDING!) ===================== */}
+      {/* ===================== PHASE 3A: ACCOUNT & TRIAL CREDITS (BEFORE SPENDING) ===================== */}
       {phase === 'account' && (
         <div
           role="dialog"
@@ -1034,7 +1086,7 @@ export function WelcomeTour() {
         </div>
       )}
 
-      {/* ===================== PHASE 3B: CREATE YOUR OWN WORKSPACE & BANK ===================== */}
+      {/* ===================== PHASE 3B: CREATE YOUR OWN WORKSPACE (SAME OPTIONAL FORM) ===================== */}
       {phase === 'create_workspace' && (
         <div
           role="dialog"
@@ -1043,33 +1095,74 @@ export function WelcomeTour() {
           className="fixed inset-0 flex items-center justify-center bg-[var(--modal-scrim)] p-4"
           style={{ zIndex: Z_DIALOG }}
         >
-          <div className="glass-overlay w-full max-w-md p-6 space-y-5">
-            <div className="space-y-1.5">
+          <div className="glass-overlay w-full max-w-lg max-h-[92vh] overflow-y-auto p-6 space-y-4">
+            <div className="space-y-1">
               <div className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[var(--accent-text)]">
                 <FolderPlus className="h-3.5 w-3.5" />
                 <span>Your workspace</span>
               </div>
               <h2 className="font-display text-xl font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-                Build your own question bank
+                Create your workspace
               </h2>
               <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                We’ll carry over your {passesToMaster}-pass pace{examDate ? `, ${examDate} exam goal,` : ''} and {questionFormat === 'both' ? 'MCQ + FRQ' : questionFormat.toUpperCase()} preference.
+                Pre-filled from your choices — tweak anything optionally, then add material or skip for now.
               </p>
             </div>
 
-            <label className="block text-xs font-medium text-[var(--text-secondary)]">
-              Workspace name
-              <input
-                type="text"
-                value={wsName}
-                onChange={(e) => setWsName(e.target.value)}
-                placeholder="e.g. Biochemistry 201"
-                maxLength={60}
-                className="glass-input mt-1.5 w-full px-3 py-2 text-sm"
-              />
-            </label>
+            <div className="space-y-3.5">
+              <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                Workspace name
+                <input
+                  type="text"
+                  value={wsName}
+                  onChange={(e) => setWsName(e.target.value)}
+                  placeholder="e.g. Biochemistry 201"
+                  maxLength={60}
+                  className="glass-input mt-1.5 w-full px-3 py-2 text-sm"
+                />
+              </label>
 
-            <div className="space-y-2">
+              <div className="space-y-1.5">
+                <div className="text-xs font-medium text-[var(--text-secondary)]">Study modes</div>
+                <StudyModeChecklist selected={enabledModes} onChange={setEnabledModes} compact />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-xs font-medium text-[var(--text-secondary)]">Accent color (optional)</div>
+                <ColorSwatchRow value={wsColor} onChange={setWsColor} />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                  Exam date (optional)
+                  <input
+                    type="date"
+                    value={examDate}
+                    onChange={(e) => setExamDate(e.target.value)}
+                    className="glass-input mt-1.5 h-9 w-full px-2.5 font-mono text-xs"
+                  />
+                </label>
+
+                <div className="space-y-1.5">
+                  <div className="text-xs font-medium text-[var(--text-secondary)]">Passes to master</div>
+                  <LiquidSegmented<number>
+                    ariaLabel="Passes to master"
+                    fullWidth
+                    circular
+                    size="sm"
+                    tone="accent"
+                    value={passesToMaster}
+                    onChange={setPassesToMaster}
+                    options={[1, 2, 3].map((p) => ({
+                      value: p,
+                      label: `${p}×`,
+                    }))}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-2 border-t border-[var(--glass-line)] pt-4">
               <button
                 type="button"
                 onClick={() => handleCreateOwnWorkspace('pdf')}

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { LiquidSegmented } from './ui/LiquidControls';
 import { domToCanvas } from 'modern-screenshot';
 import {
   Camera,
@@ -424,47 +425,38 @@ export function BetaFeedbackWidget() {
       >
         <div className="space-y-4">
           {/* Unified Changelog | Feedback | Notes tabs */}
-          <div className="tactile-track flex items-center gap-1 p-1">
-            <button
-              type="button"
-              onClick={() => setTab('changelog')}
-              className={`flex-1 px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                tab === 'changelog'
-                  ? 'tactile-thumb'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              Changelog
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('feedback')}
-              className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                tab === 'feedback'
-                  ? 'tactile-thumb'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <MessageSquarePlus className="h-3.5 w-3.5" />
-              <span>Feedback</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('notes')}
-              className={`flex-1 px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                tab === 'notes'
-                  ? 'tactile-thumb'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              Submitted feedback
-              {recentItems.length > 0 && (
-                <span className="ml-1.5 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-                  {recentItems.length}
-                </span>
-              )}
-            </button>
-          </div>
+          <LiquidSegmented<'changelog' | 'feedback' | 'notes'>
+            ariaLabel="Changelog and feedback sections"
+            fullWidth
+            size="md"
+            value={tab}
+            onChange={setTab}
+            options={[
+              { value: 'changelog', label: 'Changelog' },
+              {
+                value: 'feedback',
+                label: (
+                  <span className="inline-flex items-center gap-1.5">
+                    <MessageSquarePlus className="h-3.5 w-3.5" />
+                    Feedback
+                  </span>
+                ),
+              },
+              {
+                value: 'notes',
+                label: (
+                  <span className="inline-flex items-center gap-1.5">
+                    Submitted feedback
+                    {recentItems.length > 0 && (
+                      <span className="font-mono text-[11px] tabular-nums opacity-70">
+                        {recentItems.length}
+                      </span>
+                    )}
+                  </span>
+                ),
+              },
+            ]}
+          />
 
           {tab === 'changelog' && (
             <div className="space-y-5">

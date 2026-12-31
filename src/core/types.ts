@@ -8,6 +8,7 @@ export type ScopeImportance = 'core' | 'glue' | 'skip';
 export type UserRole = 'user' | 'admin';
 export type CardKind = 'keypoint' | 'gist';
 export type QuestionOrigin = 'manual' | 'import' | 'ai';
+export type StudyContentMode = 'cards' | 'mcq' | 'frq';
 export type AppView =
   | 'dashboard'
   | 'study'
@@ -274,6 +275,8 @@ export interface WorkspaceSettings {
   blindRecallDefault?: boolean; // default false
   frqEnabled?: boolean; // default true
   questionFormat?: 'both' | 'mcq' | 'frq'; // default 'both'
+  enabledModes?: StudyContentMode[]; // ordered opinionated workspace modes: subset of ['cards', 'mcq', 'frq']
+  accentColor?: string | null; // optional per-workspace accent hex
 }
 
 export interface ActiveRunItem {

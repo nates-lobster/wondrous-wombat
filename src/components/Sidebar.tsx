@@ -23,14 +23,15 @@ import {
   Settings,
   Sun,
   Trash2,
-  X,
 } from 'lucide-react';
 import type { AppView, ThemeMode } from '../core/types';
 import { useOsmosis } from '../context/OsmosisContext';
 import { AnchoredPopover } from './ui/AnchoredPopover';
 import { PromptDialog } from './ui/PromptDialog';
 import { ConfirmDialog } from './ui/ConfirmDialog';
+import { WorkspaceFormModal } from './ui/WorkspaceFormModal';
 import { OsmosisLogo } from './ui/OsmosisLogo';
+import { isModeEnabled } from '../core/engine';
 import { altModAriaLabel, altModLabel, getShortcutDigit } from '../core/platform';
 import {
   APP_RELEASE_LABEL,
@@ -39,7 +40,6 @@ import {
   requestOpenBilling,
   requestOpenChangelog,
 } from '../core/version';
-import { Z_DRAWER } from './ui/Portal';
 
 type NavSection = 'Study' | 'Content' | 'System';
 type NavEntry = {
@@ -125,7 +125,8 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
 
   const navItems = BASE_NAV_ITEMS.filter((item) => {
     if (item.id === 'study') return Boolean(activeWorkspace.activeDraft) || view === 'study';
-    if (item.id === 'frq') return activeWorkspace.settings.frqEnabled !== false;
+    if (item.id === 'frq') return isModeEnabled(activeWorkspace.settings, 'frq');
+    if (item.id === 'flashcards') return isModeEnabled(activeWorkspace.settings, 'cards');
     if (item.id === 'admin') return Boolean(user?.isAdmin);
     return true;
   });
@@ -200,14 +201,6 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
             </button>
           )}
         </div>
-        <button
-          type="button"
-          onClick={onCloseMobile}
-          aria-label="Close navigation menu"
-          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] lg:hidden"
-        >
-          <X className="h-4 w-4" />
-        </button>
       </div>
 
       {/* Grouped primary navigation dock */}
@@ -465,36 +458,19 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
 
   return (
     <>
-      {isDesktop ? (
+      {isDesktop && (
         <aside className="hidden w-[240px] shrink-0 border-r border-[var(--glass-line)] lg:block lg:sticky lg:top-0 lg:h-screen">
           {content}
         </aside>
-      ) : (
-        mobileOpen && (
-          <div className="fixed inset-0 lg:hidden" style={{ zIndex: Z_DRAWER }}>
-            <div
-              className="fixed inset-0 bg-[var(--modal-scrim)]"
-              aria-hidden="true"
-              onClick={onCloseMobile}
-            />
-            <aside className="fixed inset-y-0 left-0 w-[268px] max-w-[85vw] border-r border-[var(--glass-line)]">
-              {content}
-            </aside>
-          </div>
-        )
       )}
 
-      <PromptDialog
+      <WorkspaceFormModal
         open={createOpen}
-        title="New workspace"
-        label="Workspace name"
-        placeholder="e.g. Organic Chemistry II"
-        confirmLabel="Create"
-        onConfirm={(name) => {
-          createWorkspace(name);
+        onClose={() => setCreateOpen(false)}
+        onCreate={(name, patch) => {
+          createWorkspace(name, patch);
           setCreateOpen(false);
         }}
-        onCancel={() => setCreateOpen(false)}
       />
 
       <PromptDialog

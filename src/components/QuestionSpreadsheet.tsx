@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { LiquidSegmented } from './ui/LiquidControls';
 import {
   ArrowDown,
   ArrowLeft,
@@ -729,32 +730,31 @@ export function QuestionSpreadsheet({
             )}
 
             {/* MCQ | FRQ entity switcher */}
-            <div className="tactile-track inline-flex h-8 items-center gap-0.5 p-0.5 shrink-0">
-              <button
-                type="button"
-                aria-pressed={entity === 'mcq'}
-                onClick={() => switchEntity('mcq')}
-                className={`h-full px-2.5 text-xs font-medium whitespace-nowrap ${
-                  entity === 'mcq'
-                    ? 'tactile-thumb-accent'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                MCQ <span className="ml-1 font-mono text-[10px] opacity-80">{questions.length}</span>
-              </button>
-              <button
-                type="button"
-                aria-pressed={entity === 'frq'}
-                onClick={() => switchEntity('frq')}
-                className={`h-full px-2.5 text-xs font-medium whitespace-nowrap ${
-                  entity === 'frq'
-                    ? 'tactile-thumb-accent'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                FRQ <span className="ml-1 font-mono text-[10px] opacity-80">{frqPrompts.length}</span>
-              </button>
-            </div>
+            <LiquidSegmented<'mcq' | 'frq'>
+              ariaLabel="Question entity type"
+              size="sm"
+              tone="accent"
+              value={entity}
+              onChange={switchEntity}
+              options={[
+                {
+                  value: 'mcq',
+                  label: (
+                    <span className="inline-flex items-center gap-1">
+                      MCQ <span className="font-mono text-[10px] opacity-75">{questions.length}</span>
+                    </span>
+                  ),
+                },
+                {
+                  value: 'frq',
+                  label: (
+                    <span className="inline-flex items-center gap-1">
+                      FRQ <span className="font-mono text-[10px] opacity-75">{frqPrompts.length}</span>
+                    </span>
+                  ),
+                },
+              ]}
+            />
 
             <span className="hidden lg:inline font-mono text-[11px] tabular-nums text-[var(--text-muted)] shrink-0">
               {rows.length} / {totalCount} rows

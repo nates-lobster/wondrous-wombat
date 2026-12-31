@@ -112,6 +112,9 @@ interface OsmosisContextValue {
   ready: boolean;
   view: AppView;
   setView: (v: AppView) => void;
+  pendingLeaveView: AppView | null;
+  confirmLeaveSession: () => void;
+  cancelLeaveSession: () => void;
   shareToken: string | null;
   clearShareRoute: () => void;
 
@@ -267,7 +270,8 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
   const { pushToast } = useToast();
 
   const [ready, setReady] = useState(false);
-  const [view, setView] = useState<AppView>('dashboard');
+  const [view, setRawView] = useState<AppView>('dashboard');
+  const [pendingLeaveView, setPendingLeaveView] = useState<AppView | null>(null);
   const [shareToken, setShareToken] = useState<string | null>(() => parseShareTokenFromHash());
 
   // Theme state synced with index.html pre-paint script
@@ -343,6 +347,16 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
   activeWsIdRef.current = activeWorkspaceId;
   const viewRef = useRef<AppView>(view);
   viewRef.current = view;
+  const activeDraftClearedRef = useRef(false);
+
+  const setView = useCallback((nextView: AppView) => {
+    const ws = workspacesRef.current.find((w) => w.id === activeWsIdRef.current) || workspacesRef.current[0];
+    if (viewRef.current === 'study' && nextView !== 'study' && ws?.activeDraft && !activeDraftClearedRef.current) {
+      setPendingLeaveView(nextView);
+      return;
+    }
+    setRawView(nextView);
+  }, []);
 
   // Listen to hash changes for #/share/:token
   useEffect(() => {
@@ -359,6 +373,12 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
     return () => mq.removeEventListener('change', handler);
   }, []);
 
+  const activeWorkspace = useMemo(() => {
+    return workspaces.find((w) => w.id === activeWorkspaceId) || workspaces[0];
+  }, [workspaces, activeWorkspaceId]);
+
+  const effectiveAccentHex = activeWorkspace?.settings?.accentColor || accentColor;
+
   // Apply .dark class, data-theme attribute, meta theme-color, and logo-matched accent CSS vars
   useEffect(() => {
     const root = document.documentElement;
@@ -367,11 +387,11 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
 
     // Use the exact logo mid-ribbon (#64318F) in Warm Lab Paper when on the default accent
     const isDefaultAccent =
-      accentColor.toLowerCase() === DEFAULT_ACCENT_HEX.toLowerCase() ||
-      accentColor.toLowerCase() === LOGO_PALETTE.accentLight.toLowerCase();
+      effectiveAccentHex.toLowerCase() === DEFAULT_ACCENT_HEX.toLowerCase() ||
+      effectiveAccentHex.toLowerCase() === LOGO_PALETTE.accentLight.toLowerCase();
     const resolvedAccent = isDefaultAccent
       ? computeGuardedAccent(isDark ? LOGO_PALETTE.accentDark : LOGO_PALETTE.accentLight, isDark)
-      : guardedAccent;
+      : computeGuardedAccent(effectiveAccentHex, isDark);
 
     root.style.setProperty('--stripe-accent', resolvedAccent.accent);
     root.style.setProperty('--accent', resolvedAccent.accent);
@@ -394,11 +414,7 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
     root.style.setProperty('--cta-fg', isDefaultAccent ? (isDark ? '#090B0E' : '#FFFFFF') : resolvedAccent.accentFg);
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) metaTheme.setAttribute('content', isDark ? '#090B0E' : '#F4F3EF');
-  }, [isDark, accentColor, guardedAccent]);
-
-  const activeWorkspace = useMemo(() => {
-    return workspaces.find((w) => w.id === activeWorkspaceId) || workspaces[0];
-  }, [workspaces, activeWorkspaceId]);
+  }, [isDark, effectiveAccentHex]);
 
   const refreshShares = useCallback(async () => {
     if (!userRef.current) {
@@ -910,9 +926,9 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
       if (!userRef.current) {
         void persistGuest(workspacesRef.current, id);
       }
-      if (view === 'study') setView('dashboard');
+      if (viewRef.current === 'study') setRawView('dashboard');
     },
-    [persistGuest, view]
+    [persistGuest]
   );
 
   const createWorkspace = useCallback(
@@ -1000,7 +1016,7 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
       else void persistGuest(next, cloned.id);
       window.location.hash = '';
       setShareToken(null);
-      setView('dashboard');
+      setRawView('dashboard');
       pushToast(`Cloned "${title}" into your workspace`, 'success');
     },
     [persistGuest, pushToast, queueCloudSync]
@@ -1417,6 +1433,7 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
         blindRecall: opts.blindRecall ?? Boolean(ws.settings.blindRecallDefault),
       };
 
+      activeDraftClearedRef.current = false;
       mutateActiveWorkspace((prev) => ({
         ...prev,
         activeDraft: draft,
@@ -1428,21 +1445,37 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
       }));
 
       setRunSetupOpen(false);
-      setView('study');
+      setRawView('study');
       return true;
     },
     [mutateActiveWorkspace, pushToast]
   );
 
   const resumeDraft = useCallback(() => {
-    setView('study');
+    activeDraftClearedRef.current = false;
+    setRawView('study');
   }, []);
 
   const discardDraft = useCallback(() => {
+    activeDraftClearedRef.current = true;
     mutateActiveWorkspace((ws) => ({ ...ws, activeDraft: null }));
-    if (view === 'study') setView('dashboard');
-    pushToast('Active draft discarded.', 'info');
-  }, [mutateActiveWorkspace, pushToast, view]);
+    if (viewRef.current === 'study') setRawView('dashboard');
+    pushToast('Active session discarded.', 'info');
+  }, [mutateActiveWorkspace, pushToast]);
+
+  const confirmLeaveSession = useCallback(() => {
+    const target = pendingLeaveView;
+    activeDraftClearedRef.current = true;
+    mutateActiveWorkspace((ws) => (ws.activeDraft ? { ...ws, activeDraft: null } : ws));
+    setPendingLeaveView(null);
+    if (target) {
+      setRawView(target);
+    }
+  }, [mutateActiveWorkspace, pendingLeaveView]);
+
+  const cancelLeaveSession = useCallback(() => {
+    setPendingLeaveView(null);
+  }, []);
 
   const toggleDraftBlindRecall = useCallback(() => {
     mutateActiveWorkspace((ws) =>
@@ -1647,6 +1680,7 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
     if (!ws || !draft) return null;
 
     if (draft.results.length === 0) {
+      activeDraftClearedRef.current = true;
       mutateActiveWorkspace((prev) => ({ ...prev, activeDraft: null }));
       return null;
     }
@@ -1694,6 +1728,7 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
+    activeDraftClearedRef.current = true;
     mutateActiveWorkspace((prev) => ({
       ...prev,
       activeDraft: null,
@@ -1829,6 +1864,9 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
     ready,
     view,
     setView,
+    pendingLeaveView,
+    confirmLeaveSession,
+    cancelLeaveSession,
     shareToken,
     clearShareRoute,
     themeMode,

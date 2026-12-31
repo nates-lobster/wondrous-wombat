@@ -43,7 +43,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       {children}
       <Portal>
         <div
-          className="pointer-events-none fixed bottom-20 right-4 flex w-full max-w-sm flex-col gap-2 px-4 sm:right-6 sm:px-0"
+          className="pointer-events-none fixed bottom-24 right-4 flex w-full max-w-sm flex-col gap-2 px-4 sm:right-6 sm:px-0 lg:bottom-20"
           style={{ zIndex: Z_TOAST }}
           data-feedback-ignore="true"
           aria-live="polite"

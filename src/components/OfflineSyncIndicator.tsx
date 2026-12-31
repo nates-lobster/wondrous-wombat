@@ -20,7 +20,7 @@ export function OfflineSyncIndicator() {
 
   return (
     <div
-      className="fixed bottom-4 left-4 flex flex-col gap-2 max-w-[calc(100vw-6rem)] sm:max-w-sm"
+      className="fixed bottom-24 left-4 flex flex-col gap-2 max-w-[calc(100vw-2rem)] sm:max-w-sm lg:bottom-4"
       style={{ zIndex: Z_HEADER }}
       role="status"
       aria-live="polite"

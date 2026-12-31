@@ -14,6 +14,7 @@ import type {
   ScopeImportance,
   StrictnessConfig,
   StrictnessPresetId,
+  StudyContentMode,
   StudySession,
   TopicMetaEntry,
   TopicStatsRow,
@@ -524,7 +525,7 @@ export function getStageLabel(stage: MasteryStage): string {
     case 'mastered':
       return 'Mastered';
     case 'due':
-      return 'Due now';
+      return 'Weak';
   }
 }
 
@@ -1670,3 +1671,140 @@ export function computeExamDailyGoal(
     pastExam,
   };
 }
+
+export const ALL_STUDY_MODES: StudyContentMode[] = ['cards', 'mcq', 'frq'];
+
+export const STUDY_MODE_META: Record<
+  StudyContentMode,
+  { label: string; shortLabel: string; description: string }
+> = {
+  cards: {
+    label: 'Key-point Cards',
+    shortLabel: 'Cards',
+    description: 'Quick concept summaries to review first.',
+  },
+  mcq: {
+    label: 'Multiple Choice',
+    shortLabel: 'MCQ',
+    description: 'Active-recall questions with spaced repetition.',
+  },
+  frq: {
+    label: 'Free Response',
+    shortLabel: 'FRQ',
+    description: 'Written synthesis prompts with rubric grading.',
+  },
+};
+
+/**
+ * Returns the workspace's enabled study modes in canonical progression order:
+ * Cards -> MCQ -> FRQ. Falls back cleanly for legacy workspaces.
+ */
+export function getEnabledModes(settings: WorkspaceSettings): StudyContentMode[] {
+  if (Array.isArray(settings.enabledModes) && settings.enabledModes.length > 0) {
+    return ALL_STUDY_MODES.filter((m) => settings.enabledModes!.includes(m));
+  }
+  const modes: StudyContentMode[] = ['cards'];
+  if (settings.questionFormat === 'frq') {
+    if (settings.frqEnabled !== false) modes.push('frq');
+  } else if (settings.questionFormat === 'mcq') {
+    modes.push('mcq');
+  } else {
+    modes.push('mcq');
+    if (settings.frqEnabled !== false) modes.push('frq');
+  }
+  return modes.length > 0 ? modes : ['mcq'];
+}
+
+export function isModeEnabled(settings: WorkspaceSettings, mode: StudyContentMode): boolean {
+  return getEnabledModes(settings).includes(mode);
+}
+
+export function modesToSettingsPatch(modes: StudyContentMode[]): Partial<WorkspaceSettings> {
+  const ordered = ALL_STUDY_MODES.filter((m) => modes.includes(m));
+  const safe = ordered.length > 0 ? ordered : (['mcq'] as StudyContentMode[]);
+  const hasMcq = safe.includes('mcq');
+  const hasFrq = safe.includes('frq');
+  const questionFormat: 'both' | 'mcq' | 'frq' =
+    hasMcq && hasFrq ? 'both' : hasFrq ? 'frq' : 'mcq';
+  return {
+    enabledModes: safe,
+    frqEnabled: hasFrq,
+    questionFormat,
+  };
+}
+
+export const CHAPTER_FLOW_STORAGE_KEY = 'osmosis:chapterFlow';
+
+export interface ChapterFlowState {
+  chapter: string;
+  steps: StudyContentMode[];
+  currentStep: StudyContentMode;
+}
+
+export function writeChapterFlow(flow: ChapterFlowState | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!flow) {
+      window.sessionStorage.removeItem(CHAPTER_FLOW_STORAGE_KEY);
+    } else {
+      window.sessionStorage.setItem(CHAPTER_FLOW_STORAGE_KEY, JSON.stringify(flow));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function readChapterFlow(): ChapterFlowState | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(CHAPTER_FLOW_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ChapterFlowState>;
+    if (!parsed || typeof parsed.chapter !== 'string' || !Array.isArray(parsed.steps)) return null;
+    const steps = ALL_STUDY_MODES.filter((m) => parsed.steps!.includes(m));
+    if (!steps.length || !parsed.currentStep || !steps.includes(parsed.currentStep)) return null;
+    return {
+      chapter: parsed.chapter,
+      steps,
+      currentStep: parsed.currentStep,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function getNextChapterFlowStep(
+  flow: ChapterFlowState | null,
+  fromStep: StudyContentMode
+): StudyContentMode | null {
+  if (!flow) return null;
+  const idx = flow.steps.indexOf(fromStep);
+  if (idx < 0 || idx >= flow.steps.length - 1) return null;
+  return flow.steps[idx + 1];
+}
+
+export function isChapterCompleted(ws: Workspace, chapter: string): boolean {
+  const modes = getEnabledModes(ws.settings);
+  const cards = modes.includes('cards')
+    ? ws.cards.filter((c) => (c.chapter || 'Unsorted') === chapter)
+    : [];
+  const mcqs = modes.includes('mcq')
+    ? ws.questions.filter(
+        (q) =>
+          (q.chapter || 'Unsorted') === chapter &&
+          getScopeImportance(ws.topicMeta, chapter, q.topic) !== 'skip'
+      )
+    : [];
+  const frqs = modes.includes('frq')
+    ? (ws.frqPrompts || []).filter((p) => (p.chapter || 'Unsorted') === chapter)
+    : [];
+
+  const totalUnits = cards.length + mcqs.length + frqs.length;
+  if (totalUnits === 0) return false;
+
+  const cardsDone = cards.every((c) => Boolean(c.reviewedAt));
+  const mcqsDone = mcqs.every((q) => q.progress.stage === 'mastered');
+  const frqsDone = frqs.every((p) => p.attempts.length > 0);
+  return cardsDone && mcqsDone && frqsDone;
+}
+

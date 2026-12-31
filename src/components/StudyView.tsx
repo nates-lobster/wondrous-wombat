@@ -20,16 +20,22 @@ import {
 } from 'lucide-react';
 import type { ConfidenceLevel, RunCountOption, StudySession } from '../core/types';
 import {
+  STUDY_MODE_META,
   computeLatencyLogRatio,
   computeTopicStats,
   computeWordCount,
   formatDuration,
   formatTimerClock,
+  getNextChapterFlowStep,
+  isChapterCompleted,
+  isModeEnabled,
   overrideKey,
+  readChapterFlow,
   resolveEffectiveConfig,
   shouldPromptConfidence,
   shouldSuggestGist,
   topicCompositeKey,
+  writeChapterFlow,
 } from '../core/engine';
 import { getShortcutDigit, isEnterKey } from '../core/platform';
 import { DEMO_Q_TYPO_ID, DEMO_Q_WRONG_ID } from '../core/seed';
@@ -38,6 +44,13 @@ import { useOsmosis } from '../context/OsmosisContext';
 import { Modal } from './ui/Modal';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { AnchoredPopover } from './ui/AnchoredPopover';
+import { triggerCelebration } from './ui/ConfettiBurst';
+import {
+  STUDY_DOCK_CMD_EVENT,
+  STUDY_DOCK_STATE_EVENT,
+  type StudyDockCommand,
+  type StudyDockState,
+} from './MobileDock';
 
 type StudyPhase = 'selecting' | 'confidence' | 'revealed';
 
@@ -230,10 +243,18 @@ export function StudyView() {
     if (sess) {
       setCompletedSession(sess);
       setCompletedResults(snapResults);
+      const touchedChapters = Array.from(new Set(snapResults.map((r) => r.chapter || 'Unsorted')));
+      const completedChapter = touchedChapters.some((ch) => isChapterCompleted(activeWorkspace, ch));
+      const acc = sess.totalCount > 0 ? sess.correctCount / sess.totalCount : 0;
+      if (completedChapter) {
+        triggerCelebration('chapter');
+      } else if (acc >= 0.75) {
+        triggerCelebration('lesson');
+      }
     } else {
       setView('dashboard');
     }
-  }, [draft, completeActiveRun, updateDraftRemaining, setView]);
+  }, [draft, completeActiveRun, updateDraftRemaining, setView, activeWorkspace]);
 
   // Monotonic tick loop
   useEffect(() => {
@@ -463,6 +484,159 @@ export function StudyView() {
     setMoreMenuOpen(false);
     setEditOpen(true);
   }, [phase, currentQuestion, currentItem]);
+
+  const openExplainModal = useCallback(() => {
+    if (!currentItem) return;
+    setAiExplainError(null);
+    if (currentItem.questionId.startsWith('osmosis-demo-') && !aiExplainResult) {
+      setAiExplainResult({
+        explanation:
+          currentItem.questionId === DEMO_Q_WRONG_ID
+            ? 'Every option here was a playful trick! Osmosis never asks you to memorize arbitrary Greek constants. Instead, its scheduler adapts from your real recall speed, accuracy, and confidence—bringing missed items back sooner and spacing mastered ones further out.'
+            : currentItem.questionId === DEMO_Q_TYPO_ID
+            ? 'This question deliberately shipped with a typo ("panceake") and the wrong answer key so you can practice fixing your bank. Click Edit to spell it right and select "Press E".'
+            : 'Correct answers expand the review interval using spaced repetition so you spend less time reviewing things you already know.',
+        optionNotes:
+          currentItem.questionId === DEMO_Q_WRONG_ID
+            ? [
+                'α = 0.618 is the golden ratio, not an Osmosis penalty exponent.',
+                'β = 1.414 is √2 — unrelated to FSRS scheduling.',
+                'γ = 2.718 is Euler’s number e — not used as a lapse reset.',
+                'δ = 3.141 is π — included just to make this question unmistakably missable.',
+              ]
+            : [],
+        balanceCredits: 0,
+      });
+    }
+    setAskAiOpen(true);
+    window.dispatchEvent(
+      new CustomEvent('osmosis:demo-event', {
+        detail: { type: 'explain-opened', questionId: currentItem.questionId },
+      })
+    );
+  }, [currentItem, aiExplainResult]);
+
+  // Sync active MCQ runner state to MobileDock
+  const currentHasCitation = Boolean(
+    currentItem?.citation &&
+      (currentItem.citation.pageNum ||
+        currentItem.citation.figureId ||
+        currentItem.citation.documentId)
+  );
+  const currentIsLast = Boolean(
+    draft && draft.cursor + 1 >= draft.items.length && !(draft.timeboxed && sessionRemRef.current > 0)
+  );
+
+  useEffect(() => {
+    const active = Boolean(draft && !completedSession && currentItem && currentQuestion);
+    const detail: StudyDockState = {
+      active,
+      phase,
+      hasSelection: selectedIndex !== null,
+      blindRecallActive,
+      paused: hideForPause,
+      revealedCorrect:
+        phase === 'revealed' && feedback ? feedback.correct : null,
+      hasCitation: currentHasCitation,
+      matchingCardCount,
+      isLast: currentIsLast,
+    };
+    window.dispatchEvent(new CustomEvent(STUDY_DOCK_STATE_EVENT, { detail }));
+  }, [
+    draft,
+    completedSession,
+    currentItem,
+    currentQuestion,
+    phase,
+    selectedIndex,
+    blindRecallActive,
+    hideForPause,
+    feedback,
+    currentHasCitation,
+    matchingCardCount,
+    currentIsLast,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      window.dispatchEvent(
+        new CustomEvent(STUDY_DOCK_STATE_EVENT, {
+          detail: {
+            active: false,
+            phase: 'selecting',
+            hasSelection: false,
+            blindRecallActive: false,
+            paused: false,
+            revealedCorrect: null,
+            hasCitation: false,
+            matchingCardCount: 0,
+            isLast: false,
+          } satisfies StudyDockState,
+        })
+      );
+    };
+  }, []);
+
+  // Listen to MobileDock commands for MCQ runner
+  useEffect(() => {
+    const onDockCmd = (e: Event) => {
+      const cmd = (e as CustomEvent<{ cmd?: StudyDockCommand }>).detail?.cmd;
+      if (!cmd || !draft || completedSession) return;
+      if (cmd === 'resume') {
+        setManualPaused(false);
+        setAutoPauseReason(null);
+      } else if (cmd === 'reveal' && blindRecallActive) {
+        setOptionsRevealed(true);
+      } else if (cmd === 'confirm' && phase === 'selecting' && selectedIndex !== null) {
+        handleConfirmSelection();
+      } else if (cmd === 'next' && phase === 'revealed') {
+        handleNext();
+      } else if (cmd === 'explain' && phase === 'revealed') {
+        openExplainModal();
+      } else if (cmd === 'card' && matchingCardCount > 0) {
+        setRelevantCardIdx(0);
+        setRelevantCardsOpen(true);
+        if (currentItem) {
+          window.dispatchEvent(
+            new CustomEvent('osmosis:demo-event', {
+              detail: { type: 'card-opened', questionId: currentItem.questionId },
+            })
+          );
+        }
+      } else if (cmd === 'source' && currentItem?.citation) {
+        openCitationViewer(currentItem.citation);
+        window.dispatchEvent(
+          new CustomEvent('osmosis:demo-event', {
+            detail: { type: 'source-opened', questionId: currentItem.questionId },
+          })
+        );
+      } else if (cmd === 'edit' && phase === 'revealed') {
+        openInlineEditor();
+        if (currentItem) {
+          window.dispatchEvent(
+            new CustomEvent('osmosis:demo-event', {
+              detail: { type: 'edit-opened', questionId: currentItem.questionId },
+            })
+          );
+        }
+      }
+    };
+    window.addEventListener(STUDY_DOCK_CMD_EVENT, onDockCmd);
+    return () => window.removeEventListener(STUDY_DOCK_CMD_EVENT, onDockCmd);
+  }, [
+    draft,
+    completedSession,
+    blindRecallActive,
+    phase,
+    selectedIndex,
+    matchingCardCount,
+    currentItem,
+    handleConfirmSelection,
+    handleNext,
+    openExplainModal,
+    openCitationViewer,
+    openInlineEditor,
+  ]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -802,57 +976,103 @@ export function StudyView() {
           )}
 
           <div className="mt-6 flex flex-wrap items-center gap-2.5 border-t border-[var(--border-hairline)] pt-5">
-            {missedIds.length > 0 ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setCompletedSession(null);
-                  startRun({
-                    mode: 'comprehensive',
-                    count: 'all',
-                    questionIds: missedIds,
-                    chapters: scopedChapters,
-                    topic: scopedTopic,
-                    label: `Missed questions (${missedIds.length})`,
-                  });
-                }}
-                className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm whitespace-nowrap shrink-0"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Review missed ({missedIds.length})
-              </button>
-            ) : nextTarget ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setCompletedSession(null);
-                  startRun({
-                    mode: 'targeted',
-                    count: 'all',
-                    chapters: nextTarget!.chapters,
-                    topic: nextTarget!.topic,
-                    prioritizeUnmastered: true,
-                    label: nextTarget!.label,
-                  });
-                }}
-                className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm whitespace-nowrap shrink-0"
-              >
-                <ArrowRight className="h-3.5 w-3.5" />
-                Next: {nextTarget.label}
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setCompletedSession(null);
-                  openRunSetup();
-                }}
-                className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm whitespace-nowrap shrink-0"
-              >
-                <Play className="h-3.5 w-3.5 fill-current" />
-                New session
-              </button>
-            )}
+            {(() => {
+              const flow = readChapterFlow();
+              const flowChapter = scopedChapters.length === 1 ? scopedChapters[0] : null;
+              const matchesFlow = Boolean(flow && flowChapter && flow.chapter === flowChapter);
+              const nextStep = matchesFlow ? getNextChapterFlowStep(flow, 'mcq') : null;
+              const hasFrqForChapter =
+                Boolean(flowChapter) &&
+                isModeEnabled(activeWorkspace.settings, 'frq') &&
+                (activeWorkspace.frqPrompts || []).some(
+                  (p) => (p.chapter || 'Unsorted') === flowChapter
+                );
+
+              if (nextStep === 'frq' && flowChapter && hasFrqForChapter) {
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCompletedSession(null);
+                      writeChapterFlow({ ...flow!, currentStep: 'frq' });
+                      try {
+                        window.sessionStorage.setItem(
+                          'osmosis:frqLaunch',
+                          JSON.stringify({ chapters: [flowChapter], count: 'all' })
+                        );
+                      } catch {
+                        // ignore storage errors
+                      }
+                      setView('frq');
+                    }}
+                    className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm whitespace-nowrap shrink-0"
+                  >
+                    <ArrowRight className="h-3.5 w-3.5" />
+                    Continue to {STUDY_MODE_META.frq.label}
+                  </button>
+                );
+              }
+
+              if (missedIds.length > 0) {
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCompletedSession(null);
+                      startRun({
+                        mode: 'comprehensive',
+                        count: 'all',
+                        questionIds: missedIds,
+                        chapters: scopedChapters,
+                        topic: scopedTopic,
+                        label: `Missed questions (${missedIds.length})`,
+                      });
+                    }}
+                    className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm whitespace-nowrap shrink-0"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Review missed ({missedIds.length})
+                  </button>
+                );
+              }
+
+              if (nextTarget) {
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCompletedSession(null);
+                      startRun({
+                        mode: 'targeted',
+                        count: 'all',
+                        chapters: nextTarget!.chapters,
+                        topic: nextTarget!.topic,
+                        prioritizeUnmastered: true,
+                        label: nextTarget!.label,
+                      });
+                    }}
+                    className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm whitespace-nowrap shrink-0"
+                  >
+                    <ArrowRight className="h-3.5 w-3.5" />
+                    Next: {nextTarget.label}
+                  </button>
+                );
+              }
+
+              return (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCompletedSession(null);
+                    openRunSetup();
+                  }}
+                  className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm whitespace-nowrap shrink-0"
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  New session
+                </button>
+              );
+            })()}
 
             <button
               type="button"
@@ -964,16 +1184,16 @@ export function StudyView() {
   const hasCitation = Boolean(currentItem.citation && (currentItem.citation.pageNum || currentItem.citation.figureId || currentItem.citation.documentId));
 
   return (
-    <div className="mx-auto max-w-3xl space-y-4 p-4 sm:p-6">
-      {/* Decluttered session bar: Back (saves draft) · Counter · Timer · Pause · Flag · Menu */}
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2.5">
+    <div className="mx-auto max-w-3xl space-y-2.5 px-3 py-2.5 sm:space-y-4 sm:p-6">
+      {/* Decluttered session bar: Back · Counter · Timer · Pause · Flag · Menu */}
+      <div className="flex items-center justify-between gap-2 sm:gap-3">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
           <button
             type="button"
             onClick={() => setView('dashboard')}
-            title="Save progress and return to overview (resume anytime)"
-            aria-label="Save and return to overview"
-            className="btn-glass inline-flex h-8 w-8 shrink-0 items-center justify-center text-[var(--text-secondary)]"
+            title="Leave session and return to overview"
+            aria-label="Leave session and return to overview"
+            className="btn-glass inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)]"
           >
             <ArrowLeft className="h-4 w-4" />
           </button>
@@ -986,7 +1206,7 @@ export function StudyView() {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--glass-line)] bg-[var(--bg-elevated)]/80 px-2.5 py-1.5 font-mono text-xs tabular-nums text-[var(--text-secondary)]">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--glass-line)] bg-[var(--bg-elevated)]/80 px-2.5 py-1 font-mono text-xs tabular-nums text-[var(--text-secondary)]">
             <Clock className="h-3.5 w-3.5 text-[var(--text-muted)]" />
             {draft.timed ? formatTimerClock(sessionRemainingMs) : formatTimerClock(questionElapsedMs)}
           </span>
@@ -1002,9 +1222,9 @@ export function StudyView() {
                   setManualPaused((p) => !p);
                 }
               }}
-              aria-label={hideForPause ? 'Resume quiz (Space)' : 'Pause quiz (Space)'}
+              aria-label={hideForPause ? 'Resume quiz' : 'Pause quiz'}
               title={hideForPause ? 'Resume (Space)' : 'Pause & hide question (Space)'}
-              className="btn-glass inline-flex h-8 w-8 items-center justify-center text-[var(--text-secondary)]"
+              className="btn-glass inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-secondary)]"
             >
               {hideForPause ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
             </button>
@@ -1015,9 +1235,9 @@ export function StudyView() {
             data-tour="study-flag"
             onClick={toggleFlagForReview}
             aria-pressed={Boolean(activeOverride?.flagged)}
-            aria-label={activeOverride?.flagged ? 'Remove review flag (F)' : 'Flag question for review (F)'}
-            title={activeOverride?.flagged ? 'Flagged for review — click to unflag (F)' : 'Flag for review (F)'}
-            className={`btn-glass inline-flex h-8 items-center gap-1.5 px-2.5 text-xs font-medium ${
+            aria-label={activeOverride?.flagged ? 'Remove review flag' : 'Flag question for review'}
+            title={activeOverride?.flagged ? 'Flagged for review' : 'Flag for review'}
+            className={`btn-glass inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium ${
               activeOverride?.flagged
                 ? 'border-[var(--state-learning)] bg-[var(--state-learning-soft)] text-[var(--state-learning)]'
                 : 'text-[var(--text-secondary)]'
@@ -1034,7 +1254,7 @@ export function StudyView() {
             aria-haspopup="menu"
             aria-expanded={moreMenuOpen}
             aria-label="Session options"
-            className="btn-glass inline-flex h-8 w-8 items-center justify-center text-[var(--text-secondary)]"
+            className="btn-glass inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-secondary)]"
           >
             <MoreHorizontal className="h-4 w-4" />
           </button>
@@ -1054,11 +1274,11 @@ export function StudyView() {
                     type="button"
                     role="menuitem"
                     onClick={openInlineEditor}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
                   >
                     <Pencil className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                     <span>Edit question</span>
-                    <kbd className="keycap ml-auto font-mono text-[10px]">E</kbd>
+                    <kbd className="keycap ml-auto hidden font-mono text-[10px] lg:inline-flex">E</kbd>
                   </button>
                   <div className="my-1 border-t border-[var(--glass-line)]" />
                 </>
@@ -1070,7 +1290,7 @@ export function StudyView() {
                   setMoreMenuOpen(false);
                   setFinishConfirmOpen(true);
                 }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
+                className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
               >
                 <CheckCircle2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                 <span>Finish &amp; save session</span>
@@ -1082,10 +1302,10 @@ export function StudyView() {
                   setMoreMenuOpen(false);
                   setDiscardConfirmOpen(true);
                 }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[var(--state-due)] hover:bg-red-500/10"
+                className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-[var(--state-due)] hover:bg-red-500/10"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                <span>Discard unfinished run</span>
+                <span>Discard session</span>
               </button>
             </div>
           </AnchoredPopover>
@@ -1093,16 +1313,16 @@ export function StudyView() {
       </div>
 
       {/* Hairline progress rail */}
-      <div className="h-1.5 w-full overflow-hidden border border-[var(--border-base)] bg-[var(--bg-canvas)]">
+      <div className="h-1.5 w-full overflow-hidden rounded-full border border-[var(--border-base)] bg-[var(--bg-canvas)]">
         <div
-          className="h-full bg-[var(--accent)] transition-[width] duration-200 ease-out"
+          className="h-full rounded-full bg-[var(--accent)] transition-[width] duration-200 ease-out"
           style={{ width: `${progressPct}%` }}
         />
       </div>
 
       {/* Leech notice (hidden while paused) */}
       {isLeech && !hideForPause && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border border-[var(--wrong)] bg-[var(--state-due-soft)] px-4 py-2 text-xs text-[var(--wrong)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--wrong)] bg-[var(--state-due-soft)] px-3.5 py-2 text-xs text-[var(--wrong)]">
           <span className="inline-flex items-center gap-2">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
             Frequently missed ({currentQuestion.progress.lapses}×)
@@ -1124,7 +1344,7 @@ export function StudyView() {
             <button
               type="button"
               onClick={() => acknowledgeLeech(currentQuestion.id)}
-              className="border border-[var(--state-due)]/50 px-2.5 py-0.5 font-medium hover:bg-[var(--state-due)]/15"
+              className="rounded-full border border-[var(--state-due)]/50 px-2.5 py-0.5 font-medium hover:bg-[var(--state-due)]/15"
             >
               Dismiss
             </button>
@@ -1134,7 +1354,7 @@ export function StudyView() {
 
       {/* Quiet key-point card suggestion */}
       {suggestBrief && matchingCardCount > 0 && !isLeech && !hideForPause && (
-        <div className="flex items-center justify-between gap-2 px-1 text-xs text-[var(--text-muted)]">
+        <div className="hidden sm:flex items-center justify-between gap-2 px-1 text-xs text-[var(--text-muted)]">
           <span>Missed a few in {currentQuestion.topic} — check the key card?</span>
           <button
             type="button"
@@ -1151,8 +1371,8 @@ export function StudyView() {
 
       {/* Question Card — completely hidden while paused */}
       {hideForPause ? (
-        <div className="glass-panel flex min-h-[320px] flex-col items-center justify-center rounded-2xl p-8 text-center">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--glass-line)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
+        <div className="glass-panel flex min-h-[280px] sm:min-h-[320px] flex-col items-center justify-center rounded-2xl p-6 sm:p-8 text-center">
+          <div className="flex h-11 w-11 items-center justify-center rounded-full border border-[var(--glass-line)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
             <Pause className="h-5 w-5" />
           </div>
           <h2 className="mt-4 text-lg font-medium text-[var(--text-primary)]">Session paused</h2>
@@ -1169,7 +1389,7 @@ export function StudyView() {
               setManualPaused(false);
               setAutoPauseReason(null);
             }}
-            className="btn-primary mt-5 inline-flex items-center gap-2 px-5 py-2 text-sm"
+            className="btn-primary mt-5 hidden lg:inline-flex items-center gap-2 rounded-full px-5 py-2 text-sm"
           >
             <Play className="h-4 w-4 fill-current" />
             Resume <kbd className="keycap ml-1 font-mono text-[10px]">Space</kbd>
@@ -1178,7 +1398,8 @@ export function StudyView() {
       ) : (
         <article
           key={`${currentQuestion.id}-${draft.cursor}`}
-          className={`glass-panel relative overflow-hidden rounded-2xl p-6 sm:p-8 ${
+          data-tour="study-article"
+          className={`glass-panel relative overflow-hidden rounded-2xl p-4 sm:p-8 ${
             questionAnim === 'exit'
               ? 'animate-question-exit-left'
               : questionAnim === 'enter'
@@ -1186,7 +1407,7 @@ export function StudyView() {
               : ''
           }`}
         >
-          <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+          <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs text-[var(--text-muted)]">
             <span className="truncate">
               {currentQuestion.chapter} · {currentQuestion.topic}
             </span>
@@ -1197,27 +1418,27 @@ export function StudyView() {
             )}
           </div>
 
-          <h2 className="mt-4 text-lg font-medium leading-snug tracking-[-0.015em] text-[var(--text-primary)] sm:text-[21px]">
+          <h2 className="mt-2 sm:mt-4 text-[15.5px] sm:text-[21px] font-medium leading-snug tracking-[-0.015em] text-[var(--text-primary)]">
             {currentItem.question}
           </h2>
 
           {/* Options (or Blind Recall cover) */}
           {blindRecallActive ? (
-            <div className="mt-6 rounded-xl border border-dashed border-[var(--glass-line-hover)] bg-[var(--bg-canvas)]/45 p-7 text-center">
+            <div className="mt-4 sm:mt-6 rounded-2xl border border-dashed border-[var(--glass-line-hover)] bg-[var(--bg-canvas)]/45 p-6 sm:p-7 text-center">
               <p className="text-sm text-[var(--text-secondary)]">
-                Recall the answer first, then reveal the choices.
+                Recall the answer first, then tap below to reveal choices.
               </p>
               <button
                 type="button"
                 onClick={() => setOptionsRevealed(true)}
-                className="btn-primary mt-4 inline-flex items-center gap-2 px-4 py-2 text-sm"
+                className="btn-primary mt-4 hidden lg:inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm"
               >
                 <Eye className="h-4 w-4" />
                 Reveal options <kbd className="keycap ml-1 font-mono text-[10px]">R</kbd>
               </button>
             </div>
           ) : (
-            <div className="mt-6 space-y-2.5" data-tour="study-options">
+            <div className="mt-3.5 sm:mt-6 space-y-2 sm:space-y-2.5" data-tour="study-options">
               {currentItem.options.map((opt, idx) => {
                 const isRevealed =
                   phase === 'revealed' &&
@@ -1244,7 +1465,7 @@ export function StudyView() {
                     stateStyle = 'study-option-wrong';
                   } else {
                     stateStyle =
-                      'border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-muted)] opacity-75';
+                      'rounded-xl border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-muted)] opacity-75';
                   }
                 }
 
@@ -1273,9 +1494,13 @@ export function StudyView() {
                       type="button"
                       disabled={phase !== 'selecting'}
                       onClick={() => handleSelectOption(idx)}
-                      className={`flex w-full items-start gap-3.5 border px-4 py-3.5 text-left text-sm leading-snug ${stateStyle}`}
+                      className={`flex w-full items-start gap-2.5 sm:gap-3.5 rounded-xl border px-3 py-2.5 sm:px-4 sm:py-3.5 text-left text-[13.5px] sm:text-sm leading-snug ${stateStyle}`}
                     >
-                      <span className="keycap mt-0.5 shrink-0 font-mono tabular-nums">
+                      {/* Letter pill on mobile; keycap digit on desktop */}
+                      <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-[var(--glass-line)] bg-[var(--bg-canvas)]/55 font-mono text-[10.5px] font-medium text-[var(--text-secondary)] lg:hidden">
+                        {String.fromCharCode(65 + idx)}
+                      </span>
+                      <span className="keycap mt-0.5 hidden shrink-0 font-mono tabular-nums lg:inline-flex">
                         {idx + 1}
                       </span>
                       <span className="flex-1 pt-0.5">{opt}</span>
@@ -1284,7 +1509,7 @@ export function StudyView() {
                           {nextReviewBadge !== null && (
                             <span
                               title={nextReviewBadge.title}
-                              className={`tag-rect ${nextReviewBadge.tone}`}
+                              className={`tag-rect hidden sm:inline-flex ${nextReviewBadge.tone}`}
                             >
                               {nextReviewBadge.label}
                             </span>
@@ -1297,10 +1522,10 @@ export function StudyView() {
                       )}
                     </button>
 
-                    {/* Per-choice explanation directly beneath each choice when revealed */}
+                    {/* Per-choice explanation — rounded liquid bubble */}
                     {isRevealed && (optExplanation || showFallbackRationale) && (
                       <div
-                        className={`ml-10 border px-3 py-2 text-xs leading-relaxed ${
+                        className={`ml-7 sm:ml-10 rounded-xl border px-3 py-1.5 sm:py-2 text-[11.5px] sm:text-xs leading-snug sm:leading-relaxed ${
                           isCorrect
                             ? 'border-[var(--correct)]/40 bg-[var(--state-mastered-soft)] text-[var(--text-primary)]'
                             : 'border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]'
@@ -1315,9 +1540,9 @@ export function StudyView() {
             </div>
           )}
 
-          {/* Confirm bar while selecting (Enter locks in selection & triggers confidence popup if needed) */}
+          {/* Confirm bar while selecting — desktop only (dock center orb confirms on mobile) */}
           {phase === 'selecting' && !blindRecallActive && selectedIndex !== null && (
-            <div className="mt-5 flex items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-4">
+            <div className="hidden lg:flex mt-5 items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-4">
               <span className="text-xs text-[var(--text-muted)]">
                 Choice <span className="font-mono text-[var(--text-primary)]">{selectedIndex + 1}</span> selected
                 {answerSwitches > 0 && (
@@ -1328,7 +1553,7 @@ export function StudyView() {
                 type="button"
                 data-tour="study-confirm"
                 onClick={handleConfirmSelection}
-                className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm"
+                className="btn-primary inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm"
               >
                 Confirm answer
                 <kbd className="keycap ml-0.5 font-mono text-[10px]">Enter</kbd>
@@ -1336,14 +1561,14 @@ export function StudyView() {
             </div>
           )}
 
-          {/* Post-answer Feedback Footer */}
+          {/* Post-answer Feedback Footer — compact on mobile (dock owns Next & wrong actions) */}
           {phase === 'revealed' &&
             feedback &&
             feedback.questionKey === `${currentItem.questionId}:${draft.cursor}` && (
-            <div className="mt-6 space-y-4 border-t border-[var(--border-hairline)] pt-5">
+            <div className="mt-3 sm:mt-6 space-y-3 sm:space-y-4 border-t border-[var(--border-hairline)] pt-3 sm:pt-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div
-                  className={`inline-flex items-center gap-2 text-sm font-medium ${
+                  className={`inline-flex items-center gap-1.5 sm:gap-2 text-xs sm:text-sm font-medium ${
                     feedback.correct ? 'text-[var(--state-mastered)]' : 'text-[var(--state-due)]'
                   }`}
                 >
@@ -1364,7 +1589,7 @@ export function StudyView() {
                     </span>
                   )}
                   {feedback.switchedAnswer && (
-                    <span className="text-xs font-normal text-[var(--text-muted)]">
+                    <span className="hidden sm:inline text-xs font-normal text-[var(--text-muted)]">
                       · switched {feedback.answerSwitches || 1}×
                     </span>
                   )}
@@ -1377,7 +1602,7 @@ export function StudyView() {
                 </span>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="hidden lg:flex flex-wrap items-center justify-between gap-3 pt-1">
                 <div className="flex flex-wrap items-center gap-2">
                   {hasCitation ? (
                     <button
@@ -1406,35 +1631,7 @@ export function StudyView() {
                   <button
                     type="button"
                     data-tour="study-explain"
-                    onClick={() => {
-                      setAiExplainError(null);
-                      if (currentItem.questionId.startsWith('osmosis-demo-') && !aiExplainResult) {
-                        setAiExplainResult({
-                          explanation:
-                            currentItem.questionId === DEMO_Q_WRONG_ID
-                              ? 'Every option here was a playful trick! Osmosis never asks you to memorize arbitrary Greek constants. Instead, its scheduler adapts from your real recall speed, accuracy, and confidence—bringing missed items back sooner and spacing mastered ones further out.'
-                              : currentItem.questionId === DEMO_Q_TYPO_ID
-                              ? 'This question deliberately shipped with a typo ("panceake") and the wrong answer key so you can practice fixing your bank. Click Edit to spell it right and select "Press E".'
-                              : 'Correct answers expand the review interval using spaced repetition so you spend less time reviewing things you already know.',
-                          optionNotes:
-                            currentItem.questionId === DEMO_Q_WRONG_ID
-                              ? [
-                                  'α = 0.618 is the golden ratio, not an Osmosis penalty exponent.',
-                                  'β = 1.414 is √2 — unrelated to FSRS scheduling.',
-                                  'γ = 2.718 is Euler’s number e — not used as a lapse reset.',
-                                  'δ = 3.141 is π — included just to make this question unmistakably missable.',
-                                ]
-                              : [],
-                          balanceCredits: 0,
-                        });
-                      }
-                      setAskAiOpen(true);
-                      window.dispatchEvent(
-                        new CustomEvent('osmosis:demo-event', {
-                          detail: { type: 'explain-opened', questionId: currentItem.questionId },
-                        })
-                      );
-                    }}
+                    onClick={openExplainModal}
                     className="btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)]"
                   >
                     <Sparkles className="h-3.5 w-3.5 text-[var(--stripe-accent)]" />
@@ -1483,7 +1680,7 @@ export function StudyView() {
                   type="button"
                   data-tour="study-next"
                   onClick={handleNext}
-                  className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm"
+                  className="btn-primary inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm"
                 >
                   {draft.cursor + 1 >= draft.items.length && !(draft.timeboxed && sessionRemRef.current > 0)
                     ? 'View summary'
@@ -1494,15 +1691,15 @@ export function StudyView() {
             </div>
           )}
 
-          {/* Confidence Popup Overlay (fires AFTER Enter, BEFORE answer is revealed) */}
+          {/* Confidence Popup Overlay (fires AFTER Confirm, BEFORE answer is revealed) */}
           {phase === 'confidence' && (
             <div
               role="dialog"
               aria-modal="true"
               aria-label="Rate your confidence"
-              className="absolute inset-0 z-10 flex items-center justify-center bg-[var(--modal-scrim)] p-5"
+              className="absolute inset-0 z-10 flex items-center justify-center bg-[var(--modal-scrim)] backdrop-blur-[3px] p-4 sm:p-5"
             >
-              <div className="glass-overlay w-full max-w-sm p-6 text-center">
+              <div className="glass-overlay w-full max-w-sm rounded-2xl p-5 sm:p-6 text-center">
                 <p className="font-mono text-xs font-medium uppercase tracking-wider text-[var(--text-muted)]">
                   Before reveal · Choice {(selectedIndex ?? 0) + 1}
                 </p>
@@ -1519,9 +1716,9 @@ export function StudyView() {
                       key={c.id}
                       type="button"
                       onClick={() => handlePickConfidence(c.id)}
-                      className="btn-glass flex flex-col items-center gap-1.5 px-3 py-3.5 text-sm font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)]"
+                      className="btn-glass flex flex-col items-center gap-1.5 rounded-2xl px-3 py-3.5 text-sm font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)]"
                     >
-                      <kbd className="keycap font-mono text-[11px]">{c.key}</kbd>
+                      <kbd className="keycap hidden font-mono text-[11px] lg:inline-flex">{c.key}</kbd>
                       <span>{c.label}</span>
                     </button>
                   ))}
@@ -1531,7 +1728,7 @@ export function StudyView() {
                   onClick={() => setPhase('selecting')}
                   className="mt-4 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 >
-                  Change answer (<kbd className="font-mono">Esc</kbd>)
+                  Change answer <span className="hidden lg:inline">(<kbd className="font-mono">Esc</kbd>)</span>
                 </button>
               </div>
             </div>
@@ -1539,8 +1736,8 @@ export function StudyView() {
         </article>
       )}
 
-      {/* Minimal dynamic shortcut strip */}
-      <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)]">
+      {/* Minimal dynamic shortcut strip — desktop only */}
+      <div className="hidden lg:flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)]">
         {phase === 'selecting' && (
           <>
             {blindRecallActive ? (

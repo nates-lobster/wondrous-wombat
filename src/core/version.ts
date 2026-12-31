@@ -34,6 +34,8 @@ export interface OnboardingProfile {
   subject: string;
   examDate: string | null;
   questionFormat: 'both' | 'mcq' | 'frq';
+  enabledModes?: Array<'cards' | 'mcq' | 'frq'>;
+  accentColor?: string | null;
   passesToMaster: number;
   dailyPaceHint?: string;
   updatedAt: string;

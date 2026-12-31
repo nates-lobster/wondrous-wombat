@@ -14,6 +14,7 @@ import type {
 } from '../core/types';
 import { STRICTNESS_PRESETS, resolveEffectiveConfig } from '../core/engine';
 import { Modal } from './ui/Modal';
+import { LiquidSegmented, LiquidSwitch } from './ui/LiquidControls';
 
 interface ReviewConfigGuideModalProps {
   open: boolean;
@@ -183,7 +184,7 @@ export function ReviewConfigGuideModal({
                 type="button"
                 onClick={() => setStep(idx)}
                 aria-label={`Jump to ${label}`}
-                className={`h-1.5 w-6 transition-colors ${
+                className={`h-1.5 w-6 rounded-full transition-colors ${
                   idx === step
                     ? 'bg-[var(--accent)]'
                     : idx < step
@@ -231,8 +232,8 @@ export function ReviewConfigGuideModal({
                   key={item.id}
                   type="button"
                   onClick={() => handlePickPreset(item.id as StrictnessPresetId)}
-                  className={`flex flex-col justify-between p-4 text-left transition-colors ${
-                    selected ? 'tactile-thumb-accent' : 'glass-interactive'
+                  className={`flex flex-col justify-between rounded-xl p-4 text-left transition-colors ${
+                    selected ? 'tactile-thumb-accent rounded-xl' : 'glass-interactive rounded-xl'
                   }`}
                 >
                   <div>
@@ -265,7 +266,7 @@ export function ReviewConfigGuideModal({
             </p>
           </div>
 
-          <div className="border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-5 space-y-4 shadow-[var(--tactile-shadow-sm)]">
+          <div className="rounded-xl border border-[var(--glass-line)] bg-[var(--bg-elevated)]/75 p-5 space-y-4 shadow-[var(--tactile-shadow-sm)]">
             <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
               <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
                 <Timer className="h-3.5 w-3.5" />
@@ -335,28 +336,19 @@ export function ReviewConfigGuideModal({
             <div className="text-xs font-medium text-[var(--text-secondary)]">
               Or pick a starting pace directly
             </div>
-            <div className="tactile-track grid grid-cols-2 gap-1 p-1 sm:grid-cols-4">
-              {[
-                { label: 'Careful', value: 160, hint: '160 WPM' },
-                { label: 'Average', value: 220, hint: '220 WPM' },
-                { label: 'Brisk', value: 280, hint: '280 WPM' },
-                { label: 'Fast', value: 350, hint: '350 WPM' },
-              ].map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => setBaselineWpm(opt.value)}
-                  className={`px-2 py-2 text-center transition-colors ${
-                    baselineWpm === opt.value
-                      ? 'tactile-thumb-accent'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <div className="text-xs font-medium">{opt.label}</div>
-                  <div className="font-mono text-[10px] tabular-nums opacity-80">{opt.hint}</div>
-                </button>
-              ))}
-            </div>
+            <LiquidSegmented<number>
+              ariaLabel="Starting reading pace"
+              fullWidth
+              tone="accent"
+              value={baselineWpm}
+              onChange={setBaselineWpm}
+              options={[
+                { value: 160, label: 'Careful', hint: <span className="font-mono tabular-nums">160 WPM</span> },
+                { value: 220, label: 'Average', hint: <span className="font-mono tabular-nums">220 WPM</span> },
+                { value: 280, label: 'Brisk', hint: <span className="font-mono tabular-nums">280 WPM</span> },
+                { value: 350, label: 'Fast', hint: <span className="font-mono tabular-nums">350 WPM</span> },
+              ]}
+            />
           </div>
         </div>
       )}
@@ -371,29 +363,19 @@ export function ReviewConfigGuideModal({
             <p className="text-xs leading-relaxed text-[var(--text-muted)]">
               Target recall sets the odds that you still remember an item right when it returns. Higher values bring cards back sooner and create more daily reviews.
             </p>
-            <div className="tactile-track grid grid-cols-2 gap-1 p-1 sm:grid-cols-4">
-              {[
-                { label: 'Relaxed', value: 80, note: 'Lightest load' },
-                { label: 'Balanced', value: 88, note: 'Recommended' },
-                { label: 'Exam-ready', value: 93, note: 'Tighter gaps' },
-                { label: 'Intensive', value: 96, note: 'Frequent drills' },
-              ].map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => setTargetRetention(opt.value)}
-                  className={`px-2 py-2.5 text-center transition-colors ${
-                    targetRetention === opt.value
-                      ? 'tactile-thumb-accent'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <div className="font-mono text-xs font-semibold tabular-nums">{opt.value}%</div>
-                  <div className="text-[11px] font-medium">{opt.label}</div>
-                  <div className="text-[10px] opacity-75">{opt.note}</div>
-                </button>
-              ))}
-            </div>
+            <LiquidSegmented<number>
+              ariaLabel="Target recall"
+              fullWidth
+              tone="accent"
+              value={targetRetention}
+              onChange={setTargetRetention}
+              options={[
+                { value: 80, label: <span className="font-mono tabular-nums">80%</span>, hint: 'Relaxed' },
+                { value: 88, label: <span className="font-mono tabular-nums">88%</span>, hint: 'Balanced' },
+                { value: 93, label: <span className="font-mono tabular-nums">93%</span>, hint: 'Exam-ready' },
+                { value: 96, label: <span className="font-mono tabular-nums">96%</span>, hint: 'Intensive' },
+              ]}
+            />
           </div>
 
           <div className="space-y-2">
@@ -403,189 +385,123 @@ export function ReviewConfigGuideModal({
             <p className="text-xs text-[var(--text-muted)]">
               More passes prevents lucky guesses from hiding weak spots.
             </p>
-            <div className="tactile-track grid grid-cols-4 gap-1 p-1">
-              {[
+            <LiquidSegmented<number>
+              ariaLabel="Passes to master"
+              fullWidth
+              tone="accent"
+              value={passesToMaster}
+              onChange={setPassesToMaster}
+              options={[
                 { value: 1, label: '1 pass', hint: 'Fast' },
                 { value: 2, label: '2 passes', hint: 'Balanced' },
                 { value: 3, label: '3 passes', hint: 'Strict' },
                 { value: 4, label: '4 passes', hint: 'Thorough' },
-              ].map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => setPassesToMaster(opt.value)}
-                  className={`px-2 py-2 text-center transition-colors ${
-                    passesToMaster === opt.value
-                      ? 'tactile-thumb-accent'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <div className="text-xs font-medium">{opt.label}</div>
-                  <div className="text-[10px] opacity-75">{opt.hint}</div>
-                </button>
-              ))}
-            </div>
+              ]}
+            />
           </div>
 
           <div className="space-y-2">
             <div className="text-sm font-semibold text-[var(--text-primary)]">
               When should Osmosis flag a stubborn miss ("leech")?
             </div>
-            <div className="tactile-track grid grid-cols-3 gap-1 p-1">
-              {[
+            <LiquidSegmented<number>
+              ariaLabel="Leech threshold"
+              fullWidth
+              tone="accent"
+              value={leechThreshold}
+              onChange={setLeechThreshold}
+              options={[
                 { value: 3, label: '3 misses', hint: 'Flag early' },
                 { value: 4, label: '4 misses', hint: 'Default' },
                 { value: 6, label: '6 misses', hint: 'Relaxed' },
-              ].map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => setLeechThreshold(opt.value)}
-                  className={`px-2 py-2 text-center transition-colors ${
-                    leechThreshold === opt.value
-                      ? 'tactile-thumb-accent'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <div className="text-xs font-medium">{opt.label}</div>
-                  <div className="text-[10px] opacity-75">{opt.hint}</div>
-                </button>
-              ))}
-            </div>
+              ]}
+            />
           </div>
         </div>
       )}
 
       {/* STEP 4: Session aids & flow */}
       {step === 3 && (
-        <div className="divide-y divide-[var(--border-hairline)] border border-[var(--border-base)] bg-[var(--bg-surface)]">
+        <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--glass-line)] bg-[var(--bg-canvas)]/35">
           {[
             {
               title: 'Default run length',
               desc: 'Questions queued when you click Start.',
               control: (
-                <div className="tactile-track inline-flex p-0.5 gap-0.5">
-                  {([10, 20, 30, 'all'] as RunCountOption[]).map((v) => (
-                    <button
-                      key={String(v)}
-                      type="button"
-                      onClick={() => setDefaultCount(v)}
-                      className={`px-2.5 py-1 text-xs font-mono tabular-nums ${
-                        defaultCount === v ? 'tactile-thumb-accent' : 'text-[var(--text-secondary)]'
-                      }`}
-                    >
-                      {v === 'all' ? 'All' : v}
-                    </button>
-                  ))}
-                </div>
+                <LiquidSegmented<RunCountOption>
+                  ariaLabel="Default run length"
+                  circular
+                  size="sm"
+                  tone="accent"
+                  value={defaultCount}
+                  onChange={setDefaultCount}
+                  options={([10, 20, 30, 'all'] as RunCountOption[]).map((v) => ({
+                    value: v,
+                    label: <span className="font-mono tabular-nums">{v === 'all' ? 'All' : v}</span>,
+                  }))}
+                />
               ),
             },
             {
               title: 'Confidence rating',
               desc: 'Ask "Guess / Unsure / Sure" right before revealing.',
               control: (
-                <div className="tactile-track inline-flex p-0.5 gap-0.5">
-                  {[false, true].map((val) => (
-                    <button
-                      key={String(val)}
-                      type="button"
-                      onClick={() => setConfidenceEnabled(val)}
-                      className={`px-3 py-1 text-xs font-medium ${
-                        confidenceEnabled === val
-                          ? 'tactile-thumb-accent'
-                          : 'text-[var(--text-secondary)]'
-                      }`}
-                    >
-                      {val ? 'On' : 'Off'}
-                    </button>
-                  ))}
-                </div>
+                <LiquidSwitch
+                  checked={confidenceEnabled}
+                  onChange={setConfidenceEnabled}
+                  ariaLabel="Confidence rating"
+                />
               ),
             },
             {
               title: 'Blind Recall by default',
               desc: 'Hide choices until you try recalling the answer yourself.',
               control: (
-                <div className="tactile-track inline-flex p-0.5 gap-0.5">
-                  {[false, true].map((val) => (
-                    <button
-                      key={String(val)}
-                      type="button"
-                      onClick={() => setBlindRecallDefault(val)}
-                      className={`px-3 py-1 text-xs font-medium ${
-                        blindRecallDefault === val
-                          ? 'tactile-thumb-accent'
-                          : 'text-[var(--text-secondary)]'
-                      }`}
-                    >
-                      {val ? 'On' : 'Off'}
-                    </button>
-                  ))}
-                </div>
+                <LiquidSwitch
+                  checked={blindRecallDefault}
+                  onChange={setBlindRecallDefault}
+                  ariaLabel="Blind Recall by default"
+                />
               ),
             },
             {
               title: 'Shuffle answer options',
               desc: 'Prevents memorizing option letters instead of concepts.',
               control: (
-                <div className="tactile-track inline-flex p-0.5 gap-0.5">
-                  {[false, true].map((val) => (
-                    <button
-                      key={String(val)}
-                      type="button"
-                      onClick={() => setShuffleOptions(val)}
-                      className={`px-3 py-1 text-xs font-medium ${
-                        shuffleOptions === val
-                          ? 'tactile-thumb-accent'
-                          : 'text-[var(--text-secondary)]'
-                      }`}
-                    >
-                      {val ? 'On' : 'Off'}
-                    </button>
-                  ))}
-                </div>
+                <LiquidSwitch
+                  checked={shuffleOptions}
+                  onChange={setShuffleOptions}
+                  ariaLabel="Shuffle answer options"
+                />
               ),
             },
             {
               title: 'Rotate question variants',
               desc: 'Swap in alternate phrasings when a question returns.',
               control: (
-                <div className="tactile-track inline-flex p-0.5 gap-0.5">
-                  {[false, true].map((val) => (
-                    <button
-                      key={String(val)}
-                      type="button"
-                      onClick={() => setRotateVariants(val)}
-                      className={`px-3 py-1 text-xs font-medium ${
-                        rotateVariants === val
-                          ? 'tactile-thumb-accent'
-                          : 'text-[var(--text-secondary)]'
-                      }`}
-                    >
-                      {val ? 'On' : 'Off'}
-                    </button>
-                  ))}
-                </div>
+                <LiquidSwitch
+                  checked={rotateVariants}
+                  onChange={setRotateVariants}
+                  ariaLabel="Rotate question variants"
+                />
               ),
             },
             {
               title: 'Known-question mix',
               desc: 'Share of already-mastered items sprinkled into Smart mix.',
               control: (
-                <div className="tactile-track inline-flex p-0.5 gap-0.5">
-                  {[0, 10, 20, 35].map((v) => (
-                    <button
-                      key={v}
-                      type="button"
-                      onClick={() => setKnownMixPct(v)}
-                      className={`px-2 py-1 text-xs font-mono tabular-nums ${
-                        knownMixPct === v ? 'tactile-thumb-accent' : 'text-[var(--text-secondary)]'
-                      }`}
-                    >
-                      {v}%
-                    </button>
-                  ))}
-                </div>
+                <LiquidSegmented<number>
+                  ariaLabel="Known-question mix"
+                  circular
+                  size="sm"
+                  tone="accent"
+                  value={knownMixPct}
+                  onChange={setKnownMixPct}
+                  options={[0, 10, 20, 35].map((v) => ({
+                    value: v,
+                    label: <span className="font-mono tabular-nums">{v}%</span>,
+                  }))}
+                />
               ),
             },
           ].map((row) => (
@@ -606,7 +522,7 @@ export function ReviewConfigGuideModal({
       {/* STEP 5: Exam date & summary */}
       {step === 4 && (
         <div className="space-y-5">
-          <div className="flex flex-col gap-2.5 border border-[var(--border-base)] bg-[var(--bg-surface)] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-col gap-2.5 rounded-xl border border-[var(--glass-line)] bg-[var(--bg-canvas)]/35 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <div className="text-xs font-medium text-[var(--text-primary)]">
                 Target exam date (optional)
@@ -634,7 +550,7 @@ export function ReviewConfigGuideModal({
             </div>
           </div>
 
-          <div className="border border-[var(--border-base)] bg-[var(--bg-elevated)] p-4 space-y-3">
+          <div className="rounded-xl border border-[var(--glass-line)] bg-[var(--bg-elevated)]/75 p-4 space-y-3">
             <div className="text-xs font-semibold text-[var(--text-primary)]">
               Summary to apply
             </div>

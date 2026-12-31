@@ -6,10 +6,8 @@ import {
   Copy,
   Download,
   Link2,
-  Minus,
   Monitor,
   Moon,
-  Plus,
   RefreshCw,
   SlidersHorizontal,
   Sun,
@@ -26,7 +24,13 @@ import type {
   ThemeMode,
   Workspace,
 } from '../core/types';
-import { RUN_COUNT_OPTIONS, STRICTNESS_PRESETS, resolveEffectiveConfig } from '../core/engine';
+import {
+  RUN_COUNT_OPTIONS,
+  STRICTNESS_PRESETS,
+  getEnabledModes,
+  modesToSettingsPatch,
+  resolveEffectiveConfig,
+} from '../core/engine';
 import { ACCENT_PRESETS } from '../core/contrast';
 import { FLASHCARD_AUTHORING_SCHEMA, QUESTION_AUTHORING_SCHEMA } from '../core/seed';
 import {
@@ -50,6 +54,8 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { useToast } from './ui/ToastProvider';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { ReviewConfigGuideModal } from './ReviewConfigGuideModal';
+import { ColorSwatchRow, StudyModeChecklist } from './ui/WorkspaceFormModal';
+import { LiquidSegmented, LiquidSlider, LiquidSwitch } from './ui/LiquidControls';
 
 export function SettingsView() {
   const {
@@ -224,30 +230,19 @@ export function SettingsView() {
           </p>
         </div>
 
-        <div className="tactile-track grid grid-cols-3 gap-1 p-1 max-w-sm" role="group" aria-label="Appearance theme">
-          {([
-            { id: 'dark', label: 'Dark', Icon: Moon },
-            { id: 'light', label: 'Light', Icon: Sun },
-            { id: 'system', label: 'System', Icon: Monitor },
-          ] as Array<{ id: ThemeMode; label: string; Icon: React.ComponentType<{ className?: string }> }>).map(
-            ({ id, label, Icon }) => (
-              <button
-                key={id}
-                type="button"
-                aria-pressed={themeMode === id}
-                onClick={() => setThemeMode(id)}
-                className={`flex items-center justify-center gap-1.5 py-2 text-sm font-medium transition-colors ${
-                  themeMode === id
-                    ? 'tactile-thumb-accent'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Icon className="h-4 w-4" />
-                {label}
-              </button>
-            )
-          )}
-        </div>
+        <LiquidSegmented<ThemeMode>
+          ariaLabel="Appearance theme"
+          fullWidth
+          size="md"
+          value={themeMode}
+          onChange={setThemeMode}
+          className="max-w-sm"
+          options={[
+            { value: 'dark', label: <span className="inline-flex items-center gap-1.5"><Moon className="h-3.5 w-3.5" />Dark</span> },
+            { value: 'light', label: <span className="inline-flex items-center gap-1.5"><Sun className="h-3.5 w-3.5" />Light</span> },
+            { value: 'system', label: <span className="inline-flex items-center gap-1.5"><Monitor className="h-3.5 w-3.5" />System</span> },
+          ]}
+        />
 
         <div className="space-y-2.5 border-t border-[var(--border-hairline)] pt-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -265,23 +260,23 @@ export function SettingsView() {
                   type="button"
                   onClick={() => setAccentColor(p.hex)}
                   aria-pressed={active}
-                  className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium transition-colors ${
-                    active ? 'tactile-thumb-accent' : 'btn-glass text-[var(--text-secondary)]'
+                  className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${
+                    active ? 'liquid-thumb-accent rounded-full' : 'btn-glass rounded-full text-[var(--text-secondary)]'
                   }`}
                 >
-                  <span className="h-3 w-3 shrink-0 border border-[var(--border-strong)]" style={{ backgroundColor: p.hex }} />
+                  <span className="h-3 w-3 shrink-0 rounded-full border border-[var(--border-strong)]" style={{ backgroundColor: p.hex }} />
                   {p.label}
                 </button>
               );
             })}
-            <label className="btn-glass inline-flex cursor-pointer items-center gap-2 px-2.5 py-1 text-xs text-[var(--text-secondary)]">
+            <label className="btn-glass inline-flex cursor-pointer items-center gap-2 rounded-full px-3 py-1 text-xs text-[var(--text-secondary)]">
               Custom
               <input
                 type="color"
                 value={accentColor}
                 onChange={(e) => setAccentColor(e.target.value)}
                 aria-label="Custom accent color"
-                className="h-5 w-7 cursor-pointer border-0 bg-transparent p-0"
+                className="h-5 w-5 cursor-pointer rounded-full border-0 bg-transparent p-0"
               />
             </label>
           </div>
@@ -329,9 +324,9 @@ export function SettingsView() {
                   leechThresholdOverride: null,
                 })
               }
-              className={`p-3.5 text-left transition-colors ${
+              className={`rounded-xl p-3.5 text-left transition-colors ${
                 settings.strictnessPreset === preset.id
-                  ? 'tactile-thumb-accent'
+                  ? 'tactile-thumb-accent rounded-xl'
                   : 'glass-interactive'
               }`}
             >
@@ -346,7 +341,7 @@ export function SettingsView() {
         </div>
 
         {/* Unified numeric & schedule rows */}
-        <div className="divide-y divide-[var(--border-hairline)] border border-[var(--border-base)] bg-[var(--bg-canvas)]/35">
+        <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--glass-line)] bg-[var(--bg-canvas)]/35">
           {/* Default run length */}
           <div className="flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0">
@@ -355,25 +350,22 @@ export function SettingsView() {
                 Number of questions pre-selected when starting a study session.
               </div>
             </div>
-            <div className="tactile-track inline-flex shrink-0 flex-wrap gap-0.5 p-0.5">
-              {RUN_COUNT_OPTIONS.map((opt) => (
-                <button
-                  key={String(opt.value)}
-                  type="button"
-                  aria-pressed={settings.defaultCount === opt.value}
-                  onClick={() =>
-                    updateWorkspaceSettings({ defaultCount: opt.value as RunCountOption })
-                  }
-                  className={`px-2.5 py-1 text-xs font-mono tabular-nums transition-colors ${
-                    settings.defaultCount === opt.value
-                      ? 'tactile-thumb-accent'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  {opt.value === 'all' ? 'All' : opt.value}
-                </button>
-              ))}
-            </div>
+            <LiquidSegmented<RunCountOption>
+              ariaLabel="Default run length"
+              circular
+              size="sm"
+              tone="accent"
+              value={settings.defaultCount}
+              onChange={(val) => updateWorkspaceSettings({ defaultCount: val })}
+              options={RUN_COUNT_OPTIONS.map((opt) => ({
+                value: opt.value as RunCountOption,
+                label: (
+                  <span className="font-mono tabular-nums">
+                    {opt.value === 'all' ? 'All' : opt.value}
+                  </span>
+                ),
+              }))}
+            />
           </div>
 
           {/* Target recall */}
@@ -384,37 +376,19 @@ export function SettingsView() {
                 Higher values schedule reviews sooner (70%–98%).
               </div>
             </div>
-            <div className="tactile-track inline-flex shrink-0 items-center p-0.5">
-              <button
-                type="button"
-                aria-label="Decrease target recall"
-                onClick={() =>
-                  updateWorkspaceSettings({
-                    targetRetentionOverride:
-                      Math.max(70, Math.round(effectiveConfig.targetRetention * 100) - 2) / 100,
-                  })
-                }
-                className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <Minus className="h-3.5 w-3.5" />
-              </button>
-              <span className="min-w-[60px] text-center font-mono text-xs font-semibold tabular-nums text-[var(--text-primary)]">
-                {Math.round(effectiveConfig.targetRetention * 100)}%
-              </span>
-              <button
-                type="button"
-                aria-label="Increase target recall"
-                onClick={() =>
-                  updateWorkspaceSettings({
-                    targetRetentionOverride:
-                      Math.min(98, Math.round(effectiveConfig.targetRetention * 100) + 2) / 100,
-                  })
-                }
-                className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <Plus className="h-3.5 w-3.5" />
-              </button>
-            </div>
+            <LiquidSlider
+              ariaLabel="Target recall"
+              min={70}
+              max={98}
+              step={2}
+              value={Math.round(effectiveConfig.targetRetention * 100)}
+              formatValue={(v) => `${v}%`}
+              onChange={(v) =>
+                updateWorkspaceSettings({
+                  targetRetentionOverride: v / 100,
+                })
+              }
+            />
           </div>
 
           {/* Known-question mix */}
@@ -425,31 +399,15 @@ export function SettingsView() {
                 Share of mastered questions mixed into Recommended runs (0%–50%).
               </div>
             </div>
-            <div className="tactile-track inline-flex shrink-0 items-center p-0.5">
-              <button
-                type="button"
-                aria-label="Decrease known-question mix"
-                onClick={() =>
-                  updateWorkspaceSettings({ knownMixPct: Math.max(0, settings.knownMixPct - 5) })
-                }
-                className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <Minus className="h-3.5 w-3.5" />
-              </button>
-              <span className="min-w-[60px] text-center font-mono text-xs font-semibold tabular-nums text-[var(--text-primary)]">
-                {settings.knownMixPct}%
-              </span>
-              <button
-                type="button"
-                aria-label="Increase known-question mix"
-                onClick={() =>
-                  updateWorkspaceSettings({ knownMixPct: Math.min(50, settings.knownMixPct + 5) })
-                }
-                className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <Plus className="h-3.5 w-3.5" />
-              </button>
-            </div>
+            <LiquidSlider
+              ariaLabel="Known-question mix"
+              min={0}
+              max={50}
+              step={5}
+              value={settings.knownMixPct}
+              formatValue={(v) => `${v}%`}
+              onChange={(v) => updateWorkspaceSettings({ knownMixPct: v })}
+            />
           </div>
 
           {/* Passes required to master */}
@@ -460,35 +418,16 @@ export function SettingsView() {
                 Successful reviews required before an item becomes Mastered.
               </div>
             </div>
-            <div className="tactile-track inline-flex shrink-0 items-center p-0.5">
-              <button
-                type="button"
-                aria-label="Decrease passes to master"
-                onClick={() =>
-                  updateWorkspaceSettings({
-                    passesToMasterOverride: Math.max(1, effectiveConfig.passesToMaster - 1),
-                  })
-                }
-                className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <Minus className="h-3.5 w-3.5" />
-              </button>
-              <span className="min-w-[60px] text-center font-mono text-xs font-semibold tabular-nums text-[var(--text-primary)]">
-                {effectiveConfig.passesToMaster}
-              </span>
-              <button
-                type="button"
-                aria-label="Increase passes to master"
-                onClick={() =>
-                  updateWorkspaceSettings({
-                    passesToMasterOverride: Math.min(5, effectiveConfig.passesToMaster + 1),
-                  })
-                }
-                className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <Plus className="h-3.5 w-3.5" />
-              </button>
-            </div>
+            <LiquidSlider
+              ariaLabel="Passes to master"
+              min={1}
+              max={5}
+              step={1}
+              showTicks
+              value={effectiveConfig.passesToMaster}
+              formatValue={(v) => `${v}×`}
+              onChange={(v) => updateWorkspaceSettings({ passesToMasterOverride: v })}
+            />
           </div>
 
           {/* Leech threshold */}
@@ -499,35 +438,15 @@ export function SettingsView() {
                 Misses before Osmosis flags a question for extra attention.
               </div>
             </div>
-            <div className="tactile-track inline-flex shrink-0 items-center p-0.5">
-              <button
-                type="button"
-                aria-label="Decrease leech threshold"
-                onClick={() =>
-                  updateWorkspaceSettings({
-                    leechThresholdOverride: Math.max(2, effectiveConfig.leechThreshold - 1),
-                  })
-                }
-                className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <Minus className="h-3.5 w-3.5" />
-              </button>
-              <span className="min-w-[60px] text-center font-mono text-xs font-semibold tabular-nums text-[var(--text-primary)]">
-                {effectiveConfig.leechThreshold}
-              </span>
-              <button
-                type="button"
-                aria-label="Increase leech threshold"
-                onClick={() =>
-                  updateWorkspaceSettings({
-                    leechThresholdOverride: Math.min(10, effectiveConfig.leechThreshold + 1),
-                  })
-                }
-                className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <Plus className="h-3.5 w-3.5" />
-              </button>
-            </div>
+            <LiquidSlider
+              ariaLabel="Frequently missed threshold"
+              min={2}
+              max={10}
+              step={1}
+              value={effectiveConfig.leechThreshold}
+              formatValue={(v) => `${v} miss${v === 1 ? '' : 'es'}`}
+              onChange={(v) => updateWorkspaceSettings({ leechThresholdOverride: v })}
+            />
           </div>
 
           {/* Idle auto-pause */}
@@ -538,35 +457,15 @@ export function SettingsView() {
                 Pause the session timer automatically after inactivity.
               </div>
             </div>
-            <div className="tactile-track inline-flex shrink-0 items-center p-0.5">
-              <button
-                type="button"
-                aria-label="Decrease idle auto-pause"
-                onClick={() =>
-                  updateWorkspaceSettings({
-                    idleTimeoutSec: Math.max(30, settings.idleTimeoutSec - 15),
-                  })
-                }
-                className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <Minus className="h-3.5 w-3.5" />
-              </button>
-              <span className="min-w-[60px] text-center font-mono text-xs font-semibold tabular-nums text-[var(--text-primary)]">
-                {settings.idleTimeoutSec}s
-              </span>
-              <button
-                type="button"
-                aria-label="Increase idle auto-pause"
-                onClick={() =>
-                  updateWorkspaceSettings({
-                    idleTimeoutSec: Math.min(600, settings.idleTimeoutSec + 15),
-                  })
-                }
-                className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <Plus className="h-3.5 w-3.5" />
-              </button>
-            </div>
+            <LiquidSlider
+              ariaLabel="Idle auto-pause"
+              min={30}
+              max={600}
+              step={15}
+              value={settings.idleTimeoutSec}
+              formatValue={(v) => `${v}s`}
+              onChange={(v) => updateWorkspaceSettings({ idleTimeoutSec: v })}
+            />
           </div>
 
           {/* Reading speed baseline */}
@@ -584,35 +483,15 @@ export function SettingsView() {
                 </button>
               </div>
             </div>
-            <div className="tactile-track inline-flex shrink-0 items-center p-0.5">
-              <button
-                type="button"
-                aria-label="Decrease reading speed"
-                onClick={() =>
-                  updateWorkspaceSettings({
-                    baselineWpm: Math.max(80, (settings.baselineWpm ?? 220) - 10),
-                  })
-                }
-                className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <Minus className="h-3.5 w-3.5" />
-              </button>
-              <span className="min-w-[72px] text-center font-mono text-xs font-semibold tabular-nums text-[var(--text-primary)]">
-                {settings.baselineWpm ?? 220} wpm
-              </span>
-              <button
-                type="button"
-                aria-label="Increase reading speed"
-                onClick={() =>
-                  updateWorkspaceSettings({
-                    baselineWpm: Math.min(500, (settings.baselineWpm ?? 220) + 10),
-                  })
-                }
-                className="inline-flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <Plus className="h-3.5 w-3.5" />
-              </button>
-            </div>
+            <LiquidSlider
+              ariaLabel="Reading speed baseline"
+              min={80}
+              max={500}
+              step={10}
+              value={settings.baselineWpm ?? 220}
+              formatValue={(v) => `${v} wpm`}
+              onChange={(v) => updateWorkspaceSettings({ baselineWpm: v })}
+            />
           </div>
 
           {/* Target exam date */}
@@ -648,6 +527,36 @@ export function SettingsView() {
             </div>
           </div>
 
+          {/* Opinionated workspace study modes checklist + per-workspace accent color */}
+          <div className="space-y-2.5 px-4 py-3.5">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <div className="text-xs font-medium text-[var(--text-primary)]">Study modes</div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  Keep only what this workspace uses.
+                </div>
+              </div>
+            </div>
+            <StudyModeChecklist
+              compact
+              selected={getEnabledModes(settings)}
+              onChange={(next) => updateWorkspaceSettings(modesToSettingsPatch(next))}
+            />
+          </div>
+
+          <div className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <div className="text-xs font-medium text-[var(--text-primary)]">Workspace accent color</div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                Optional override for this workspace only.
+              </div>
+            </div>
+            <ColorSwatchRow
+              value={settings.accentColor ?? null}
+              onChange={(hex) => updateWorkspaceSettings({ accentColor: hex })}
+            />
+          </div>
+
           {/* Uniform On/Off behavior rows */}
           {(
             [
@@ -673,13 +582,6 @@ export function SettingsView() {
                 onChange: (v: boolean) => updateWorkspaceSettings({ blindRecallDefault: v }),
               },
               {
-                key: 'frqEnabled',
-                label: 'Free Response',
-                desc: 'Show Free Response in Overview and navigation.',
-                value: settings.frqEnabled !== false,
-                onChange: (v: boolean) => updateWorkspaceSettings({ frqEnabled: v }),
-              },
-              {
                 key: 'shuffleOptions',
                 label: 'Shuffle answer options',
                 desc: 'Randomize choice order on every attempt.',
@@ -703,36 +605,11 @@ export function SettingsView() {
                 <div className="text-xs font-medium text-[var(--text-primary)]">{toggle.label}</div>
                 <div className="text-[11px] text-[var(--text-muted)]">{toggle.desc}</div>
               </div>
-              <div
-                className="tactile-track inline-flex shrink-0 gap-0.5 p-0.5"
-                role="group"
-                aria-label={toggle.label}
-              >
-                <button
-                  type="button"
-                  aria-pressed={!toggle.value}
-                  onClick={() => toggle.onChange(false)}
-                  className={`px-3 py-1 text-xs font-medium transition-colors ${
-                    !toggle.value
-                      ? 'tactile-thumb-accent'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  Off
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={toggle.value}
-                  onClick={() => toggle.onChange(true)}
-                  className={`px-3 py-1 text-xs font-medium transition-colors ${
-                    toggle.value
-                      ? 'tactile-thumb-accent'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  On
-                </button>
-              </div>
+              <LiquidSwitch
+                checked={toggle.value}
+                onChange={toggle.onChange}
+                ariaLabel={toggle.label}
+              />
             </div>
           ))}
         </div>
@@ -914,7 +791,7 @@ export function SettingsView() {
                         void navigator.clipboard.writeText(url).catch(() => {});
                         pushToast('Share URL copied', 'success');
                       }}
-                      className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                       aria-label="Copy link"
                     >
                       <Copy className="h-3.5 w-3.5" />
@@ -922,7 +799,7 @@ export function SettingsView() {
                     <button
                       type="button"
                       onClick={() => setRevokeTarget(s.token)}
-                      className="rounded p-1.5 text-[var(--text-muted)] hover:bg-[var(--state-due-soft)] hover:text-[var(--state-due)]"
+                      className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--state-due-soft)] hover:text-[var(--state-due)]"
                       aria-label="Revoke link"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -1242,19 +1119,18 @@ export function SettingsView() {
               {APP_RELEASE_CHANNEL} build. View release notes, replay walkthroughs, or send feedback inside the Changelog modal.
             </p>
           </div>
-          <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)] shrink-0">
-            <input
-              type="checkbox"
+          <div className="inline-flex items-center gap-2.5 text-xs text-[var(--text-secondary)] shrink-0">
+            <span>Show version number in sidebar</span>
+            <LiquidSwitch
               checked={!hideVersion}
-              onChange={(e) => {
-                const nextHidden = !e.target.checked;
+              onChange={(checked) => {
+                const nextHidden = !checked;
                 setHideVersion(nextHidden);
                 writeHideVersion(nextHidden);
               }}
-              className="h-4 w-4 accent-[var(--stripe-accent)]"
+              ariaLabel="Show version number in sidebar"
             />
-            Show version number in sidebar
-          </label>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-hairline)] pt-4">

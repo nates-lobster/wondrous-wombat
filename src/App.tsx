@@ -6,6 +6,7 @@ import { OsmosisProvider, useOsmosis } from './context/OsmosisContext';
 import { api } from './core/storage';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
+import { MobileDock } from './components/MobileDock';
 import { DashboardView } from './components/DashboardView';
 import { StudyView } from './components/StudyView';
 import { FrqSynthesisView } from './components/FrqSynthesisView';
@@ -27,6 +28,9 @@ import { CalendarWidget } from './components/ui/CalendarWidget';
 import { BetaFeedbackWidget } from './components/BetaFeedbackWidget';
 import { WelcomeTour } from './components/WelcomeTour';
 import { OfflineSyncIndicator } from './components/OfflineSyncIndicator';
+import { ConfirmDialog } from './components/ui/ConfirmDialog';
+import { PWAInstallPromptModal } from './components/PWAInstallPromptModal';
+import { ConfettiBurst } from './components/ui/ConfettiBurst';
 import { initPWA } from './core/pwa';
 
 function OsmosisShell() {
@@ -39,9 +43,11 @@ function OsmosisShell() {
     activeWorkspace,
     refreshAccount,
     openAuthModal,
+    pendingLeaveView,
+    confirmLeaveSession,
+    cancelLeaveSession,
   } = useOsmosis();
   const { pushToast } = useToast();
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Hash-route auth confirmation flows (#/reset-password/:token & #/verify-email/:token)
   const [resetToken, setResetToken] = useState<string | null>(null);
@@ -130,11 +136,11 @@ function OsmosisShell() {
 
   return (
     <div className="flex min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      <Sidebar mobileOpen={mobileMenuOpen} onCloseMobile={() => setMobileMenuOpen(false)} />
+      <Sidebar mobileOpen={false} onCloseMobile={() => {}} />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <TopBar onOpenMenu={() => setMobileMenuOpen(true)} />
-        <main className="flex-1">
+        <TopBar />
+        <main className="flex-1 pt-[env(safe-area-inset-top)] pb-28 lg:pt-0 lg:pb-0">
           {view === 'dashboard' && <DashboardView />}
           {view === 'study' && <StudyView />}
           {view === 'frq' && <FrqSynthesisView />}
@@ -209,6 +215,19 @@ function OsmosisShell() {
       <BetaFeedbackWidget />
       <WelcomeTour />
       <OfflineSyncIndicator />
+      <PWAInstallPromptModal />
+      <ConfettiBurst />
+      <ConfirmDialog
+        open={Boolean(pendingLeaveView)}
+        title="Leave study session?"
+        message="Are you sure you want to leave? Your in-progress session will be discarded."
+        confirmLabel="Leave & discard"
+        cancelLabel="Stay"
+        destructive
+        onConfirm={confirmLeaveSession}
+        onCancel={cancelLeaveSession}
+      />
+      <MobileDock />
     </div>
   );
 }

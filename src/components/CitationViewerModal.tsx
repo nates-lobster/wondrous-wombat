@@ -189,19 +189,19 @@ export function CitationViewerModal() {
               </div>
 
               {fullPdfMode ? (
-                <div className="overflow-auto border border-[var(--border-base)] bg-black/30 p-3 text-center">
+                <div className="overflow-auto rounded-2xl border border-[var(--border-base)] bg-black/30 p-3 text-center">
                   {pdfError ? (
                     <div className="py-8 text-sm text-[var(--state-due)]">{pdfError}</div>
                   ) : (
-                    <canvas ref={canvasRef} className="mx-auto max-w-full shadow" />
+                    <canvas ref={canvasRef} className="mx-auto max-w-full rounded-xl shadow" />
                   )}
                 </div>
               ) : (
                 <div className="space-y-4">
                   {/* Fast cached server-side WebP page with normalized bounding-box highlight */}
                   {data.webpUrl && (
-                    <div className="overflow-auto border border-[var(--border-base)] bg-black/20 p-2">
-                      <div className="relative mx-auto w-fit max-w-full">
+                    <div className="overflow-auto rounded-2xl border border-[var(--border-base)] bg-black/20 p-2">
+                      <div className="relative mx-auto w-fit max-w-full overflow-hidden rounded-xl">
                         <img
                           src={data.webpUrl}
                           alt={`Page ${data.pageNum} of ${data.title}`}
@@ -210,7 +210,7 @@ export function CitationViewerModal() {
                         {bbox && (
                           <div
                             aria-label="Cited quote highlight"
-                            className="pointer-events-none absolute border-2 border-[var(--accent)] bg-[var(--accent)]/25"
+                            className="pointer-events-none absolute rounded-md border-2 border-[var(--accent)] bg-[var(--accent)]/25"
                             style={{
                               left: `${bbox[0] * 100}%`,
                               top: `${bbox[1] * 100}%`,
@@ -224,7 +224,7 @@ export function CitationViewerModal() {
                   )}
 
                   {citationTarget.excerpt && (
-                    <div className="border border-[var(--border-base)] bg-[var(--bg-subtle)]/35 p-3.5">
+                    <div className="rounded-xl border border-[var(--border-base)] bg-[var(--bg-subtle)]/35 p-3.5">
                       <div className="mb-1 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
                         {citationTarget.verified === false
                           ? 'Unverified quote anchor (page hint)'
@@ -241,7 +241,7 @@ export function CitationViewerModal() {
                       {data.figures.map((fig, idx) => (
                         <figure
                           key={fig.assetId || fig.figureId || idx}
-                          className="overflow-hidden border border-[var(--border-base)] bg-[var(--bg-subtle)]/40"
+                          className="overflow-hidden rounded-xl border border-[var(--border-base)] bg-[var(--bg-subtle)]/40"
                         >
                           {fig.assetId && (
                             <img
@@ -262,7 +262,7 @@ export function CitationViewerModal() {
                   )}
 
                   {!data.webpUrl && (data.excerpt || citationTarget.excerpt) && (
-                    <div className="border border-[var(--border-base)] bg-[var(--bg-subtle)]/35 p-4">
+                    <div className="rounded-xl border border-[var(--border-base)] bg-[var(--bg-subtle)]/35 p-4">
                       <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
                         Extracted text snippet
                       </div>
@@ -273,7 +273,7 @@ export function CitationViewerModal() {
                   )}
 
                   {!data.webpUrl && !data.excerpt && !citationTarget.excerpt && (
-                    <div className="border border-[var(--border-base)] p-4 text-sm text-[var(--text-muted)]">
+                    <div className="rounded-xl border border-[var(--border-base)] p-4 text-sm text-[var(--text-muted)]">
                       No cached page image or snippet yet. Click &ldquo;Open full PDF page&rdquo; to inspect it directly.
                     </div>
                   )}
@@ -286,10 +286,10 @@ export function CitationViewerModal() {
                 <img
                   src={`/api/v1/assets/${encodeURIComponent(citationTarget.assetId)}`}
                   alt={citationTarget.figureId || 'Shared source figure'}
-                  className="max-h-72 w-full border border-[var(--border-base)] object-contain"
+                  className="max-h-72 w-full rounded-xl border border-[var(--border-base)] object-contain"
                 />
               )}
-              <div className="space-y-2 border border-[var(--border-base)] bg-[var(--bg-subtle)]/35 p-4 text-sm text-[var(--text-secondary)]">
+              <div className="space-y-2 rounded-xl border border-[var(--border-base)] bg-[var(--bg-subtle)]/35 p-4 text-sm text-[var(--text-secondary)]">
                 <div className="font-mono text-xs text-[var(--text-primary)]">
                   {citationTarget.pageNum ? `Cited page ${citationTarget.pageNum}` : 'Citation reference'}
                   {citationTarget.figureId ? ` · Figure ${citationTarget.figureId}` : ''}
