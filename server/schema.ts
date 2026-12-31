@@ -424,10 +424,20 @@ export function initSchemaAndMigrate(db: DatabaseSync): void {
   addColumnIfMissing(db, 'source_documents', 'prompt_version', "TEXT NOT NULL DEFAULT 'v2.0'");
   addColumnIfMissing(db, 'source_documents', 'provider', "TEXT NOT NULL DEFAULT 'openrouter'");
   addColumnIfMissing(db, 'source_documents', 'toc_source', "TEXT NOT NULL DEFAULT 'bookmarks'");
+  addColumnIfMissing(db, 'source_documents', 'generation_config_json', "TEXT NOT NULL DEFAULT '{}'");
+  addColumnIfMissing(db, 'source_documents', 'detected_page_offset', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'source_documents', 'offset_verification_json', 'TEXT');
+  addColumnIfMissing(db, 'source_documents', 'toc_pages_json', "TEXT NOT NULL DEFAULT '[]'");
+  addColumnIfMissing(db, 'source_documents', 'toc_confirmed', 'INTEGER NOT NULL DEFAULT 0');
 
   addColumnIfMissing(db, 'ingestion_jobs', 'chapter_id', 'TEXT');
   addColumnIfMissing(db, 'ingestion_jobs', 'topic_manifest_json', "TEXT NOT NULL DEFAULT '[]'");
   addColumnIfMissing(db, 'ingestion_jobs', 'target_mcq_count', 'INTEGER NOT NULL DEFAULT 100');
+  addColumnIfMissing(db, 'ingestion_jobs', 'target_frq_count', 'INTEGER NOT NULL DEFAULT 15');
+  addColumnIfMissing(db, 'ingestion_jobs', 'target_card_count', 'INTEGER NOT NULL DEFAULT 16');
+  addColumnIfMissing(db, 'ingestion_jobs', 'include_mcq', 'INTEGER NOT NULL DEFAULT 1');
+  addColumnIfMissing(db, 'ingestion_jobs', 'include_frq', 'INTEGER NOT NULL DEFAULT 1');
+  addColumnIfMissing(db, 'ingestion_jobs', 'include_cards', 'INTEGER NOT NULL DEFAULT 1');
   addColumnIfMissing(db, 'ingestion_jobs', 'rendered_page_count', 'INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing(db, 'ingestion_jobs', 'questions_created', 'INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing(db, 'ingestion_jobs', 'cards_created', 'INTEGER NOT NULL DEFAULT 0');

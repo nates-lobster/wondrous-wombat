@@ -137,6 +137,174 @@ export function computeWholeBookQuoteCredits(
   };
 }
 
+export interface GenerationConfig {
+  includeMcq: boolean;
+  mcqCount: number;
+  includeFrq: boolean;
+  frqCount: number;
+  includeCards: boolean;
+  cardCount: number;
+}
+
+export const DEFAULT_GENERATION_CONFIG: GenerationConfig = {
+  includeMcq: true,
+  mcqCount: 100,
+  includeFrq: true,
+  frqCount: 15,
+  includeCards: true,
+  cardCount: 16,
+};
+
+export function normalizeGenerationConfig(
+  raw: unknown,
+  fallbackDensity: McqDensityOption | number = 100
+): GenerationConfig {
+  const safeFallbackMcq = Math.max(10, Math.min(250, Math.floor(Number(fallbackDensity) || 100)));
+  const fallbackFrq = Math.max(10, Math.min(28, Math.round(safeFallbackMcq / 5)));
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+
+  const clampInt = (v: unknown, fallback: number, min: number, max: number): number => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(n)));
+  };
+
+  const includeMcq = typeof obj.includeMcq === 'boolean' ? obj.includeMcq : true;
+  const includeFrq = typeof obj.includeFrq === 'boolean' ? obj.includeFrq : true;
+  const includeCards = typeof obj.includeCards === 'boolean' ? obj.includeCards : true;
+
+  const mcqCount = clampInt(obj.mcqCount, safeFallbackMcq, 1, 250);
+  const frqCount = clampInt(obj.frqCount, fallbackFrq, 1, 60);
+  const cardCount = clampInt(obj.cardCount, DEFAULT_GENERATION_CONFIG.cardCount, 1, 80);
+
+  return { includeMcq, mcqCount, includeFrq, frqCount, includeCards, cardCount };
+}
+
+export interface TokenPricingParams {
+  primaryInputPer1MUsd: number;
+  primaryOutputPer1MUsd: number;
+  lightInputPer1MUsd: number;
+  lightOutputPer1MUsd: number;
+  avgTokensPerPageInput: number;
+  avgTokensPerMcqOutput: number;
+  avgTokensPerMcqFoilInput: number;
+  avgTokensPerMcqFoilOutput: number;
+  avgTokensPerFrqOutput: number;
+  avgTokensPerCardOutput: number;
+  avgTokensPerTopicLockInput: number;
+  avgTokensPerTopicLockOutput: number;
+  markupMultiplier: number;
+  usdPerCredit: number;
+}
+
+export interface ItemizedQuoteBreakdown {
+  pageCount: number;
+  chapterCount: number;
+  totalMcqs: number;
+  totalFrqs: number;
+  totalCards: number;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedApiCostUsd: number;
+  billedUsd: number;
+  creditsRequired: number;
+  pagesCredits: number;
+  mcqCredits: number;
+  frqCredits: number;
+  cardCredits: number;
+}
+
+function readPosNum(envKey: string, fallback: number): number {
+  const n = Number(process.env[envKey]);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+export function getTokenPricingParams(): TokenPricingParams {
+  return {
+    primaryInputPer1MUsd: readPosNum('PRICE_PRIMARY_INPUT_PER_1M_USD', 0.3),
+    primaryOutputPer1MUsd: readPosNum('PRICE_PRIMARY_OUTPUT_PER_1M_USD', 2.5),
+    lightInputPer1MUsd: readPosNum('PRICE_LIGHT_INPUT_PER_1M_USD', 0.1),
+    lightOutputPer1MUsd: readPosNum('PRICE_LIGHT_OUTPUT_PER_1M_USD', 0.4),
+    avgTokensPerPageInput: readPosNum('AVG_TOKENS_PER_PAGE_INPUT', 1400),
+    avgTokensPerMcqOutput: readPosNum('AVG_TOKENS_PER_MCQ_OUTPUT', 190),
+    avgTokensPerMcqFoilInput: readPosNum('AVG_TOKENS_PER_MCQ_FOIL_INPUT', 65),
+    avgTokensPerMcqFoilOutput: readPosNum('AVG_TOKENS_PER_MCQ_FOIL_OUTPUT', 55),
+    avgTokensPerFrqOutput: readPosNum('AVG_TOKENS_PER_FRQ_OUTPUT', 150),
+    avgTokensPerCardOutput: readPosNum('AVG_TOKENS_PER_CARD_OUTPUT', 85),
+    avgTokensPerTopicLockInput: readPosNum('AVG_TOKENS_PER_TOPIC_LOCK_INPUT', 1800),
+    avgTokensPerTopicLockOutput: readPosNum('AVG_TOKENS_PER_TOPIC_LOCK_OUTPUT', 220),
+    markupMultiplier: readPosNum('PRICING_MARKUP_MULTIPLIER', 2.0),
+    usdPerCredit: readPosNum('USD_PER_CREDIT', 0.01),
+  };
+}
+
+export function computeItemizedQuoteCredits(opts: {
+  pageCount: number;
+  chapterCount: number;
+  config: GenerationConfig;
+  pricing?: TokenPricingParams;
+}): ItemizedQuoteBreakdown {
+  const p = opts.pricing ?? getTokenPricingParams();
+  const safePages = Math.max(0, Math.floor(Number(opts.pageCount) || 0));
+  const safeChapters = Math.max(0, Math.floor(Number(opts.chapterCount) || 0));
+
+  const totalMcqs = opts.config.includeMcq ? safeChapters * Math.max(0, Math.floor(opts.config.mcqCount)) : 0;
+  const totalFrqs = opts.config.includeFrq ? safeChapters * Math.max(0, Math.floor(opts.config.frqCount)) : 0;
+  const totalCards = opts.config.includeCards ? safeChapters * Math.max(0, Math.floor(opts.config.cardCount)) : 0;
+
+  // Input tokens: page vision/text sent to primary + topic lock light call + pass-2 foil input per MCQ
+  const pagesInputTokens = safePages * p.avgTokensPerPageInput;
+  const topicLockInputTokens = safeChapters * p.avgTokensPerTopicLockInput;
+  const foilInputTokens = totalMcqs * p.avgTokensPerMcqFoilInput;
+
+  // Output tokens: primary MCQs + light topic lock + light foils + primary FRQs + primary Cards
+  const mcqPrimaryOutTokens = totalMcqs * p.avgTokensPerMcqOutput;
+  const mcqFoilOutTokens = totalMcqs * p.avgTokensPerMcqFoilOutput;
+  const frqOutTokens = totalFrqs * p.avgTokensPerFrqOutput;
+  const cardOutTokens = totalCards * p.avgTokensPerCardOutput;
+  const topicLockOutTokens = safeChapters * p.avgTokensPerTopicLockOutput;
+
+  const pagesUsd =
+    (pagesInputTokens / 1_000_000) * p.primaryInputPer1MUsd +
+    (topicLockInputTokens / 1_000_000) * p.lightInputPer1MUsd +
+    (topicLockOutTokens / 1_000_000) * p.lightOutputPer1MUsd;
+  const mcqUsd =
+    (mcqPrimaryOutTokens / 1_000_000) * p.primaryOutputPer1MUsd +
+    (foilInputTokens / 1_000_000) * p.lightInputPer1MUsd +
+    (mcqFoilOutTokens / 1_000_000) * p.lightOutputPer1MUsd;
+  const frqUsd = (frqOutTokens / 1_000_000) * p.primaryOutputPer1MUsd;
+  const cardUsd = (cardOutTokens / 1_000_000) * p.primaryOutputPer1MUsd;
+
+  const estimatedApiCostUsd = pagesUsd + mcqUsd + frqUsd + cardUsd;
+  const billedUsd = estimatedApiCostUsd * p.markupMultiplier;
+  const toCredits = (usd: number) => Number(((usd * p.markupMultiplier) / p.usdPerCredit).toFixed(1));
+
+  const pagesCredits = toCredits(pagesUsd);
+  const mcqCredits = toCredits(mcqUsd);
+  const frqCredits = toCredits(frqUsd);
+  const cardCredits = toCredits(cardUsd);
+  const rawCredits = billedUsd / p.usdPerCredit;
+  const hasWork = safePages > 0 && (totalMcqs > 0 || totalFrqs > 0 || totalCards > 0);
+  const creditsRequired = hasWork ? Math.max(1, Math.ceil(rawCredits)) : 0;
+
+  return {
+    pageCount: safePages,
+    chapterCount: safeChapters,
+    totalMcqs,
+    totalFrqs,
+    totalCards,
+    inputTokens: Math.round(pagesInputTokens + topicLockInputTokens + foilInputTokens),
+    outputTokens: Math.round(mcqPrimaryOutTokens + mcqFoilOutTokens + frqOutTokens + cardOutTokens + topicLockOutTokens),
+    estimatedApiCostUsd: Number(estimatedApiCostUsd.toFixed(4)),
+    billedUsd: Number(billedUsd.toFixed(4)),
+    creditsRequired,
+    pagesCredits,
+    mcqCredits,
+    frqCredits,
+    cardCredits,
+  };
+}
+
 export interface LlmTextPart {
   type: 'text';
   text: string;

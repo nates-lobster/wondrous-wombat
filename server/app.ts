@@ -25,8 +25,12 @@ import {
   VARIANT_PACK_MICROS,
 } from './billing';
 import {
+  computeItemizedQuoteCredits,
   computeWholeBookQuoteCredits,
+  DEFAULT_GENERATION_CONFIG,
   getPipelineConfig,
+  getTokenPricingParams,
+  normalizeGenerationConfig,
   normalizeMcqDensity,
 } from './llmProvider';
 import {
@@ -2088,6 +2092,15 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
         chapters.reduce((acc, c) => acc + Math.max(1, c.pageEnd - c.pageStart + 1), 0)
       );
       const selectedQuote = computeWholeBookQuoteCredits(billablePages, mcqDensity, cfg);
+      const tokenPricing = getTokenPricingParams();
+      const generationConfig = normalizeGenerationConfig({}, mcqDensity);
+      const itemizedQuote = computeItemizedQuoteCredits({
+        pageCount: billablePages,
+        chapterCount: chapters.length,
+        config: generationConfig,
+        pricing: tokenPricing,
+      });
+      const tocPagesDetected = inspected.tocCandidates.map((p) => p.pageNum);
 
       // Single short transaction writing source_documents + batched page_artifacts (NOT in sync_changelog)
       db.exec('BEGIN IMMEDIATE');
@@ -2101,8 +2114,9 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
           `INSERT INTO source_documents (
              id, user_id, workspace_id, asset_id, title, page_count, toc_json, status,
              mcq_density, density_multiplier, prompt_version, provider, toc_source,
+             generation_config_json, detected_page_offset, offset_verification_json, toc_pages_json, toc_confirmed,
              created_at_utc, updated_at_utc
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'quoted', ?, ?, ?, ?, ?, ?, ?)`
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'quoted', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
         ).run(
           docId,
           user.id,
@@ -2116,6 +2130,10 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
           cfg.promptVersion,
           cfg.provider,
           tocSource,
+          JSON.stringify(generationConfig),
+          detectedPageOffset,
+          JSON.stringify(offsetVerification ?? null),
+          JSON.stringify(tocPagesDetected),
           ts,
           ts
         );
@@ -2160,17 +2178,21 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
         detectedPageOffset,
         labelOffsetPrior: inspected.labelOffsetPrior,
         offsetVerification,
-        tocPagesDetected: inspected.tocCandidates.map((p) => p.pageNum),
+        tocPagesDetected,
+        tocConfirmed: false,
         draftTocCount: inspected.draftToc.length,
         estimatedVisionPages: inspected.estimatedVisionPages,
         isScannedLikely: inspected.isScannedLikely,
         tocSource,
         chapters,
         mcqDensity,
+        generationConfig,
+        tokenPricing,
+        itemizedQuote,
         densityMultiplier: selectedQuote.densityMultiplier,
         baseRateCreditsPerPage: selectedQuote.baseRateCreditsPerPage,
         densityQuotes,
-        estimatedMcqs: chapters.length * mcqDensity,
+        estimatedMcqs: itemizedQuote.totalMcqs,
         creditsRequired: selectedQuote.creditsRequired,
         balanceCredits: bal.balanceMicros / MICROS_PER_CREDIT,
         bypassPhraseRequired: true,
@@ -2191,9 +2213,11 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       const user = req.user!;
       const documentId = clampString(req.params.id, 100);
       const doc = db
-        .prepare('SELECT id, page_count, mcq_density, status FROM source_documents WHERE id = ? AND user_id = ?')
+        .prepare(
+          'SELECT id, page_count, mcq_density, generation_config_json, status FROM source_documents WHERE id = ? AND user_id = ?'
+        )
         .get(documentId, user.id) as
-        | { id: string; page_count: number; mcq_density: number; status: string }
+        | { id: string; page_count: number; mcq_density: number; generation_config_json: string; status: string }
         | undefined;
       if (!doc) {
         res.status(404).json({ error: 'Document quote not found.' });
@@ -2252,7 +2276,18 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
         1,
         chapters.reduce((acc, c) => acc + Math.max(1, c.pageEnd - c.pageStart + 1), 0)
       );
+      const tokenPricing = getTokenPricingParams();
       const selectedQuote = computeWholeBookQuoteCredits(billablePages, mcqDensity, cfg);
+      const generationConfig = normalizeGenerationConfig(
+        safeJsonParse(doc.generation_config_json, {}),
+        mcqDensity
+      );
+      const itemizedQuote = computeItemizedQuoteCredits({
+        pageCount: billablePages,
+        chapterCount: chapters.length,
+        config: generationConfig,
+        pricing: tokenPricing,
+      });
       const densityQuotes = {
         50: computeWholeBookQuoteCredits(billablePages, 50, cfg).creditsRequired,
         100: computeWholeBookQuoteCredits(billablePages, 100, cfg).creditsRequired,
@@ -2273,22 +2308,136 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       );
 
       db.prepare(
-        `UPDATE source_documents SET toc_json = ?, toc_source = 'manual', updated_at_utc = ? WHERE id = ?`
-      ).run(JSON.stringify(chapters), nowIso(), documentId);
+        `UPDATE source_documents
+         SET toc_json = ?, toc_source = 'manual', detected_page_offset = ?,
+             offset_verification_json = ?, toc_confirmed = 1, updated_at_utc = ?
+         WHERE id = ?`
+      ).run(JSON.stringify(chapters), pageOffset, JSON.stringify(offsetVerification), nowIso(), documentId);
 
       res.json({
         documentId,
         tocSource: 'manual',
+        tocConfirmed: true,
         pageOffset,
         offsetVerification,
         chapters,
         billablePages,
         densityQuotes,
-        estimatedMcqs: chapters.length * mcqDensity,
+        generationConfig,
+        tokenPricing,
+        itemizedQuote,
+        estimatedMcqs: itemizedQuote.totalMcqs,
         creditsRequired: selectedQuote.creditsRequired,
       });
     } catch (err) {
       res.status(400).json({ error: (err as Error).message || 'Could not update chapters.' });
+    }
+  });
+
+  app.post('/api/v1/ingest/documents/:id/config', requireAuth, (req: AuthedRequest, res: Response) => {
+    try {
+      const user = req.user!;
+      const documentId = clampString(req.params.id, 100);
+      const doc = db
+        .prepare('SELECT id, page_count, toc_json, mcq_density FROM source_documents WHERE id = ? AND user_id = ?')
+        .get(documentId, user.id) as
+        | { id: string; page_count: number; toc_json: string; mcq_density: number }
+        | undefined;
+      if (!doc) {
+        res.status(404).json({ error: 'Document draft not found.' });
+        return;
+      }
+      const existingJobs = db
+        .prepare('SELECT COUNT(*) AS cnt FROM ingestion_jobs WHERE document_id = ?')
+        .get(documentId) as { cnt: number };
+      if (Number(existingJobs.cnt) > 0) {
+        res.status(409).json({ error: 'Generation configuration cannot be changed after ingestion has started.' });
+        return;
+      }
+      const generationConfig = normalizeGenerationConfig(req.body?.generationConfig, doc.mcq_density);
+      if (!generationConfig.includeMcq && !generationConfig.includeFrq && !generationConfig.includeCards) {
+        res.status(400).json({ error: 'Select at least one item type to generate.' });
+        return;
+      }
+      const chapters = safeJsonParse<Array<{ pageStart: number; pageEnd: number }>>(doc.toc_json, []);
+      const billablePages = Math.max(
+        1,
+        chapters.reduce((acc, c) => acc + Math.max(1, c.pageEnd - c.pageStart + 1), 0)
+      );
+      const tokenPricing = getTokenPricingParams();
+      const itemizedQuote = computeItemizedQuoteCredits({
+        pageCount: billablePages,
+        chapterCount: chapters.length,
+        config: generationConfig,
+        pricing: tokenPricing,
+      });
+
+      db.prepare(
+        `UPDATE source_documents SET generation_config_json = ?, mcq_density = ?, updated_at_utc = ? WHERE id = ?`
+      ).run(JSON.stringify(generationConfig), generationConfig.mcqCount, nowIso(), documentId);
+
+      res.json({
+        ok: true,
+        documentId,
+        generationConfig,
+        tokenPricing,
+        itemizedQuote,
+      });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message || 'Could not save generation settings.' });
+    }
+  });
+
+  app.delete('/api/v1/ingest/documents/:id', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      const user = req.user!;
+      const documentId = clampString(req.params.id, 100);
+      const doc = db
+        .prepare('SELECT id, asset_id FROM source_documents WHERE id = ? AND user_id = ?')
+        .get(documentId, user.id) as { id: string; asset_id: string } | undefined;
+      if (!doc) {
+        res.status(404).json({ error: 'Document not found.' });
+        return;
+      }
+
+      const activeJobs = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM ingestion_jobs
+           WHERE document_id = ? AND stage NOT IN ('done', 'failed', 'queued')`
+        )
+        .get(documentId) as { cnt: number };
+      if (Number(activeJobs.cnt) > 0) {
+        res.status(409).json({ error: 'Cannot delete a document while a chapter is actively running.' });
+        return;
+      }
+
+      const pdfAsset = db
+        .prepare('SELECT id, object_key FROM assets WHERE id = ? AND owner_user_id = ?')
+        .get(doc.asset_id, user.id) as { id: string; object_key: string } | undefined;
+
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.prepare('DELETE FROM source_documents WHERE id = ? AND user_id = ?').run(documentId, user.id);
+        if (pdfAsset) {
+          db.prepare('DELETE FROM assets WHERE id = ?').run(pdfAsset.id);
+        }
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+
+      if (pdfAsset?.object_key) {
+        try {
+          await objectStore.delete(pdfAsset.object_key);
+        } catch {
+          // Best-effort file cleanup
+        }
+      }
+
+      res.json({ ok: true, documentId });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message || 'Could not delete document.' });
     }
   });
 
@@ -2530,6 +2679,17 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       return;
     }
 
+    const generationConfig = req.body?.generationConfig
+      ? normalizeGenerationConfig(req.body.generationConfig, mcqDensity)
+      : normalizeGenerationConfig(
+          safeJsonParse(String(doc.generation_config_json || '{}'), DEFAULT_GENERATION_CONFIG),
+          req.body?.mcqDensity ?? Number(doc.mcq_density || 100)
+        );
+    if (!generationConfig.includeMcq && !generationConfig.includeFrq && !generationConfig.includeCards) {
+      res.status(400).json({ error: 'Select at least one study item type to generate.' });
+      return;
+    }
+
     const chapters = safeJsonParse<
       Array<{ index: number; chapterId?: string; title: string; pageStart: number; pageEnd: number }>
     >(doc.toc_json as string, []);
@@ -2569,16 +2729,26 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       try {
         db.prepare(
           `UPDATE source_documents
-           SET mcq_density = ?, density_multiplier = ?, prompt_version = ?, provider = ?, status = 'queued', updated_at_utc = ?
+           SET mcq_density = ?, density_multiplier = ?, prompt_version = ?, provider = ?,
+               generation_config_json = ?, toc_confirmed = 1, status = 'queued', updated_at_utc = ?
            WHERE id = ?`
-        ).run(mcqDensity, quote.densityMultiplier, cfg.promptVersion, cfg.provider, ts, documentId);
+        ).run(
+          generationConfig.mcqCount,
+          quote.densityMultiplier,
+          cfg.promptVersion,
+          cfg.provider,
+          JSON.stringify(generationConfig),
+          ts,
+          documentId
+        );
 
         const insJob = db.prepare(
           `INSERT INTO ingestion_jobs (
              id, document_id, user_id, chapter_index, chapter_id, chapter_title, page_start, page_end,
-             stage, priority, progress_pct, target_mcq_count, credits_reserved, credits_committed,
-             attempts, created_at_utc, updated_at_utc
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, 0, ?, ?, 0, 0, ?, ?)`
+             stage, priority, progress_pct, target_mcq_count, target_frq_count, target_card_count,
+             include_mcq, include_frq, include_cards,
+             credits_reserved, credits_committed, attempts, created_at_utc, updated_at_utc
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, 0, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`
         );
         targetChapters.forEach((ch, idx) => {
           insJob.run(
@@ -2591,7 +2761,12 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
             ch.pageStart,
             ch.pageEnd,
             ch.index === 0 ? 0 : 10 + ch.index, // Chapter 1 priority 0!
-            mcqDensity,
+            generationConfig.includeMcq ? generationConfig.mcqCount : 0,
+            generationConfig.includeFrq ? generationConfig.frqCount : 0,
+            generationConfig.includeCards ? generationConfig.cardCount : 0,
+            generationConfig.includeMcq ? 1 : 0,
+            generationConfig.includeFrq ? 1 : 0,
+            generationConfig.includeCards ? 1 : 0,
             chapterCredits[idx],
             ts,
             ts
@@ -2607,7 +2782,8 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       res.status(202).json({
         ok: true,
         documentId,
-        mcqDensity,
+        mcqDensity: generationConfig.mcqCount,
+        generationConfig,
         creditsReserved: 0,
         creditsBypassed: true,
         trialGrantedPages,
@@ -2666,23 +2842,59 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
   });
 
   app.get('/api/v1/ingest/documents', requireAuth, (req: AuthedRequest, res: Response) => {
+    const tokenPricing = getTokenPricingParams();
     const docs = db
-      .prepare('SELECT * FROM source_documents WHERE user_id = ? ORDER BY created_at_utc DESC LIMIT 30')
+      .prepare('SELECT * FROM source_documents WHERE user_id = ? ORDER BY updated_at_utc DESC, created_at_utc DESC LIMIT 30')
       .all(req.user!.id) as Array<Record<string, unknown>>;
     res.json({
       documents: docs.map((d) => {
         const jobs = db
           .prepare('SELECT * FROM ingestion_jobs WHERE document_id = ? ORDER BY chapter_index ASC')
           .all(String(d.id)) as Array<Record<string, unknown>>;
+        const toc = safeJsonParse<
+          Array<{
+            index?: number;
+            chapterId?: string;
+            title: string;
+            pageStart: number;
+            pageEnd: number;
+            printedPage?: number | null;
+            included?: boolean;
+          }>
+        >(d.toc_json as string, []);
+        const billablePages = Math.max(
+          1,
+          toc.reduce((acc, c) => acc + Math.max(1, Number(c.pageEnd) - Number(c.pageStart) + 1), 0)
+        );
+        const generationConfig = normalizeGenerationConfig(
+          safeJsonParse(String(d.generation_config_json || '{}'), DEFAULT_GENERATION_CONFIG),
+          Number(d.mcq_density || 100)
+        );
+        const itemizedQuote = computeItemizedQuoteCredits({
+          pageCount: billablePages,
+          chapterCount: toc.length,
+          config: generationConfig,
+          pricing: tokenPricing,
+        });
         return {
           id: String(d.id),
           workspaceId: String(d.workspace_id),
           title: String(d.title),
           pageCount: Number(d.page_count),
+          billablePages,
           status: String(d.status),
           mcqDensity: Number(d.mcq_density || 100),
           tocSource: String(d.toc_source || 'bookmarks'),
-          toc: safeJsonParse(d.toc_json as string, []),
+          tocConfirmed: Number(d.toc_confirmed || 0) === 1,
+          detectedPageOffset: Number(d.detected_page_offset || 0),
+          offsetVerification: d.offset_verification_json
+            ? safeJsonParse(String(d.offset_verification_json), null)
+            : null,
+          tocPagesDetected: safeJsonParse<number[]>(String(d.toc_pages_json || '[]'), []),
+          generationConfig,
+          tokenPricing,
+          itemizedQuote,
+          toc,
           jobs: jobs.map((j) => ({
             id: String(j.id),
             chapterIndex: Number(j.chapter_index),

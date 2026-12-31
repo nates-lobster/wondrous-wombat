@@ -756,13 +756,45 @@ export function verifyOffsetFromContent(
   let bestEvidence: OffsetMatchEvidence[] = [];
 
   for (const [offset, info] of offsetTotals.entries()) {
-    // Weak tie-breaker ONLY: +0.05 for labelPrior, strictly unable to overturn content evidence
     const adjusted = info.totalScore + (labelPrior !== null && offset === labelPrior ? 0.05 : 0);
     if (adjusted > bestScore) {
       bestScore = adjusted;
       bestOffset = offset;
       bestStrongHits = info.strongHits;
       bestEvidence = info.evidence;
+    }
+  }
+
+  // Prevent running headers on chapter continuation pages (start + 1) from beating the true chapter opener page:
+  // If `bestOffset - 1` also has solid multi-entry heading consensus, prefer the earlier opener page.
+  if (bestOffset !== null) {
+    const prevInfo = offsetTotals.get(bestOffset - 1);
+    if (
+      prevInfo &&
+      prevInfo.strongHits >= 2 &&
+      prevInfo.evidence.length >= bestEvidence.length - 1 &&
+      bestScore - prevInfo.totalScore <= 2.2
+    ) {
+      bestOffset = bestOffset - 1;
+      bestScore = prevInfo.totalScore;
+      bestStrongHits = prevInfo.strongHits;
+      bestEvidence = prevInfo.evidence;
+    }
+  }
+
+  // If the PDF's own /PageLabels prior itself has strong multi-entry heading consensus,
+  // only override it when another offset wins decisively (and not via a +1 running-header bump).
+  if (bestOffset !== null && labelPrior !== null && bestOffset !== labelPrior) {
+    const labelInfo = offsetTotals.get(labelPrior);
+    if (labelInfo && labelInfo.strongHits >= 2 && labelInfo.evidence.length >= 2) {
+      const margin = bestScore - labelInfo.totalScore;
+      const isNextPageHeader = bestOffset === labelPrior + 1;
+      if (margin <= (isNextPageHeader ? 3.5 : 2.0)) {
+        bestOffset = labelPrior;
+        bestScore = labelInfo.totalScore;
+        bestStrongHits = labelInfo.strongHits;
+        bestEvidence = labelInfo.evidence;
+      }
     }
   }
 

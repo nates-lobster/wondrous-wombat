@@ -7,6 +7,7 @@ import { PDFDocument } from 'pdf-lib';
 import { createOsmosisServer } from '../server/app';
 import {
   buildOpenRouterReasoningPayload,
+  computeItemizedQuoteCredits,
   computeWholeBookQuoteCredits,
   getPipelineConfig,
   mapGeminiThinkingLevel,
@@ -1206,6 +1207,312 @@ describe('Textbook Ingestion Pipeline v2', () => {
       assert.equal(parsedCit.verified, true);
       assert.ok(Array.isArray(parsedCit.bbox) && parsedCit.bbox.length === 4);
     } finally {
+      server.close();
+      ctx.close();
+    }
+  });
+
+  it('prefers true chapter opener page (offset +2) over running-header continuation page (offset +3)', () => {
+    const pageTexts = [
+      'Cover',
+      'Copyright & Contents\nChapter 1: Brain Evolution ... 1\nChapter 2: Neural Plasticity ... 4',
+      // True Chapter 1 opener at PDF p.3 (printed 1 -> offset +2): short opener
+      'Chapter 1: Brain Evolution\nHow nervous systems evolved.',
+      // Running header + dense keyword body on PDF p.4 (offset +3)
+      'Chapter 1: Brain Evolution\nThe evolution of the brain involved neural tubes, forebrain growth, and cortical folding. Brain evolution shapes perception and behavior.',
+      'More Chapter 1 body content.',
+      // True Chapter 2 opener at PDF p.6 (printed 4 -> offset +2): short opener
+      'Chapter 2: Neural Plasticity\nHow synapses adapt over time.',
+      // Running header + dense keyword body on PDF p.7 (offset +3)
+      'Chapter 2: Neural Plasticity\nNeural plasticity enables learning through synaptic remodeling. Long-term potentiation illustrates neural plasticity across life.',
+      'More Chapter 2 body content.',
+    ];
+
+    const res = verifyOffsetFromContent(
+      [
+        { title: 'Chapter 1: Brain Evolution', printedPage: 1 },
+        { title: 'Chapter 2: Neural Plasticity', printedPage: 4 },
+      ],
+      pageTexts,
+      2
+    );
+    assert.equal(res.offset, 2);
+    assert.equal(res.confidence, 'high');
+    assert.equal(res.matchedEntries.length, 2);
+  });
+
+  it('computes itemized token-based credit quotes that scale monotonically and zero out disabled types', () => {
+    const baseCfg = {
+      includeMcq: true,
+      mcqCount: 50,
+      includeFrq: true,
+      frqCount: 10,
+      includeCards: true,
+      cardCount: 12,
+    };
+    const qBase = computeItemizedQuoteCredits({ pageCount: 30, chapterCount: 2, config: baseCfg });
+    assert.ok(qBase.creditsRequired > 0);
+    assert.ok(qBase.pagesCredits > 0);
+    assert.ok(qBase.mcqCredits > 0);
+    assert.ok(qBase.frqCredits > 0);
+    assert.ok(qBase.cardCredits > 0);
+    assert.equal(qBase.totalMcqs, 100);
+    assert.equal(qBase.totalFrqs, 20);
+    assert.equal(qBase.totalCards, 24);
+
+    // Increasing pages increases cost
+    const qMorePages = computeItemizedQuoteCredits({ pageCount: 80, chapterCount: 2, config: baseCfg });
+    assert.ok(qMorePages.pagesCredits > qBase.pagesCredits);
+    assert.ok(qMorePages.creditsRequired > qBase.creditsRequired);
+
+    // Increasing MCQ count increases cost
+    const qMoreMcqs = computeItemizedQuoteCredits({
+      pageCount: 30,
+      chapterCount: 2,
+      config: { ...baseCfg, mcqCount: 150 },
+    });
+    assert.ok(qMoreMcqs.mcqCredits > qBase.mcqCredits);
+    assert.ok(qMoreMcqs.creditsRequired > qBase.creditsRequired);
+
+    // Disabling MCQs zeroes out mcqCredits
+    const qNoMcq = computeItemizedQuoteCredits({
+      pageCount: 30,
+      chapterCount: 2,
+      config: { ...baseCfg, includeMcq: false },
+    });
+    assert.equal(qNoMcq.mcqCredits, 0);
+    assert.equal(qNoMcq.totalMcqs, 0);
+    assert.ok(qNoMcq.creditsRequired < qBase.creditsRequired);
+
+    // Disabling all types yields 0 credits
+    const qNone = computeItemizedQuoteCredits({
+      pageCount: 30,
+      chapterCount: 2,
+      config: { ...baseCfg, includeMcq: false, includeFrq: false, includeCards: false },
+    });
+    assert.equal(qNone.creditsRequired, 0);
+  });
+
+  it('saves, resumes, and deletes draft uploads cleanly across Steps 2 and 3', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'osmosis-draft-'));
+    tempDirs.push(tmpDir);
+    const ctx = createOsmosisServer({ dataDir: tmpDir, startWorker: false });
+    const server = ctx.app.listen(0);
+    const addr = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const regRes = await fetch(`${baseUrl}/api/v1/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'draft@example.com', password: 'password123', displayName: 'Draft' }),
+      });
+      const { token } = (await regRes.json()) as { token: string };
+      const wsId = 'ws-draft-1';
+      await fetch(`${baseUrl}/api/v1/sync/workspace/${wsId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ id: wsId, name: 'Draft WS', settings: {}, questions: [], cards: [], sessions: [], checkpoints: [] }),
+      });
+
+      const pdf = await PDFDocument.create();
+      const p1 = pdf.addPage([612, 792]);
+      p1.drawText('Chapter 1: Intro', { x: 50, y: 700, size: 12 });
+      const pdfBytes = Buffer.from(await pdf.save());
+
+      // Step 1: Upload creates quoted draft with tocConfirmed=false
+      const quoteRes = await fetch(`${baseUrl}/api/v1/ingest/quote?workspaceId=${wsId}&title=Draft%20Book`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/pdf', Authorization: `Bearer ${token}` },
+        body: pdfBytes,
+      });
+      assert.equal(quoteRes.status, 201);
+      const quote = (await quoteRes.json()) as { documentId: string; tocConfirmed: boolean };
+      assert.equal(quote.tocConfirmed, false);
+
+      // Step 2: Confirming chapters sets tocConfirmed=true
+      const tocRes = await fetch(`${baseUrl}/api/v1/ingest/documents/${quote.documentId}/toc`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          entries: [{ title: 'Chapter 1: Intro', tocStart: 1, included: true }],
+          pageOffset: 0,
+        }),
+      });
+      assert.equal(tocRes.status, 200);
+      const tocJson = (await tocRes.json()) as { tocConfirmed: boolean };
+      assert.equal(tocJson.tocConfirmed, true);
+
+      // Step 3: Save custom generation config
+      const cfgRes = await fetch(`${baseUrl}/api/v1/ingest/documents/${quote.documentId}/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          generationConfig: {
+            includeMcq: true,
+            mcqCount: 120,
+            includeFrq: false,
+            frqCount: 15,
+            includeCards: true,
+            cardCount: 22,
+          },
+        }),
+      });
+      assert.equal(cfgRes.status, 200);
+
+      // Resuming lists draft at Step 3 with saved config intact
+      const listRes = await fetch(`${baseUrl}/api/v1/ingest/documents`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const listJson = (await listRes.json()) as {
+        documents: Array<{
+          id: string;
+          tocConfirmed: boolean;
+          generationConfig: { includeMcq: boolean; mcqCount: number; includeFrq: boolean; cardCount: number };
+        }>;
+      };
+      const saved = listJson.documents.find((d) => d.id === quote.documentId);
+      assert.ok(saved);
+      assert.equal(saved.tocConfirmed, true);
+      assert.equal(saved.generationConfig.mcqCount, 120);
+      assert.equal(saved.generationConfig.includeFrq, false);
+      assert.equal(saved.generationConfig.cardCount, 22);
+
+      // Deleting draft removes it cleanly
+      const delRes = await fetch(`${baseUrl}/api/v1/ingest/documents/${quote.documentId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(delRes.status, 200);
+
+      const listAfter = await fetch(`${baseUrl}/api/v1/ingest/documents`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const afterJson = (await listAfter.json()) as { documents: Array<{ id: string }> };
+      assert.equal(afterJson.documents.some((d) => d.id === quote.documentId), false);
+    } finally {
+      server.close();
+      ctx.close();
+    }
+  });
+
+  it('skips MCQ and foil stages when includeMcq is false and completes with FRQs and Cards', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'osmosis-custom-cfg-'));
+    tempDirs.push(tmpDir);
+    const calledStages: string[] = [];
+    const fakeLlmCaller: PipelineLlmCaller = async ({ telemetry }) => {
+      calledStages.push(telemetry.stage);
+      const base: Omit<LlmCallResult, 'text' | 'finishReason'> = {
+        promptTokens: 50,
+        completionTokens: 40,
+        reasoningTokens: 0,
+        imageCount: 0,
+        estimatedCostUsd: 0.001,
+        latencyMs: 5,
+        httpStatus: 200,
+        provider: 'openrouter',
+        modelId: 'test-model',
+      };
+      if (telemetry.stage === 'topic_lock') {
+        return { ...base, finishReason: 'stop', text: '{"topic":"Synaptic Signaling"}' };
+      }
+      if (telemetry.stage === 'pass1_cards') {
+        return {
+          ...base,
+          finishReason: 'stop',
+          text: '{"topic":"Synaptic Signaling","point":"Action potential threshold","bullets":["Voltage-gated Na+ channels open","All-or-nothing depolarization spike"]}',
+        };
+      }
+      if (telemetry.stage === 'pass1_frq') {
+        return {
+          ...base,
+          finishReason: 'stop',
+          text: '{"topic":"Synaptic Signaling","prompt":"Why is an action potential described as all-or-nothing?","sample_answer":"Once threshold is crossed, voltage-gated Na+ channels open fully producing the same spike amplitude.","rubric":[{"label":"Explains threshold crossing","weight":1}],"ref":"Action potentials are all or nothing","page_hint":1}',
+        };
+      }
+      return { ...base, finishReason: 'stop', text: '' };
+    };
+
+    const ctx = createOsmosisServer({
+      dataDir: tmpDir,
+      startWorker: false,
+      geminiAdapters: { llmCaller: fakeLlmCaller },
+    });
+    const server = ctx.app.listen(0);
+    const addr = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    const prevBypass = process.env.INGEST_BYPASS_PHRASE;
+    process.env.INGEST_BYPASS_PHRASE = 'cfg-phrase';
+
+    try {
+      const regRes = await fetch(`${baseUrl}/api/v1/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'custom@example.com', password: 'password123', displayName: 'Custom' }),
+      });
+      const { token } = (await regRes.json()) as { token: string };
+      const wsId = 'ws-custom-1';
+      await fetch(`${baseUrl}/api/v1/sync/workspace/${wsId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ id: wsId, name: 'Custom WS', settings: {}, questions: [], cards: [], sessions: [], checkpoints: [] }),
+      });
+
+      const pdf = await PDFDocument.create();
+      const page1 = pdf.addPage([612, 792]);
+      page1.drawText('Action potentials are all or nothing electrical spikes.', { x: 50, y: 700, size: 11 });
+      const pdfBytes = Buffer.from(await pdf.save());
+
+      const quoteRes = await fetch(`${baseUrl}/api/v1/ingest/quote?workspaceId=${wsId}&title=Neuro`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/pdf', Authorization: `Bearer ${token}` },
+        body: pdfBytes,
+      });
+      const quote = (await quoteRes.json()) as { documentId: string };
+
+      const startRes = await fetch(`${baseUrl}/api/v1/ingest/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          documentId: quote.documentId,
+          bypassPhrase: 'cfg-phrase',
+          generationConfig: {
+            includeMcq: false,
+            mcqCount: 100,
+            includeFrq: true,
+            frqCount: 4,
+            includeCards: true,
+            cardCount: 5,
+          },
+        }),
+      });
+      assert.equal(startRes.status, 202);
+
+      const jobRow = ctx.db
+        .prepare('SELECT * FROM ingestion_jobs WHERE document_id = ? LIMIT 1')
+        .get(quote.documentId) as Record<string, unknown>;
+      await ctx.ingestWorker.runJob(jobRow);
+
+      assert.equal(calledStages.includes('pass1_qa'), false);
+      assert.equal(calledStages.includes('pass2_foils'), false);
+      assert.ok(calledStages.includes('pass1_cards'));
+      assert.ok(calledStages.includes('pass1_frq'));
+
+      const done = ctx.db
+        .prepare('SELECT stage, questions_created, cards_created, frqs_created FROM ingestion_jobs WHERE id = ?')
+        .get(String(jobRow.id)) as {
+        stage: string;
+        questions_created: number;
+        cards_created: number;
+        frqs_created: number;
+      };
+      assert.equal(done.stage, 'done');
+      assert.equal(done.questions_created, 0);
+      assert.equal(done.cards_created, 1);
+      assert.equal(done.frqs_created, 1);
+    } finally {
+      if (prevBypass === undefined) delete process.env.INGEST_BYPASS_PHRASE;
+      else process.env.INGEST_BYPASS_PHRASE = prevBypass;
       server.close();
       ctx.close();
     }

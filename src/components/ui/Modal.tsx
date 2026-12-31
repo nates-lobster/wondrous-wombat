@@ -13,6 +13,7 @@ interface ModalProps {
   footer?: React.ReactNode;
   hideCloseButton?: boolean;
   ignoreScreenshot?: boolean;
+  headerRight?: React.ReactNode;
 }
 
 const SIZE_CLASSES: Record<NonNullable<ModalProps['size']>, string> = {
@@ -36,6 +37,7 @@ export function Modal({
   footer,
   hideCloseButton = false,
   ignoreScreenshot = false,
+  headerRight,
 }: ModalProps) {
   const titleId = useId();
   const descId = useId();
@@ -137,16 +139,19 @@ export function Modal({
                 </p>
               )}
             </div>
-            {!hideCloseButton && (
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Close dialog"
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            )}
+            <div className="flex shrink-0 items-center gap-2">
+              {headerRight}
+              {!hideCloseButton && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Close dialog"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
           </div>
           <div className="smooth-scroll flex-1 overflow-y-auto overflow-x-hidden px-4 py-4 sm:px-5">{children}</div>
           {footer && (

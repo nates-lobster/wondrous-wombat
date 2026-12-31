@@ -471,15 +471,74 @@ export interface CreditLedgerEntry {
   createdAt: string;
 }
 
+export interface GenerationConfig {
+  includeMcq: boolean;
+  mcqCount: number;
+  includeFrq: boolean;
+  frqCount: number;
+  includeCards: boolean;
+  cardCount: number;
+}
+
+export interface TokenPricingParams {
+  primaryInputPer1MUsd: number;
+  primaryOutputPer1MUsd: number;
+  lightInputPer1MUsd: number;
+  lightOutputPer1MUsd: number;
+  avgTokensPerPageInput: number;
+  avgTokensPerMcqOutput: number;
+  avgTokensPerMcqFoilInput: number;
+  avgTokensPerMcqFoilOutput: number;
+  avgTokensPerFrqOutput: number;
+  avgTokensPerCardOutput: number;
+  avgTokensPerTopicLockInput: number;
+  avgTokensPerTopicLockOutput: number;
+  markupMultiplier: number;
+  usdPerCredit: number;
+}
+
+export interface ItemizedQuoteBreakdown {
+  pageCount: number;
+  chapterCount: number;
+  totalMcqs: number;
+  totalFrqs: number;
+  totalCards: number;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedApiCostUsd: number;
+  billedUsd: number;
+  creditsRequired: number;
+  pagesCredits: number;
+  mcqCredits: number;
+  frqCredits: number;
+  cardCredits: number;
+}
+
 export interface SourceDocumentSummary {
   id: string;
   workspaceId: string;
   title: string;
   pageCount: number;
+  billablePages?: number;
   status: string;
   mcqDensity?: number;
-  tocSource?: 'bookmarks' | 'llm_fallback' | 'chunk_fallback' | string;
-  toc: Array<{ chapterId?: string; title: string; pageStart: number; pageEnd: number }>;
+  tocSource?: 'bookmarks' | 'llm_composed' | 'llm_fallback' | 'draft_heuristic' | 'chunk_fallback' | 'manual' | string;
+  tocConfirmed?: boolean;
+  detectedPageOffset?: number;
+  offsetVerification?: OffsetVerificationSummary | null;
+  tocPagesDetected?: number[];
+  generationConfig?: GenerationConfig;
+  tokenPricing?: TokenPricingParams;
+  itemizedQuote?: ItemizedQuoteBreakdown;
+  toc: Array<{
+    index?: number;
+    chapterId?: string;
+    title: string;
+    pageStart: number;
+    pageEnd: number;
+    printedPage?: number | null;
+    included?: boolean;
+  }>;
   jobs: Array<{
     id: string;
     chapterIndex: number;
@@ -536,6 +595,7 @@ export interface PdfQuoteResponse {
   labelOffsetPrior?: number | null;
   offsetVerification?: OffsetVerificationSummary;
   tocPagesDetected?: number[];
+  tocConfirmed?: boolean;
   draftTocCount?: number;
   estimatedVisionPages: number;
   isScannedLikely: boolean;
@@ -558,6 +618,9 @@ export interface PdfQuoteResponse {
     source?: 'bookmark' | 'toc' | 'llm' | 'manual';
   }>;
   mcqDensity?: McqDensityOption;
+  generationConfig?: GenerationConfig;
+  tokenPricing?: TokenPricingParams;
+  itemizedQuote?: ItemizedQuoteBreakdown;
   densityMultiplier?: number;
   baseRateCreditsPerPage?: number;
   densityQuotes?: Record<McqDensityOption, number>;

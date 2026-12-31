@@ -534,6 +534,7 @@ export const api = {
     apiFetch<{
       documentId: string;
       tocSource: string;
+      tocConfirmed?: boolean;
       pageOffset: number;
       offsetVerification?: import('./types').OffsetVerificationSummary;
       chapters: Array<{
@@ -547,12 +548,31 @@ export const api = {
       }>;
       billablePages: number;
       densityQuotes: Record<import('./types').McqDensityOption, number>;
+      generationConfig?: import('./types').GenerationConfig;
+      tokenPricing?: import('./types').TokenPricingParams;
+      itemizedQuote?: import('./types').ItemizedQuoteBreakdown;
       estimatedMcqs: number;
       creditsRequired: number;
     }>(`/api/v1/ingest/documents/${encodeURIComponent(documentId)}/toc`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  saveDocumentConfig: (documentId: string, generationConfig: import('./types').GenerationConfig) =>
+    apiFetch<{
+      ok: boolean;
+      documentId: string;
+      generationConfig: import('./types').GenerationConfig;
+      tokenPricing: import('./types').TokenPricingParams;
+      itemizedQuote: import('./types').ItemizedQuoteBreakdown;
+    }>(`/api/v1/ingest/documents/${encodeURIComponent(documentId)}/config`, {
+      method: 'POST',
+      body: JSON.stringify({ generationConfig }),
+    }),
+  deleteDocument: (documentId: string) =>
+    apiFetch<{ ok: boolean; documentId: string }>(
+      `/api/v1/ingest/documents/${encodeURIComponent(documentId)}`,
+      { method: 'DELETE' }
+    ),
   reoffsetDocument: (documentId: string, delta: number) =>
     apiFetch<{
       ok: boolean;
@@ -569,6 +589,7 @@ export const api = {
   startIngestion: (payload: {
     documentId: string;
     mcqDensity?: number;
+    generationConfig?: import('./types').GenerationConfig;
     bypassPhrase: string;
     useTrial?: boolean;
     onlyChapter1?: boolean;
@@ -577,6 +598,7 @@ export const api = {
       ok: boolean;
       documentId: string;
       mcqDensity?: number;
+      generationConfig?: import('./types').GenerationConfig;
       creditsReserved?: number;
       creditsBypassed?: boolean;
       trialGrantedPages: number;
