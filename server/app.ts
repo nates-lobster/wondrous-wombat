@@ -780,6 +780,7 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
     }
     express.json({ limit: '110mb' })(req, res, next);
   });
+  app.use('/api/v1/ingest/documents/:id/import-stage-runs', express.json({ limit: '25mb' }));
   app.use(express.json({ limit: '6mb' }));
 
   const attachUser = (req: AuthedRequest, _res: Response, next: NextFunction): void => {
@@ -2430,6 +2431,310 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       }),
     });
   });
+
+  app.post('/api/v1/ingest/documents/:id/retry-failed', requireAuth, (req: AuthedRequest, res: Response) => {
+    const user = req.user!;
+    const docId = clampString(req.params.id, 100);
+    const doc = db
+      .prepare('SELECT id FROM source_documents WHERE id = ? AND user_id = ?')
+      .get(docId, user.id) as { id: string } | undefined;
+    if (!doc) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+    const failedJobs = db
+      .prepare(`SELECT id, attempts, credits_refunded FROM ingestion_jobs WHERE document_id = ? AND user_id = ? AND stage = 'failed'`)
+      .all(docId, user.id) as Array<{ id: string; attempts: number; credits_refunded: number }>;
+    if (failedJobs.length === 0) {
+      res.status(200).json({ ok: true, retriedCount: 0 });
+      return;
+    }
+    const ts = nowIso();
+    try {
+      for (const job of failedJobs) {
+        const refunded = Math.max(0, Number(job.credits_refunded) || 0);
+        const nextAttempt = Math.max(1, Number(job.attempts) || 1) + 1;
+        if (refunded > 0) {
+          billing.reserveCredits({
+            userId: user.id,
+            costMicros: Math.round(refunded * MICROS_PER_CREDIT),
+            reason: 'pdf_reserve',
+            refType: 'job_retry',
+            refId: job.id,
+            idempotencyKey: `pdf_retry:${job.id}:a${nextAttempt}`,
+          });
+        }
+        db.prepare(
+          `UPDATE ingestion_jobs
+           SET stage = 'queued', progress_pct = 0, error_message = NULL, credits_refunded = 0,
+               heartbeat_at_utc = NULL, updated_at_utc = ?
+           WHERE id = ?`
+        ).run(ts, job.id);
+      }
+      db.prepare(`UPDATE source_documents SET status = 'processing', updated_at_utc = ? WHERE id = ?`).run(ts, docId);
+      ingestWorker.kick();
+      res.status(202).json({ ok: true, documentId: docId, retriedCount: failedJobs.length });
+    } catch (err) {
+      const status = err instanceof BillingError ? err.status : 400;
+      res.status(status).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/v1/ingest/documents/:id/export', requireAuth, (req: AuthedRequest, res: Response) => {
+    const user = req.user!;
+    const docId = clampString(req.params.id, 100);
+    const doc = db
+      .prepare('SELECT * FROM source_documents WHERE id = ?')
+      .get(docId) as Record<string, unknown> | undefined;
+    if (!doc || (!user.isAdmin && String(doc.user_id) !== user.id)) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+
+    const jobs = db
+      .prepare('SELECT * FROM ingestion_jobs WHERE document_id = ? ORDER BY chapter_index ASC')
+      .all(docId) as Array<Record<string, unknown>>;
+
+    const stageRuns = db
+      .prepare(
+        `SELECT chapter_id, stage, batch_idx, prompt_version, model_id, status,
+                parent_batch_key, jsonl_output, output_hash, items_parsed, items_dropped,
+                error_message, created_at_utc, updated_at_utc
+         FROM ingestion_stage_runs
+         WHERE document_id = ?
+         ORDER BY chapter_id ASC, stage ASC, batch_idx ASC`
+      )
+      .all(docId) as Array<Record<string, unknown>>;
+
+    const telemetry = db
+      .prepare(
+        `SELECT stage, model_id, COUNT(*) AS calls,
+                SUM(prompt_tokens) AS prompt_tokens,
+                SUM(completion_tokens) AS completion_tokens,
+                SUM(reasoning_tokens) AS reasoning_tokens,
+                SUM(estimated_cost_usd) AS estimated_cost_usd,
+                SUM(CASE WHEN error_summary IS NOT NULL THEN 1 ELSE 0 END) AS error_count
+         FROM llm_telemetry
+         WHERE document_id = ?
+         GROUP BY stage, model_id
+         ORDER BY stage ASC`
+      )
+      .all(docId) as Array<Record<string, unknown>>;
+
+    // Build human-readable parsed chapter output so the user can inspect main-model quality right away
+    const chaptersMap = new Map<
+      string,
+      {
+        chapterId: string;
+        topics: Array<Record<string, unknown>>;
+        baseQa: Array<Record<string, unknown>>;
+        keypointCards: Array<Record<string, unknown>>;
+        frqs: Array<Record<string, unknown>>;
+        foils: Array<Record<string, unknown>>;
+      }
+    >();
+    const ensureChapter = (chapterId: string) => {
+      let entry = chaptersMap.get(chapterId);
+      if (!entry) {
+        entry = { chapterId, topics: [], baseQa: [], keypointCards: [], frqs: [], foils: [] };
+        chaptersMap.set(chapterId, entry);
+      }
+      return entry;
+    };
+
+    for (const run of stageRuns) {
+      if (String(run.status) !== 'completed' || !run.jsonl_output) continue;
+      const bucket = ensureChapter(String(run.chapter_id));
+      const lines = String(run.jsonl_output)
+        .replace(/^```(?:jsonl|json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith('```'));
+      const parsedItems: Array<Record<string, unknown>> = [];
+      for (const line of lines) {
+        try {
+          const obj = JSON.parse(line.endsWith(',') && line.startsWith('{') ? line.slice(0, -1) : line);
+          if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+            parsedItems.push(obj as Record<string, unknown>);
+          }
+        } catch {
+          // ignore malformed line in raw export preview
+        }
+      }
+      const st = String(run.stage);
+      if (st === 'topic_lock') bucket.topics.push(...parsedItems);
+      else if (st === 'pass1_qa') bucket.baseQa.push(...parsedItems);
+      else if (st === 'pass1_cards') bucket.keypointCards.push(...parsedItems);
+      else if (st === 'pass1_frq') bucket.frqs.push(...parsedItems);
+      else if (st === 'pass2_foils') bucket.foils.push(...parsedItems);
+    }
+
+    const safeTitle = String(doc.title || 'textbook')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || 'textbook';
+
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeTitle}-progress.json"`);
+    res.send(
+      JSON.stringify(
+        {
+          format: 'osmosis_ingest_progress_v1',
+          exportedAt: nowIso(),
+          document: {
+            id: String(doc.id),
+            title: String(doc.title),
+            pageCount: Number(doc.page_count),
+            status: String(doc.status),
+            mcqDensity: Number(doc.mcq_density || 100),
+            tocSource: String(doc.toc_source || 'bookmarks'),
+            promptVersion: String(doc.prompt_version || 'v2.0'),
+            provider: String(doc.provider || 'openrouter'),
+            toc: safeJsonParse(doc.toc_json as string, []),
+          },
+          jobs: jobs.map((j) => ({
+            id: String(j.id),
+            chapterIndex: Number(j.chapter_index),
+            chapterId: j.chapter_id ? String(j.chapter_id) : null,
+            chapterTitle: String(j.chapter_title),
+            pageStart: Number(j.page_start),
+            pageEnd: Number(j.page_end),
+            stage: String(j.stage),
+            progressPct: Number(j.progress_pct),
+            errorMessage: j.error_message ? String(j.error_message) : null,
+            topicManifest: safeJsonParse(j.topic_manifest_json as string, []),
+            questionsCreated: Number(j.questions_created || 0),
+            cardsCreated: Number(j.cards_created || 0),
+            frqsCreated: Number(j.frqs_created || 0),
+          })),
+          telemetrySummary: telemetry.map((t) => ({
+            stage: String(t.stage),
+            modelId: String(t.model_id),
+            calls: Number(t.calls || 0),
+            promptTokens: Number(t.prompt_tokens || 0),
+            completionTokens: Number(t.completion_tokens || 0),
+            reasoningTokens: Number(t.reasoning_tokens || 0),
+            estimatedCostUsd: Number(t.estimated_cost_usd || 0),
+            errorCount: Number(t.error_count || 0),
+          })),
+          chaptersPreview: Array.from(chaptersMap.values()),
+          stageRuns: stageRuns.map((r) => ({
+            chapter_id: String(r.chapter_id),
+            stage: String(r.stage),
+            batch_idx: String(r.batch_idx),
+            prompt_version: String(r.prompt_version),
+            model_id: String(r.model_id),
+            status: String(r.status),
+            parent_batch_key: r.parent_batch_key ? String(r.parent_batch_key) : null,
+            jsonl_output: r.jsonl_output ? String(r.jsonl_output) : null,
+            output_hash: r.output_hash ? String(r.output_hash) : null,
+            items_parsed: Number(r.items_parsed || 0),
+            items_dropped: Number(r.items_dropped || 0),
+            error_message: r.error_message ? String(r.error_message) : null,
+          })),
+        },
+        null,
+        2
+      )
+    );
+  });
+
+  app.post(
+    '/api/v1/ingest/documents/:id/import-stage-runs',
+    requireAuth,
+    (req: AuthedRequest, res: Response) => {
+      const user = req.user!;
+      const docId = clampString(req.params.id, 100);
+      const doc = db
+        .prepare('SELECT id FROM source_documents WHERE id = ? AND user_id = ?')
+        .get(docId, user.id) as { id: string } | undefined;
+      if (!doc) {
+        res.status(404).json({ error: 'Document not found.' });
+        return;
+      }
+
+      const rawRuns = Array.isArray(req.body?.stageRuns) ? req.body.stageRuns : null;
+      if (!rawRuns || rawRuns.length === 0) {
+        res.status(400).json({ error: 'Valid progress file with stageRuns is required.' });
+        return;
+      }
+      if (rawRuns.length > 5000) {
+        res.status(400).json({ error: 'Too many stage runs in backup (max 5000).' });
+        return;
+      }
+
+      const allowedStages = new Set(['topic_lock', 'pass1_qa', 'pass1_cards', 'pass1_frq', 'pass2_foils']);
+      const allowedStatuses = new Set(['completed', 'split']);
+      const ts = nowIso();
+      let imported = 0;
+
+      const upsertRun = db.prepare(
+        `INSERT INTO ingestion_stage_runs (
+           id, document_id, chapter_id, stage, batch_idx, prompt_version, model_id,
+           status, parent_batch_key, jsonl_output, output_hash, items_parsed, items_dropped,
+           error_message, created_at_utc, updated_at_utc
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(document_id, chapter_id, stage, batch_idx, prompt_version, model_id)
+         DO UPDATE SET
+           status = excluded.status,
+           parent_batch_key = excluded.parent_batch_key,
+           jsonl_output = excluded.jsonl_output,
+           output_hash = excluded.output_hash,
+           items_parsed = excluded.items_parsed,
+           items_dropped = excluded.items_dropped,
+           error_message = excluded.error_message,
+           updated_at_utc = excluded.updated_at_utc`
+      );
+
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        for (const item of rawRuns) {
+          if (!item || typeof item !== 'object') continue;
+          const r = item as Record<string, unknown>;
+          const stage = clampString(r.stage, 40, '');
+          const status = clampString(r.status, 20, '');
+          const chapterId = clampString(r.chapter_id, 120, '');
+          const batchIdx = clampString(r.batch_idx, 60, '');
+          const promptVersion = clampString(r.prompt_version, 40, 'v2.0');
+          const modelId = clampString(r.model_id, 160, '');
+          if (!allowedStages.has(stage) || !allowedStatuses.has(status) || !chapterId || !batchIdx || !modelId) {
+            continue;
+          }
+          const jsonl = typeof r.jsonl_output === 'string' ? r.jsonl_output : null;
+          const hash = jsonl
+            ? crypto.createHash('sha256').update(jsonl).digest('hex').slice(0, 24)
+            : null;
+          upsertRun.run(
+            `run-${crypto.randomUUID().slice(0, 12)}`,
+            docId,
+            chapterId,
+            stage,
+            batchIdx,
+            promptVersion,
+            modelId,
+            status,
+            r.parent_batch_key ? clampString(r.parent_batch_key, 60) : null,
+            jsonl,
+            hash,
+            Math.max(0, Math.floor(Number(r.items_parsed) || 0)),
+            Math.max(0, Math.floor(Number(r.items_dropped) || 0)),
+            r.error_message ? clampString(r.error_message, 300) : null,
+            ts,
+            ts
+          );
+          imported += 1;
+        }
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+
+      res.json({ ok: true, documentId: docId, imported });
+    }
+  );
 
   app.get('/api/v1/ingest/documents/:id/events', requireAuth, (req: AuthedRequest, res: Response) => {
     const docId = clampString(req.params.id, 100);

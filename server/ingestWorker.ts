@@ -529,8 +529,25 @@ export class IngestWorker {
       .get(documentId, chapterId, stage, batchIdx, promptVersion, modelId) as
       | { id: string; status: string; jsonl_output: string | null }
       | undefined;
-    if (!row) return null;
-    return { id: row.id, status: row.status, jsonlOutput: row.jsonl_output };
+    if (row) return { id: row.id, status: row.status, jsonlOutput: row.jsonl_output };
+
+    // Keep locked chapter topics intact when swapping light/foil models on resume.
+    if (stage === 'topic_lock') {
+      const anyCompleted = this.db
+        .prepare(
+          `SELECT id, status, jsonl_output FROM ingestion_stage_runs
+           WHERE document_id = ? AND chapter_id = ? AND stage = 'topic_lock' AND batch_idx = ?
+             AND prompt_version = ? AND status = 'completed'
+           ORDER BY updated_at_utc DESC LIMIT 1`
+        )
+        .get(documentId, chapterId, batchIdx, promptVersion) as
+        | { id: string; status: string; jsonl_output: string | null }
+        | undefined;
+      if (anyCompleted) {
+        return { id: anyCompleted.id, status: anyCompleted.status, jsonlOutput: anyCompleted.jsonl_output };
+      }
+    }
+    return null;
   }
 
   private saveStageRun(params: {

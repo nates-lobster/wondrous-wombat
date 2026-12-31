@@ -644,4 +644,162 @@ describe('Textbook Ingestion Pipeline v2', () => {
     assert.equal(capped[1].pageEnd, 119);
     assert.throws(() => buildManualTocChapters([{ chapter: '1', tocStart: 490 }], 24, 500));
   });
+
+  it('exports inspectable progress JSON, restores cached main-model runs, and resumes after foil model swap', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'osmosis-pipe-export-'));
+    tempDirs.push(tmpDir);
+
+    let foilUnavailable = true;
+    const calledStages: string[] = [];
+
+    const fakeLlmCaller: PipelineLlmCaller = async ({ request, telemetry }) => {
+      calledStages.push(`${telemetry.stage}:${request.model}`);
+      if (foilUnavailable && telemetry.stage === 'pass2_foils') {
+        throw new Error('Foil model temporarily unavailable');
+      }
+      const base: Omit<LlmCallResult, 'text' | 'finishReason'> = {
+        promptTokens: 60,
+        completionTokens: 30,
+        reasoningTokens: 0,
+        imageCount: request.parts.filter((p) => p.type === 'image').length,
+        estimatedCostUsd: 0.001,
+        latencyMs: 5,
+        httpStatus: 200,
+        provider: 'openrouter',
+        modelId: request.model,
+      };
+      if (telemetry.stage === 'topic_lock') {
+        return { ...base, finishReason: 'stop', text: '{"topic":"Cell Cycle"}' };
+      }
+      if (telemetry.stage === 'pass1_qa') {
+        return {
+          ...base,
+          finishReason: 'stop',
+          text: '{"id":"e1","topic":"Cell Cycle","q":"When does DNA replicate?","a":"S phase","why":"DNA synthesis happens in S phase.","ref":"DNA replicates during S phase","page_hint":1}',
+        };
+      }
+      if (telemetry.stage === 'pass1_cards') {
+        return { ...base, finishReason: 'stop', text: '{"topic":"Cell Cycle","point":"Interphase includes G1, S, and G2."}' };
+      }
+      if (telemetry.stage === 'pass1_frq') {
+        return {
+          ...base,
+          finishReason: 'stop',
+          text: '{"topic":"Cell Cycle","prompt":"Name the phase of DNA replication.","sample_answer":"S phase.","rubric":[{"label":"Identifies S phase","weight":1}],"ref":"DNA replicates during S phase","page_hint":1}',
+        };
+      }
+      if (telemetry.stage === 'pass2_foils') {
+        return { ...base, finishReason: 'stop', text: '{"id":"e1","distractors":["G1 phase","G2 phase","M phase"]}' };
+      }
+      return { ...base, finishReason: 'stop', text: '' };
+    };
+
+    const ctx = createOsmosisServer({
+      dataDir: tmpDir,
+      startWorker: false,
+      geminiAdapters: { llmCaller: fakeLlmCaller },
+    });
+    const server = ctx.app.listen(0);
+    const addr = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    const prevBypass = process.env.INGEST_BYPASS_PHRASE;
+    const prevLight = process.env.OPENROUTER_MODEL_LIGHT;
+    process.env.INGEST_BYPASS_PHRASE = 'export-phrase';
+
+    try {
+      const regRes = await fetch(`${baseUrl}/api/v1/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'exp@example.com', password: 'password123', displayName: 'Exp' }),
+      });
+      const { token } = (await regRes.json()) as { token: string };
+      const wsId = 'ws-exp-1';
+      await fetch(`${baseUrl}/api/v1/sync/workspace/${wsId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ id: wsId, name: 'Exp WS', settings: {}, questions: [], cards: [], sessions: [], checkpoints: [] }),
+      });
+
+      const pdf = await PDFDocument.create();
+      const page1 = pdf.addPage([612, 792]);
+      page1.drawText('DNA replicates during S phase before mitosis begins.', { x: 50, y: 700, size: 11 });
+      const pdfBytes = Buffer.from(await pdf.save());
+
+      const quoteRes = await fetch(`${baseUrl}/api/v1/ingest/quote?workspaceId=${wsId}&title=Bio%20Draft&density=50`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/pdf', Authorization: `Bearer ${token}` },
+        body: pdfBytes,
+      });
+      const quote = (await quoteRes.json()) as { documentId: string };
+
+      await fetch(`${baseUrl}/api/v1/ingest/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ documentId: quote.documentId, mcqDensity: 50, bypassPhrase: 'export-phrase' }),
+      });
+
+      const jobRow = ctx.db
+        .prepare('SELECT * FROM ingestion_jobs WHERE document_id = ? LIMIT 1')
+        .get(quote.documentId) as Record<string, unknown>;
+      await ctx.ingestWorker.runJob(jobRow);
+
+      // Export saved progress while foil failed
+      const expRes = await fetch(`${baseUrl}/api/v1/ingest/documents/${quote.documentId}/export`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(expRes.status, 200);
+      const bundle = (await expRes.json()) as {
+        format: string;
+        chaptersPreview: Array<{ baseQa: unknown[]; keypointCards: unknown[]; frqs: unknown[] }>;
+        stageRuns: unknown[];
+      };
+      assert.equal(bundle.format, 'osmosis_ingest_progress_v1');
+      assert.ok(bundle.chaptersPreview[0].baseQa.length >= 1);
+      assert.equal(bundle.chaptersPreview[0].keypointCards.length, 1);
+      assert.equal(bundle.chaptersPreview[0].frqs.length, 1);
+      assert.ok(bundle.stageRuns.length >= 4);
+
+      // Wipe stageRuns to simulate redeploy recovery, then restore from bundle
+      ctx.db.prepare('DELETE FROM ingestion_stage_runs WHERE document_id = ?').run(quote.documentId);
+      const impRes = await fetch(`${baseUrl}/api/v1/ingest/documents/${quote.documentId}/import-stage-runs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ stageRuns: bundle.stageRuns }),
+      });
+      assert.equal(impRes.status, 200);
+      const impJson = (await impRes.json()) as { imported: number };
+      assert.equal(impJson.imported, bundle.stageRuns.length);
+
+      // Swap foil model to a working one & retry failed chapters — main model + topic_lock MUST NOT re-run!
+      calledStages.length = 0;
+      foilUnavailable = false;
+      process.env.OPENROUTER_MODEL_LIGHT = 'openrouter/backup-foil-model';
+
+      const retryAllRes = await fetch(`${baseUrl}/api/v1/ingest/documents/${quote.documentId}/retry-failed`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(retryAllRes.status, 202);
+      const retriedJob = ctx.db
+        .prepare('SELECT * FROM ingestion_jobs WHERE document_id = ? LIMIT 1')
+        .get(quote.documentId) as Record<string, unknown>;
+      await ctx.ingestWorker.runJob(retriedJob);
+
+      assert.deepEqual(calledStages, ['pass2_foils:openrouter/backup-foil-model']);
+      const doneJob = ctx.db
+        .prepare('SELECT stage, questions_created, cards_created, frqs_created FROM ingestion_jobs WHERE id = ?')
+        .get(String(jobRow.id)) as { stage: string; questions_created: number; cards_created: number; frqs_created: number };
+      assert.equal(doneJob.stage, 'done');
+      assert.equal(doneJob.questions_created, 1);
+      assert.equal(doneJob.cards_created, 1);
+      assert.equal(doneJob.frqs_created, 1);
+    } finally {
+      if (prevBypass === undefined) delete process.env.INGEST_BYPASS_PHRASE;
+      else process.env.INGEST_BYPASS_PHRASE = prevBypass;
+      if (prevLight === undefined) delete process.env.OPENROUTER_MODEL_LIGHT;
+      else process.env.OPENROUTER_MODEL_LIGHT = prevLight;
+      server.close();
+      ctx.close();
+    }
+  });
 });

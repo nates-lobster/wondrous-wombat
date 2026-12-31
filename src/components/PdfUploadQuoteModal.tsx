@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Download,
   FileUp,
   KeyRound,
   Loader2,
@@ -11,6 +12,7 @@ import {
   RotateCcw,
   Sparkles,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { useOsmosis } from '../context/OsmosisContext';
 import { api } from '../core/storage';
@@ -101,12 +103,18 @@ export function PdfUploadQuoteModal() {
   const { pushToast } = useToast();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const restoreInputRef = useRef<HTMLInputElement>(null);
   const lastDoneCountRef = useRef<number>(0);
 
   const [uploadPct, setUploadPct] = useState<number>(0);
   const [quoting, setQuoting] = useState(false);
   const [starting, setStarting] = useState(false);
   const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
+  const [retryingAll, setRetryingAll] = useState(false);
+  const [exportingDocId, setExportingDocId] = useState<string | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const [savedDocs, setSavedDocs] = useState<SourceDocumentSummary[]>([]);
+  const [activeDocTitle, setActiveDocTitle] = useState<string>('textbook');
   const [density, setDensity] = useState<McqDensityOption>(100);
   const [showOutline, setShowOutline] = useState(false);
   const [editingToc, setEditingToc] = useState(false);
@@ -121,6 +129,15 @@ export function PdfUploadQuoteModal() {
   const [progress, setProgress] = useState<JobProgressItem[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const loadSavedDocuments = async () => {
+    try {
+      const { documents } = await api.listDocuments();
+      setSavedDocs(documents as SourceDocumentSummary[]);
+    } catch {
+      // ignore transient list error
+    }
+  };
+
   useEffect(() => {
     if (!pdfUploadOpen) {
       setQuote(null);
@@ -129,6 +146,9 @@ export function PdfUploadQuoteModal() {
       setErrorMsg(null);
       setQuoting(false);
       setStarting(false);
+      setRetryingAll(false);
+      setExportingDocId(null);
+      setRestoring(false);
       setUploadPct(0);
       setShowOutline(false);
       setEditingToc(false);
@@ -140,8 +160,10 @@ export function PdfUploadQuoteModal() {
       setBypassPhrase('');
       setDensity(100);
       lastDoneCountRef.current = 0;
+    } else if (user) {
+      void loadSavedDocuments();
     }
-  }, [pdfUploadOpen]);
+  }, [pdfUploadOpen, user]);
 
   // Trigger a clean delta sync when a chapter newly completes so artifacts appear immediately
   useEffect(() => {
@@ -363,6 +385,7 @@ export function PdfUploadQuoteModal() {
         onlyChapter1: opts.onlyChapter1,
       });
       setActiveDocId(res.documentId);
+      setActiveDocTitle(quote.title);
       setProgress(
         quote.chapters
           .slice(0, opts.onlyChapter1 ? 1 : quote.chapters.length)
@@ -415,6 +438,81 @@ export function PdfUploadQuoteModal() {
       ? 'Split from contents pages'
       : 'Split into even chapter spans';
 
+  const handleRetryAllFailed = async (docId: string) => {
+    setRetryingAll(true);
+    try {
+      const res = await api.retryFailedChapters(docId);
+      setProgress((prev) =>
+        prev.map((j) =>
+          j.stage === 'failed' ? { ...j, stage: 'queued', progressPct: 0, errorMessage: null } : j
+        )
+      );
+      pushToast(
+        res.retriedCount > 0
+          ? `Re-queued ${res.retriedCount} failed chapter${res.retriedCount === 1 ? '' : 's'} using cached main-model output.`
+          : 'No failed chapters to retry.',
+        'success'
+      );
+    } catch (err) {
+      pushToast((err as Error).message || 'Could not retry failed chapters.', 'error');
+    } finally {
+      setRetryingAll(false);
+    }
+  };
+
+  const handleExportProgress = async (docId: string, title: string) => {
+    setExportingDocId(docId);
+    try {
+      await api.exportDocumentProgress(docId, title);
+      pushToast('Downloaded progress JSON with parsed outputs and stage cache.', 'success');
+    } catch (err) {
+      pushToast((err as Error).message || 'Could not export progress.', 'error');
+    } finally {
+      setExportingDocId(null);
+    }
+  };
+
+  const handleRestoreProgressFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activeDocId) return;
+    setRestoring(true);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as { stageRuns?: unknown[] };
+      if (!Array.isArray(parsed.stageRuns) || parsed.stageRuns.length === 0) {
+        throw new Error('This file does not contain saved stageRuns.');
+      }
+      const res = await api.importDocumentStageRuns(activeDocId, parsed.stageRuns);
+      pushToast(`Restored ${res.imported} cached batch${res.imported === 1 ? '' : 'es'}. You can retry failed chapters now.`, 'success');
+    } catch (err) {
+      pushToast((err as Error).message || 'Could not restore progress file.', 'error');
+    } finally {
+      setRestoring(false);
+    }
+  };
+
+  const openSavedDocument = (doc: SourceDocumentSummary) => {
+    setActiveDocId(doc.id);
+    setActiveDocTitle(doc.title);
+    setProgress(
+      doc.jobs.map((j) => ({
+        id: j.id,
+        chapterIndex: j.chapterIndex,
+        title: j.chapterTitle,
+        stage: j.stage,
+        progressPct: j.progressPct,
+        errorMessage: j.errorMessage,
+        questionsCreated: j.questionsCreated,
+        cardsCreated: j.cardsCreated,
+        frqsCreated: j.frqsCreated,
+        creditsRefunded: j.creditsRefunded,
+      }))
+    );
+  };
+
+  const failedCount = progress.filter((j) => j.stage === 'failed').length;
+
   return (
     <Modal
       open={pdfUploadOpen}
@@ -441,12 +539,53 @@ export function PdfUploadQuoteModal() {
         </div>
       ) : activeDocId ? (
         <div className="space-y-4">
-          <div className="flex items-baseline justify-between gap-2">
-            <div className="text-sm font-medium text-[var(--text-primary)]">
-              Whole-book progress
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-sm font-medium text-[var(--text-primary)] truncate max-w-xs">
+                {activeDocTitle}
+              </div>
+              <div className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+                {progress.filter((j) => j.stage === 'done').length} / {progress.length} chapters done
+                {failedCount > 0 ? ` · ${failedCount} failed` : ''}
+              </div>
             </div>
-            <div className="font-mono text-xs text-[var(--text-muted)] tabular-nums">
-              {progress.filter((j) => j.stage === 'done').length} / {progress.length} chapters done
+            <div className="flex flex-wrap items-center gap-1.5">
+              <input
+                ref={restoreInputRef}
+                type="file"
+                accept="application/json,.json"
+                onChange={(e) => void handleRestoreProgressFile(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={exportingDocId === activeDocId}
+                onClick={() => void handleExportProgress(activeDocId, activeDocTitle)}
+                className="glass-button inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+              >
+                <Download className="h-3 w-3" />
+                {exportingDocId === activeDocId ? 'Saving...' : 'Export JSON'}
+              </button>
+              <button
+                type="button"
+                disabled={restoring}
+                onClick={() => restoreInputRef.current?.click()}
+                className="glass-button inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+              >
+                <Upload className="h-3 w-3" />
+                {restoring ? 'Restoring...' : 'Restore'}
+              </button>
+              {failedCount > 0 && (
+                <button
+                  type="button"
+                  disabled={retryingAll}
+                  onClick={() => void handleRetryAllFailed(activeDocId)}
+                  className="btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  {retryingAll ? 'Retrying...' : `Retry failed (${failedCount})`}
+                </button>
+              )}
             </div>
           </div>
           <div className="max-h-80 space-y-2.5 overflow-y-auto pr-1">
@@ -505,7 +644,17 @@ export function PdfUploadQuoteModal() {
             })}
           </div>
           <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
-            <span>Chapter 1 runs first so you can begin studying while later chapters finish.</span>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveDocId(null);
+                setProgress([]);
+                void loadSavedDocuments();
+              }}
+              className="text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline-offset-2 hover:underline"
+            >
+              Back to uploads
+            </button>
             <button type="button" onClick={closePdfUpload} className="glass-button shrink-0 px-4 py-2 text-sm">
               Close
             </button>
@@ -888,6 +1037,54 @@ export function PdfUploadQuoteModal() {
                 >
                   {starting ? 'Starting...' : 'Start whole-book ingestion'}
                 </button>
+              </div>
+            </div>
+          )}
+
+          {!quote && savedDocs.length > 0 && (
+            <div className="space-y-2 border-t border-[var(--border-base)] pt-3">
+              <div className="text-[11px] font-mono uppercase tracking-wider text-[var(--text-muted)]">
+                Saved &amp; in-progress books
+              </div>
+              <div className="max-h-48 divide-y divide-[var(--border-hairline)] overflow-y-auto border border-[var(--border-base)] bg-[var(--bg-canvas)]/50">
+                {savedDocs.map((doc) => {
+                  const done = doc.jobs.filter((j) => j.stage === 'done').length;
+                  const failed = doc.jobs.filter((j) => j.stage === 'failed').length;
+                  return (
+                    <div
+                      key={doc.id}
+                      className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-medium text-[var(--text-primary)]">{doc.title}</div>
+                        <div className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+                          {doc.pageCount} pp · {done}/{doc.jobs.length} done
+                          {failed > 0 ? ` · ${failed} failed` : ''}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={exportingDocId === doc.id}
+                          onClick={() => void handleExportProgress(doc.id, doc.title)}
+                          className="glass-button inline-flex items-center gap-1 px-2 py-1 text-[11px]"
+                        >
+                          <Download className="h-3 w-3" />
+                          JSON
+                        </button>
+                        {doc.jobs.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => openSavedDocument(doc)}
+                            className="btn-primary px-2.5 py-1 text-[11px]"
+                          >
+                            {failed > 0 ? 'Resume' : 'View'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}

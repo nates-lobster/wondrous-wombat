@@ -568,6 +568,36 @@ export const api = {
       `/api/v1/ingest/documents/${encodeURIComponent(documentId)}/retry-chapter/${encodeURIComponent(jobId)}`,
       { method: 'POST' }
     ),
+  retryFailedChapters: (documentId: string) =>
+    apiFetch<{ ok: boolean; documentId?: string; retriedCount: number }>(
+      `/api/v1/ingest/documents/${encodeURIComponent(documentId)}/retry-failed`,
+      { method: 'POST' }
+    ),
+  exportDocumentProgress: async (documentId: string, fallbackName = 'textbook'): Promise<void> => {
+    const res = await fetch(`/api/v1/ingest/documents/${encodeURIComponent(documentId)}/export`, {
+      credentials: 'include',
+      headers: memoryToken ? { Authorization: `Bearer ${memoryToken}` } : undefined,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error((err as { error?: string }).error || 'Could not export progress.');
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const safe = fallbackName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'textbook';
+    a.download = `${safe}-progress.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  },
+  importDocumentStageRuns: (documentId: string, stageRuns: unknown[]) =>
+    apiFetch<{ ok: boolean; documentId: string; imported: number }>(
+      `/api/v1/ingest/documents/${encodeURIComponent(documentId)}/import-stage-runs`,
+      { method: 'POST', body: JSON.stringify({ stageRuns }) }
+    ),
   listDocuments: () =>
     apiFetch<{ documents: import('./types').SourceDocumentSummary[] }>('/api/v1/ingest/documents'),
   getCitationPage: (documentId: string, pageNum: number) =>
