@@ -15,6 +15,7 @@ import {
 } from '../server/llmProvider';
 import {
   buildChapterSpansFromStarts,
+  buildManualTocChapters,
   renderChapterPagesFromPdf,
   verifyCitationRef,
   type PageWordIndex,
@@ -279,12 +280,40 @@ describe('Textbook Ingestion Pipeline v2', () => {
       assert.equal(quote.creditsRequired, computeWholeBookQuoteCredits(2, 50).creditsRequired);
       assert.ok(quote.densityQuotes['150'] >= quote.densityQuotes['100']);
 
-      const startRes = await fetch(`${baseUrl}/api/v1/ingest/start`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ documentId: quote.documentId, mcqDensity: 50 }),
-      });
-      assert.equal(startRes.status, 202);
+      const prevBypass = process.env.INGEST_BYPASS_PHRASE;
+      process.env.INGEST_BYPASS_PHRASE = 'alpha-test-phrase';
+      try {
+        // Missing phrase MUST fail even with 500 credit balance
+        const noPhraseRes = await fetch(`${baseUrl}/api/v1/ingest/start`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ documentId: quote.documentId, mcqDensity: 50 }),
+        });
+        assert.equal(noPhraseRes.status, 403);
+
+        // Wrong phrase MUST fail
+        const badPhraseRes = await fetch(`${baseUrl}/api/v1/ingest/start`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ documentId: quote.documentId, mcqDensity: 50, bypassPhrase: 'wrong-phrase' }),
+        });
+        assert.equal(badPhraseRes.status, 403);
+
+        // Valid phrase succeeds and skips credits completely
+        const startRes = await fetch(`${baseUrl}/api/v1/ingest/start`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ documentId: quote.documentId, mcqDensity: 50, bypassPhrase: 'alpha-test-phrase' }),
+        });
+        assert.equal(startRes.status, 202);
+        const startJson = (await startRes.json()) as { creditsReserved: number; creditsBypassed: boolean };
+        assert.equal(startJson.creditsReserved, 0);
+        assert.equal(startJson.creditsBypassed, true);
+        assert.equal(ctx.billing.ensureBalanceRow(regJson.user.id).balanceMicros, 500 * 100);
+      } finally {
+        if (prevBypass === undefined) delete process.env.INGEST_BYPASS_PHRASE;
+        else process.env.INGEST_BYPASS_PHRASE = prevBypass;
+      }
 
       const jobRow = ctx.db
         .prepare('SELECT * FROM ingestion_jobs WHERE document_id = ? LIMIT 1')
@@ -445,17 +474,39 @@ describe('Textbook Ingestion Pipeline v2', () => {
       );
       const quote = (await quoteRes.json()) as { documentId: string; creditsRequired: number };
 
-      const startRes = await fetch(`${baseUrl}/api/v1/ingest/start`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ documentId: quote.documentId, mcqDensity: 100 }),
-      });
+      const prevBypass = process.env.INGEST_BYPASS_PHRASE;
+      process.env.INGEST_BYPASS_PHRASE = 'refund-test-phrase';
+      let startRes: globalThis.Response;
+      try {
+        startRes = await fetch(`${baseUrl}/api/v1/ingest/start`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ documentId: quote.documentId, mcqDensity: 100, bypassPhrase: 'refund-test-phrase' }),
+        });
+      } finally {
+        if (prevBypass === undefined) delete process.env.INGEST_BYPASS_PHRASE;
+        else process.env.INGEST_BYPASS_PHRASE = prevBypass;
+      }
       assert.equal(startRes.status, 202);
 
       const jobRow = ctx.db
         .prepare('SELECT * FROM ingestion_jobs WHERE document_id = ? LIMIT 1')
         .get(quote.documentId) as Record<string, unknown>;
-      await ctx.ingestWorker.runJob(jobRow);
+      // Explicitly simulate a paid reservation on this job to verify exact failure refund + retry settlement
+      const reserveMicros = Math.round(quote.creditsRequired * 100);
+      ctx.billing.reserveCredits({
+        userId: regJson.user.id,
+        costMicros: reserveMicros,
+        reason: 'pdf_reserve',
+        refType: 'job',
+        refId: String(jobRow.id),
+        idempotencyKey: `sim-reserve-${String(jobRow.id)}`,
+      });
+      ctx.db
+        .prepare('UPDATE ingestion_jobs SET credits_reserved = ? WHERE id = ?')
+        .run(quote.creditsRequired, String(jobRow.id));
+      const fundedJobRow = { ...jobRow, credits_reserved: quote.creditsRequired };
+      await ctx.ingestWorker.runJob(fundedJobRow);
 
       const failedJob = ctx.db
         .prepare('SELECT stage, credits_reserved, credits_refunded FROM ingestion_jobs WHERE id = ?')
@@ -558,5 +609,39 @@ describe('Textbook Ingestion Pipeline v2', () => {
         else process.env[k] = saved[k];
       }
     }
+  });
+
+  it('builds manual TOC spans with page offset, optional end pages, and back-matter exclusion', () => {
+    const manual = buildManualTocChapters(
+      [
+        { chapter: '1', tocStart: 1, tocEnd: 28 },
+        { chapter: '2', tocStart: 31 },
+        { chapter: '3', tocStart: 60, tocEnd: 85 },
+      ],
+      24, // printed p.1 is PDF p.25
+      500
+    );
+    assert.equal(manual.length, 3);
+    assert.deepEqual(
+      manual.map((c) => [c.title, c.pageStart, c.pageEnd]),
+      [
+        ['Chapter 1', 25, 52],
+        ['Chapter 2', 55, 83],
+        ['Chapter 3', 84, 109], // stops before glossaries/appendices
+      ]
+    );
+
+    const capped = buildChapterSpansFromStarts(
+      [
+        { title: 'Chapter 1', pageStart: 20 },
+        { title: 'Chapter 2', pageStart: 50 },
+      ],
+      400,
+      'Book',
+      120 // Appendix/Glossary starts at PDF p. 120
+    );
+    assert.equal(capped[0].pageEnd, 49);
+    assert.equal(capped[1].pageEnd, 119);
+    assert.throws(() => buildManualTocChapters([{ chapter: '1', tocStart: 490 }], 24, 500));
   });
 });

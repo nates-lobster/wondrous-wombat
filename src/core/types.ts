@@ -503,13 +503,21 @@ export interface SourceDocumentSummary {
 
 export type McqDensityOption = 50 | 100 | 150;
 
+export interface ManualTocEntry {
+  chapter: string;
+  tocStart: number;
+  tocEnd?: number | null;
+}
+
 export interface PdfQuoteResponse {
   documentId: string;
   title: string;
   pageCount: number;
+  billablePages?: number;
+  detectedPageOffset?: number;
   estimatedVisionPages: number;
   isScannedLikely: boolean;
-  tocSource?: 'bookmarks' | 'llm_fallback' | 'chunk_fallback' | string;
+  tocSource?: 'bookmarks' | 'llm_fallback' | 'chunk_fallback' | 'manual' | string;
   chapters: Array<{ index: number; chapterId?: string; title: string; pageStart: number; pageEnd: number }>;
   mcqDensity?: McqDensityOption;
   densityMultiplier?: number;
@@ -518,6 +526,8 @@ export interface PdfQuoteResponse {
   estimatedMcqs?: number;
   creditsRequired: number;
   balanceCredits: number;
+  bypassPhraseRequired?: boolean;
+  bypassPhraseConfigured?: boolean;
   trialEnabled?: boolean;
   trialEligible: boolean;
   trialPageCap: number;

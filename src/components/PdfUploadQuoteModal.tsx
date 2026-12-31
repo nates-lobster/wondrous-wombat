@@ -5,15 +5,59 @@ import {
   ChevronDown,
   ChevronUp,
   FileUp,
+  KeyRound,
   Loader2,
+  Plus,
   RotateCcw,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import { useOsmosis } from '../context/OsmosisContext';
 import { api } from '../core/storage';
 import type { McqDensityOption, PdfQuoteResponse, SourceDocumentSummary } from '../core/types';
 import { useToast } from './ui/ToastProvider';
 import { Modal } from './ui/Modal';
+
+interface ManualTocRow {
+  key: string;
+  chapter: string;
+  tocStart: string;
+  tocEnd: string;
+}
+
+function parseQuickTocPaste(rawText: string): ManualTocRow[] {
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const rows: ManualTocRow[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    // Matches:
+    //   "1, 1" | "1, 1, 33" | "Chapter 1: 1-33" | "Ch 2   34" | "3  68  95"
+    const mRange = line.match(
+      /^(?:chapter|ch\.?)?\s*([A-Za-z0-9]+(?:\s+[^,:\-\t]+)?)?\s*[,:\t-]\s*(\d+)\s*(?:[-–—,\t]\s*(\d+))?$/i
+    );
+    const mSpace = line.match(/^(?:(?:chapter|ch\.?)\s*)?(\d+)\s+(\d+)(?:\s+(\d+))?$/i);
+    if (mRange) {
+      rows.push({
+        key: `r-${Date.now()}-${i}`,
+        chapter: (mRange[1] || String(rows.length + 1)).trim(),
+        tocStart: mRange[2],
+        tocEnd: mRange[3] || '',
+      });
+    } else if (mSpace) {
+      rows.push({
+        key: `r-${Date.now()}-${i}`,
+        chapter: mSpace[1],
+        tocStart: mSpace[2],
+        tocEnd: mSpace[3] || '',
+      });
+    }
+  }
+  return rows;
+}
 
 interface JobProgressItem {
   id?: string;
@@ -52,7 +96,6 @@ export function PdfUploadQuoteModal() {
     activeWorkspace,
     user,
     openAuthModal,
-    setView,
     syncNow,
   } = useOsmosis();
   const { pushToast } = useToast();
@@ -66,6 +109,13 @@ export function PdfUploadQuoteModal() {
   const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
   const [density, setDensity] = useState<McqDensityOption>(100);
   const [showOutline, setShowOutline] = useState(false);
+  const [editingToc, setEditingToc] = useState(false);
+  const [pageOffsetInput, setPageOffsetInput] = useState('0');
+  const [tocRows, setTocRows] = useState<ManualTocRow[]>([]);
+  const [pasteText, setPasteText] = useState('');
+  const [showPasteBox, setShowPasteBox] = useState(false);
+  const [savingToc, setSavingToc] = useState(false);
+  const [bypassPhrase, setBypassPhrase] = useState('');
   const [quote, setQuote] = useState<PdfQuoteResponse | null>(null);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
   const [progress, setProgress] = useState<JobProgressItem[]>([]);
@@ -81,6 +131,13 @@ export function PdfUploadQuoteModal() {
       setStarting(false);
       setUploadPct(0);
       setShowOutline(false);
+      setEditingToc(false);
+      setPageOffsetInput('0');
+      setTocRows([]);
+      setPasteText('');
+      setShowPasteBox(false);
+      setSavingToc(false);
+      setBypassPhrase('');
       setDensity(100);
       lastDoneCountRef.current = 0;
     }
@@ -204,6 +261,17 @@ export function PdfUploadQuoteModal() {
         onProgress: setUploadPct,
       });
       setQuote(q);
+      const offset = Number.isFinite(Number(q.detectedPageOffset)) ? Math.floor(Number(q.detectedPageOffset)) : 0;
+      setPageOffsetInput(String(offset));
+      setTocRows(
+        q.chapters.map((ch, idx) => ({
+          key: `init-${idx}-${ch.pageStart}`,
+          chapter: ch.title.replace(/^Chapter\s+/i, '').replace(/[:\-].*$/, '').trim() || String(idx + 1),
+          tocStart: String(Math.max(1, ch.pageStart - offset)),
+          tocEnd: String(Math.max(1, ch.pageEnd - offset)),
+        }))
+      );
+      setEditingToc(false);
       if (q.mcqDensity === 50 || q.mcqDensity === 100 || q.mcqDensity === 150) {
         setDensity(q.mcqDensity);
       }
@@ -214,17 +282,83 @@ export function PdfUploadQuoteModal() {
     }
   };
 
+  const parsedOffset = Number.isFinite(Number(pageOffsetInput)) ? Math.floor(Number(pageOffsetInput)) : 0;
+  const activeBillablePages =
+    quote?.billablePages ??
+    (quote ? quote.chapters.reduce((n, c) => n + Math.max(1, c.pageEnd - c.pageStart + 1), 0) : 0);
   const activeCreditsRequired = quote?.densityQuotes?.[density] ?? quote?.creditsRequired ?? 0;
   const activeEstimatedMcqs = quote ? quote.chapters.length * density : 0;
 
+  const handleParsePaste = () => {
+    const parsed = parseQuickTocPaste(pasteText);
+    if (parsed.length === 0) {
+      setErrorMsg('No TOC lines matched. Try one per line like "1, 1" or "12, 412, 448".');
+      return;
+    }
+    setErrorMsg(null);
+    setTocRows(parsed);
+    setShowPasteBox(false);
+    pushToast(`Loaded ${parsed.length} chapter line${parsed.length === 1 ? '' : 's'}. Review and apply.`, 'success');
+  };
+
+  const handleApplyManualToc = async () => {
+    if (!quote) return;
+    const entries = tocRows
+      .map((r) => ({
+        chapter: r.chapter.trim(),
+        tocStart: Number(r.tocStart),
+        tocEnd: r.tocEnd.trim() === '' ? null : Number(r.tocEnd),
+      }))
+      .filter((r) => Number.isFinite(r.tocStart) && String(r.tocStart).trim() !== '');
+    if (entries.length === 0) {
+      setErrorMsg('Enter at least one chapter with a starting page.');
+      return;
+    }
+    setSavingToc(true);
+    setErrorMsg(null);
+    try {
+      const updated = await api.updateDocumentToc(quote.documentId, {
+        entries,
+        pageOffset: parsedOffset,
+        mcqDensity: density,
+      });
+      setQuote((prev) =>
+        prev
+          ? {
+              ...prev,
+              tocSource: updated.tocSource,
+              chapters: updated.chapters,
+              billablePages: updated.billablePages,
+              densityQuotes: updated.densityQuotes,
+              estimatedMcqs: updated.estimatedMcqs,
+              creditsRequired: updated.creditsRequired,
+              detectedPageOffset: updated.pageOffset,
+            }
+          : prev
+      );
+      setEditingToc(false);
+      setShowOutline(true);
+      pushToast(`Applied ${updated.chapters.length} manual chapter ranges (${updated.billablePages} pages).`, 'success');
+    } catch (err) {
+      setErrorMsg((err as Error).message || 'Could not apply manual TOC.');
+    } finally {
+      setSavingToc(false);
+    }
+  };
+
   const handleStart = async (opts: { useTrial?: boolean; onlyChapter1?: boolean } = {}) => {
     if (!quote) return;
+    if (!bypassPhrase.trim()) {
+      setErrorMsg('Enter the security phrase to proceed.');
+      return;
+    }
     setStarting(true);
     setErrorMsg(null);
     try {
       const res = await api.startIngestion({
         documentId: quote.documentId,
         mcqDensity: density,
+        bypassPhrase: bypassPhrase.trim(),
         useTrial: opts.useTrial,
         onlyChapter1: opts.onlyChapter1,
       });
@@ -240,7 +374,9 @@ export function PdfUploadQuoteModal() {
           }))
       );
       pushToast(
-        opts.useTrial
+        res.creditsBypassed
+          ? `Queued ${res.queuedChapters} chapter${res.queuedChapters === 1 ? '' : 's'} (credits bypassed).`
+          : opts.useTrial
           ? `Free Chapter-1 trial started (${res.trialGrantedPages} pages covered).`
           : `Queued ${res.queuedChapters} chapter${res.queuedChapters === 1 ? '' : 's'} for generation.`,
         'success'
@@ -271,7 +407,9 @@ export function PdfUploadQuoteModal() {
   };
 
   const tocLabel =
-    quote?.tocSource === 'bookmarks'
+    quote?.tocSource === 'manual'
+      ? 'Manual TOC'
+      : quote?.tocSource === 'bookmarks'
       ? 'Split from PDF bookmarks'
       : quote?.tocSource === 'llm_fallback'
       ? 'Split from contents pages'
@@ -282,7 +420,7 @@ export function PdfUploadQuoteModal() {
       open={pdfUploadOpen}
       onClose={closePdfUpload}
       title="Upload textbook PDF"
-      description="Inspect chapters, pick MCQ density per chapter, and confirm the whole-book quote before reserving credits."
+      description="Inspect or manually set chapter ranges from the TOC, pick MCQ density, and enter the security phrase to start."
       size="md"
     >
       {!user ? (
@@ -465,9 +603,14 @@ export function PdfUploadQuoteModal() {
               <div className="grid grid-cols-4 gap-2 border border-[var(--border-base)] bg-[var(--bg-subtle)]/35 p-3 text-center">
                 <div>
                   <div className="font-mono text-base font-semibold tabular-nums text-[var(--text-primary)]">
-                    {quote.pageCount}
+                    {activeBillablePages}
+                    {activeBillablePages !== quote.pageCount && (
+                      <span className="text-[11px] font-normal text-[var(--text-muted)]">
+                        /{quote.pageCount}
+                      </span>
+                    )}
                   </div>
-                  <div className="text-[11px] text-[var(--text-muted)]">Pages</div>
+                  <div className="text-[11px] text-[var(--text-muted)]">Selected pages</div>
                 </div>
                 <div>
                   <div className="font-mono text-base font-semibold tabular-nums text-[var(--text-primary)]">
@@ -485,40 +628,211 @@ export function PdfUploadQuoteModal() {
                   <div className="font-mono text-base font-semibold tabular-nums text-[var(--text-primary)]">
                     {activeCreditsRequired}
                   </div>
-                  <div className="text-[11px] text-[var(--text-muted)]">Credits</div>
+                  <div className="text-[11px] text-[var(--text-muted)]">Est. credits</div>
                 </div>
               </div>
 
-              {/* Collapsible detected chapter outline */}
+              {/* Chapter outline + manual TOC adjustment */}
               <div className="border border-[var(--border-base)] bg-[var(--bg-canvas)]/50">
-                <button
-                  type="button"
-                  onClick={() => setShowOutline((v) => !v)}
-                  className="flex w-full items-center justify-between px-3 py-2 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                >
-                  <span>
-                    {tocLabel} · {quote.chapters.length} chapters
-                  </span>
-                  {showOutline ? (
-                    <ChevronUp className="h-3.5 w-3.5" />
-                  ) : (
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  )}
-                </button>
-                {showOutline && (
-                  <div className="max-h-40 divide-y divide-[var(--border-hairline)] overflow-y-auto border-t border-[var(--border-base)] px-3 py-1">
-                    {quote.chapters.map((ch) => (
-                      <div
-                        key={ch.index}
-                        className="flex items-center justify-between gap-3 py-1.5 text-xs"
+                <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setShowOutline((v) => !v)}
+                    className="inline-flex items-center gap-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  >
+                    <span>
+                      {tocLabel} · {quote.chapters.length} chapters
+                    </span>
+                    {showOutline ? (
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingToc((v) => !v);
+                      setShowOutline(true);
+                    }}
+                    className="font-mono text-[11px] text-[var(--accent)] hover:underline"
+                  >
+                    {editingToc ? 'Cancel edit' : 'Edit TOC manually'}
+                  </button>
+                </div>
+
+                {editingToc ? (
+                  <div className="space-y-3 border-t border-[var(--border-base)] p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <label className="inline-flex items-center gap-2 text-[var(--text-secondary)]">
+                        <span>PDF page offset</span>
+                        <input
+                          type="number"
+                          value={pageOffsetInput}
+                          onChange={(e) => setPageOffsetInput(e.target.value)}
+                          className="w-16 border border-[var(--border-base)] bg-[var(--bg-canvas)] px-2 py-1 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setShowPasteBox((v) => !v)}
+                        className="text-[11px] font-medium text-[var(--accent)] hover:underline"
                       >
-                        <span className="truncate text-[var(--text-secondary)]">{ch.title}</span>
-                        <span className="shrink-0 font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
-                          p. {ch.pageStart}–{ch.pageEnd}
-                        </span>
+                        {showPasteBox ? 'Hide paste box' : 'Paste TOC lines'}
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      PDF page = TOC page + offset (e.g. if printed p. 1 starts on PDF p. 25, enter offset <span className="font-mono">24</span>). Leave End blank to stop right before the next chapter.
+                    </p>
+
+                    {showPasteBox && (
+                      <div className="space-y-2 border border-[var(--border-base)] bg-[var(--bg-subtle)]/30 p-2.5">
+                        <textarea
+                          rows={4}
+                          value={pasteText}
+                          onChange={(e) => setPasteText(e.target.value)}
+                          placeholder={'One chapter per line:\n1, 1\n2, 34\n3, 68\n12, 412, 448'}
+                          className="w-full resize-y border border-[var(--border-base)] bg-[var(--bg-canvas)] p-2 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                        />
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            onClick={handleParsePaste}
+                            className="glass-button px-2.5 py-1 text-[11px]"
+                          >
+                            Parse lines
+                          </button>
+                        </div>
                       </div>
-                    ))}
+                    )}
+
+                    <div className="grid grid-cols-[1fr_4.5rem_4.5rem_5.5rem_1.75rem] gap-1.5 text-[10px] font-mono uppercase tracking-wider text-[var(--text-muted)]">
+                      <span>Chapter</span>
+                      <span>TOC start</span>
+                      <span>End (opt.)</span>
+                      <span>PDF range</span>
+                      <span />
+                    </div>
+                    <div className="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+                      {tocRows.map((row, i) => {
+                        const tStart = Math.floor(Number(row.tocStart));
+                        const nextValidStart = tocRows
+                          .slice(i + 1)
+                          .map((r) => Math.floor(Number(r.tocStart)))
+                          .find((n) => Number.isFinite(n));
+                        const hasStart = row.tocStart.trim() !== '' && Number.isFinite(tStart);
+                        const pdfStart = hasStart ? tStart + parsedOffset : NaN;
+                        const hasEnd = row.tocEnd.trim() !== '' && Number.isFinite(Number(row.tocEnd));
+                        const pdfEnd = hasEnd
+                          ? Math.floor(Number(row.tocEnd)) + parsedOffset
+                          : Number.isFinite(nextValidStart)
+                          ? nextValidStart! + parsedOffset - 1
+                          : quote.pageCount;
+                        const inRange =
+                          hasStart && pdfStart >= 1 && pdfStart <= quote.pageCount && pdfEnd >= pdfStart;
+                        return (
+                          <div
+                            key={row.key}
+                            className="grid grid-cols-[1fr_4.5rem_4.5rem_5.5rem_1.75rem] items-center gap-1.5"
+                          >
+                            <input
+                              type="text"
+                              value={row.chapter}
+                              onChange={(e) =>
+                                setTocRows((prev) =>
+                                  prev.map((r) => (r.key === row.key ? { ...r, chapter: e.target.value } : r))
+                                )
+                              }
+                              placeholder="1"
+                              className="min-w-0 border border-[var(--border-base)] bg-[var(--bg-canvas)] px-2 py-1 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                            />
+                            <input
+                              type="number"
+                              value={row.tocStart}
+                              onChange={(e) =>
+                                setTocRows((prev) =>
+                                  prev.map((r) => (r.key === row.key ? { ...r, tocStart: e.target.value } : r))
+                                )
+                              }
+                              placeholder="1"
+                              className="border border-[var(--border-base)] bg-[var(--bg-canvas)] px-1.5 py-1 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                            />
+                            <input
+                              type="number"
+                              value={row.tocEnd}
+                              onChange={(e) =>
+                                setTocRows((prev) =>
+                                  prev.map((r) => (r.key === row.key ? { ...r, tocEnd: e.target.value } : r))
+                                )
+                              }
+                              placeholder="auto"
+                              className="border border-[var(--border-base)] bg-[var(--bg-canvas)] px-1.5 py-1 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                            />
+                            <span
+                              className={`truncate font-mono text-[11px] tabular-nums ${
+                                inRange ? 'text-[var(--text-muted)]' : 'text-[var(--state-due)]'
+                              }`}
+                            >
+                              {hasStart ? (inRange ? `p.${pdfStart}–${Math.min(quote.pageCount, pdfEnd)}` : 'Range err') : '—'}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label="Remove chapter row"
+                              onClick={() => setTocRows((prev) => prev.filter((r) => r.key !== row.key))}
+                              className="flex h-6 w-6 items-center justify-center text-[var(--text-muted)] hover:text-[var(--state-due)]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setTocRows((prev) => [
+                            ...prev,
+                            {
+                              key: `new-${Date.now()}-${prev.length}`,
+                              chapter: String(prev.length + 1),
+                              tocStart: '',
+                              tocEnd: '',
+                            },
+                          ])
+                        }
+                        className="glass-button inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+                      >
+                        <Plus className="h-3 w-3" />
+                        Add chapter
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingToc}
+                        onClick={() => void handleApplyManualToc()}
+                        className="btn-primary px-3 py-1.5 text-xs disabled:opacity-50"
+                      >
+                        {savingToc ? 'Applying...' : 'Apply manual TOC'}
+                      </button>
+                    </div>
                   </div>
+                ) : (
+                  showOutline && (
+                    <div className="max-h-40 divide-y divide-[var(--border-hairline)] overflow-y-auto border-t border-[var(--border-base)] px-3 py-1">
+                      {quote.chapters.map((ch) => (
+                        <div
+                          key={ch.index}
+                          className="flex items-center justify-between gap-3 py-1.5 text-xs"
+                        >
+                          <span className="truncate text-[var(--text-secondary)]">{ch.title}</span>
+                          <span className="shrink-0 font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+                            PDF p. {ch.pageStart}–{ch.pageEnd}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )
                 )}
               </div>
 
@@ -532,18 +846,32 @@ export function PdfUploadQuoteModal() {
                 </div>
               )}
 
-              <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
-                <span>Your credit balance</span>
-                <span className="font-mono tabular-nums text-[var(--text-primary)]">
-                  {quote.balanceCredits.toFixed(2)} cr
-                </span>
+              {/* Required testing security phrase gate */}
+              <div className="space-y-1.5 border border-[var(--border-base)] bg-[var(--bg-subtle)]/25 p-3">
+                <label className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
+                  <KeyRound className="h-3.5 w-3.5 text-[var(--accent)]" />
+                  <span>Security phrase (required to start)</span>
+                </label>
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={bypassPhrase}
+                  onChange={(e) => setBypassPhrase(e.target.value)}
+                  placeholder="Enter testing phrase to skip credits"
+                  className="w-full border border-[var(--border-base)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                />
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  {quote.bypassPhraseConfigured === false
+                    ? 'INGEST_BYPASS_PHRASE is not set on this server yet. Add it in Settings > Secrets to enable testing.'
+                    : 'Cannot proceed without a valid phrase. Credits are skipped during testing when accepted.'}
+                </p>
               </div>
 
               <div className="flex flex-wrap items-center justify-end gap-2">
                 {quote.trialEnabled && quote.trialEligible && (
                   <button
                     type="button"
-                    disabled={starting}
+                    disabled={starting || !bypassPhrase.trim() || editingToc}
                     onClick={() => void handleStart({ useTrial: true, onlyChapter1: true })}
                     className="glass-button inline-flex items-center gap-2 px-4 py-2 text-sm disabled:opacity-50"
                   >
@@ -552,29 +880,14 @@ export function PdfUploadQuoteModal() {
                   </button>
                 )}
 
-                {quote.balanceCredits >= activeCreditsRequired ? (
-                  <button
-                    type="button"
-                    disabled={starting}
-                    onClick={() => void handleStart()}
-                    className="btn-primary px-4 py-2 text-sm disabled:opacity-50"
-                  >
-                    {starting
-                      ? 'Reserving...'
-                      : `Start whole-book ingestion (${activeCreditsRequired} cr)`}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      closePdfUpload();
-                      setView('settings');
-                    }}
-                    className="btn-primary px-4 py-2 text-sm"
-                  >
-                    Buy credits in Settings
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={starting || !bypassPhrase.trim() || editingToc}
+                  onClick={() => void handleStart()}
+                  className="btn-primary px-4 py-2 text-sm disabled:opacity-50"
+                >
+                  {starting ? 'Starting...' : 'Start whole-book ingestion'}
+                </button>
               </div>
             </div>
           )}

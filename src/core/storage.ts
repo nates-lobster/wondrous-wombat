@@ -523,9 +523,31 @@ export const api = {
       xhr.onerror = () => reject(new Error('Network error while uploading PDF.'));
       xhr.send(file);
     }),
+  updateDocumentToc: (
+    documentId: string,
+    payload: {
+      entries: import('./types').ManualTocEntry[];
+      pageOffset: number;
+      mcqDensity?: number;
+    }
+  ) =>
+    apiFetch<{
+      documentId: string;
+      tocSource: string;
+      pageOffset: number;
+      chapters: Array<{ index: number; chapterId?: string; title: string; pageStart: number; pageEnd: number }>;
+      billablePages: number;
+      densityQuotes: Record<import('./types').McqDensityOption, number>;
+      estimatedMcqs: number;
+      creditsRequired: number;
+    }>(`/api/v1/ingest/documents/${encodeURIComponent(documentId)}/toc`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   startIngestion: (payload: {
     documentId: string;
     mcqDensity?: number;
+    bypassPhrase: string;
     useTrial?: boolean;
     onlyChapter1?: boolean;
   }) =>
@@ -534,6 +556,7 @@ export const api = {
       documentId: string;
       mcqDensity?: number;
       creditsReserved?: number;
+      creditsBypassed?: boolean;
       trialGrantedPages: number;
       queuedChapters: number;
     }>('/api/v1/ingest/start', {

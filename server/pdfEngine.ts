@@ -9,14 +9,26 @@ export const MAX_PDF_PAGES = Math.max(50, Number(process.env.INGEST_MAX_PDF_PAGE
 export const WEBP_MAX_WIDTH = Math.max(640, Math.min(2048, Number(process.env.INGEST_WEBP_MAX_WIDTH) || 1152));
 export const WEBP_QUALITY = Math.max(50, Math.min(95, Number(process.env.INGEST_WEBP_QUALITY) || 78));
 
-export type TocSource = 'bookmarks' | 'llm_fallback' | 'chunk_fallback';
+export type TocSource = 'bookmarks' | 'llm_fallback' | 'chunk_fallback' | 'manual';
+
+export interface ChapterStartInput {
+  title: string;
+  pageStart: number; // 1-indexed inclusive
+  pageEnd?: number;  // optional explicit 1-indexed inclusive end page
+}
+
+export interface ManualTocEntry {
+  chapter: string;
+  tocStart: number;
+  tocEnd?: number | null;
+}
 
 export interface ParsedChapterSpan {
   index: number;
   chapterId: string;
   title: string;
-  pageStart: number; // 1-indexed inclusive
-  pageEnd: number;   // 1-indexed inclusive
+  pageStart: number; // 1-indexed inclusive PDF page
+  pageEnd: number;   // 1-indexed inclusive PDF page
 }
 
 /**
@@ -38,6 +50,7 @@ export interface PdfInspectionResult {
   isScannedLikely: boolean;
   tocSource: TocSource;
   needsTocFallback: boolean;
+  detectedPageOffset: number; // pdfPage = printedTocPage + detectedPageOffset
   chapters: ParsedChapterSpan[];
   pageTexts: string[];
 }
@@ -97,77 +110,238 @@ interface OutlineNode {
   down?: OutlineNode[];
 }
 
-/**
- * Extracts chapter spans from MuPDF's native bookmark outline.
- * Prefers top-level nodes; if top-level is a single wrapper ("Contents" / book title),
- * descends one level to find actual chapters.
- */
-function extractBookmarkSpans(doc: mupdf.Document, pageCount: number): Array<{ title: string; pageStart: number }> {
-  const rawOutline = doc.loadOutline() as OutlineNode[] | null;
-  if (!Array.isArray(rawOutline) || rawOutline.length === 0) return [];
+const FRONT_BACK_NOISE_RE =
+  /^(cover|half\s*title|title\s*page|copyright|dedication|brief\s+contents|detailed\s+contents|table\s+of\s+contents|contents|preface|foreword|acknowledgm?ents?|about\s+the\s+authors?|meet\s+the\s+authors?|to\s+the\s+(?:student|instructor|reader)|how\s+to\s+use|list\s+of\s+(?:figures|tables|boxes|illustrations)|index|subject\s+index|author\s+index|name\s+index|key\s+terms|glossary|references|bibliography|further\s+reading|suggested\s+reading|works\s+cited|answers?(?:\s+to\b|\s+key\b|\s+section\b|\s+appendix\b)?|solutions?|appendices|appendix\b|credits|photo\s+credits|image\s+credits|colophon|epilogue|afterword|notes|endnotes|formulas?|constants?|periodic\s+table)\b/i;
 
-  const getValidEntries = (nodes: OutlineNode[]) => {
-    const out: Array<{ title: string; pageStart: number }> = [];
-    for (const n of nodes) {
-      const title = String(n?.title || '').replace(/\s+/g, ' ').trim();
-      if (!title) continue;
-      const p0 = typeof n?.page === 'number' && Number.isInteger(n.page) ? n.page : -1;
-      if (p0 < 0 || p0 >= pageCount) continue;
-      out.push({ title: title.slice(0, 120), pageStart: p0 + 1 });
-    }
-    return out;
-  };
+const BACK_MATTER_RE =
+  /^(appendices|appendix\b|glossary\b|index\b|subject\s+index\b|author\s+index\b|name\s+index\b|references\b|bibliography\b|works\s+cited\b|further\s+reading\b|answers?(?:\s+to\b|\s+key\b|\s+section\b)?$|solutions?\b|credits\b|photo\s+credits\b|image\s+credits\b|colophon\b|endnotes\b|epilogue\b|afterword\b)/i;
 
-  let entries = getValidEntries(rawOutline);
+const UNIT_WRAPPER_RE = /^(?:part|unit|module|book|section)\s+(?:\d+|[IVXLCDM]+)\b/i;
+const CHAPTER_HEADING_RE = /^(?:chapter|ch\.?)\s*\d+\b/i;
+const NUMBERED_CHAPTER_RE = /^\d{1,2}(?:[.:]\s+|\s+)[A-Za-z]/;
+const SUBSECTION_RE = /^\d+\.\d+/;
 
-  // Skip front-matter-only single wrapper node by checking its children
-  if (entries.length <= 2 && rawOutline.some((n) => Array.isArray(n.down) && n.down.length >= 2)) {
-    const flattenedChildren: OutlineNode[] = [];
-    for (const n of rawOutline) {
-      if (Array.isArray(n.down) && n.down.length >= 2) {
-        flattenedChildren.push(...n.down);
-      } else {
-        flattenedChildren.push(n);
-      }
-    }
-    const childEntries = getValidEntries(flattenedChildren);
-    if (childEntries.length >= 2) entries = childEntries;
+interface FlattenedOutlineNode {
+  title: string;
+  pageStart: number; // 1-indexed PDF page
+  depth: number;
+  hasChildren: boolean;
+}
+
+function resolveOutlinePageNumber(doc: mupdf.Document, node: OutlineNode, pageCount: number): number | null {
+  if (typeof node?.page === 'number' && Number.isInteger(node.page) && node.page >= 0 && node.page < pageCount) {
+    return node.page + 1;
   }
+  if (typeof node?.uri === 'string' && node.uri.trim()) {
+    try {
+      const resolved = doc.resolveLink(node.uri);
+      if (typeof resolved === 'number' && Number.isInteger(resolved) && resolved >= 0 && resolved < pageCount) {
+        return resolved + 1;
+      }
+    } catch {
+      // ignore unresolvable external URI
+    }
+    const pageHashMatch = node.uri.match(/#page=(\d+)/i);
+    if (pageHashMatch) {
+      const p = Number(pageHashMatch[1]);
+      if (Number.isInteger(p) && p >= 1 && p <= pageCount) return p;
+    }
+  }
+  return null;
+}
 
-  // Filter out pure noise bookmarks and deduplicate by pageStart
-  const noiseRe = /^(cover|title\s*page|copyright|dedication|table of contents|contents|preface|acknowledgm?ents|index|glossary|references|bibliography|answers)$/i;
-  const filtered = entries.filter((e) => !noiseRe.test(e.title));
-  const candidates = filtered.length >= 2 ? filtered : entries;
+function flattenOutlineTree(
+  doc: mupdf.Document,
+  nodes: OutlineNode[],
+  pageCount: number,
+  depth = 0,
+  out: FlattenedOutlineNode[] = []
+): FlattenedOutlineNode[] {
+  for (const n of nodes) {
+    const title = String(n?.title || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    const hasChildren = Array.isArray(n?.down) && n.down.length > 0;
+    const pageStart = resolveOutlinePageNumber(doc, n, pageCount);
+    if (title && pageStart !== null) {
+      out.push({ title, pageStart, depth, hasChildren });
+    }
+    if (hasChildren) {
+      flattenOutlineTree(doc, n.down!, pageCount, depth + 1, out);
+    }
+  }
+  return out;
+}
 
+function dedupeAndSortStarts(items: Array<{ title: string; pageStart: number }>): Array<{ title: string; pageStart: number }> {
   const byPage = new Map<number, string>();
-  for (const c of candidates) {
+  for (const c of [...items].sort((a, b) => a.pageStart - b.pageStart)) {
     if (!byPage.has(c.pageStart)) {
       byPage.set(c.pageStart, c.title);
     }
   }
-
   return Array.from(byPage.entries())
     .sort((a, b) => a[0] - b[0])
     .map(([pageStart, title]) => ({ title, pageStart }));
 }
 
+export interface BookmarkExtractionResult {
+  starts: Array<{ title: string; pageStart: number }>;
+  stopBeforePage?: number;
+}
+
+/**
+ * Extracts chapter spans from MuPDF's native bookmark outline:
+ * - Resolves both node.page and URI links (doc.resolveLink)
+ * - Descends past single book-title wrappers and Part/Unit containers
+ * - Prefers the shallowest depth containing actual Chapter N entries
+ * - Filters front/back matter while recording the first back-matter page so the
+ *   last chapter does not swallow appendices, glossaries, references, or indexes.
+ */
+function extractBookmarkSpans(doc: mupdf.Document, pageCount: number): BookmarkExtractionResult {
+  const rawOutline = doc.loadOutline() as OutlineNode[] | null;
+  if (!Array.isArray(rawOutline) || rawOutline.length === 0) return { starts: [] };
+
+  const flat = flattenOutlineTree(doc, rawOutline, pageCount);
+  if (flat.length === 0) return { starts: [] };
+
+  // Helper to find earliest back-matter bookmark strictly after the last kept chapter
+  const findStopBeforePage = (starts: Array<{ pageStart: number }>): number | undefined => {
+    if (!starts.length) return undefined;
+    const lastChapterStart = starts[starts.length - 1].pageStart;
+    const minBackMatterPage = Math.max(lastChapterStart + 1, Math.floor(pageCount * 0.45));
+    let earliest: number | undefined;
+    for (const node of flat) {
+      if (node.pageStart >= minBackMatterPage && BACK_MATTER_RE.test(node.title)) {
+        if (earliest === undefined || node.pageStart < earliest) {
+          earliest = node.pageStart;
+        }
+      }
+    }
+    return earliest;
+  };
+
+  // Strategy 1: Explicit "Chapter N" bookmarks at their shallowest matching depth
+  const chapterNodes = flat.filter(
+    (n) => CHAPTER_HEADING_RE.test(n.title) && !FRONT_BACK_NOISE_RE.test(n.title) && !/\b(summary|review|problems|exercises|quiz)\s*$/i.test(n.title)
+  );
+  if (chapterNodes.length >= 2) {
+    const countsByDepth = new Map<number, number>();
+    for (const cn of chapterNodes) countsByDepth.set(cn.depth, (countsByDepth.get(cn.depth) || 0) + 1);
+    // Pick shallowest depth that holds at least 2 chapter headings (usually all chapters live at one depth)
+    const chosenDepth = Array.from(countsByDepth.entries())
+      .filter(([, count]) => count >= 2)
+      .sort((a, b) => a[0] - b[0])[0]?.[0];
+    if (chosenDepth !== undefined) {
+      const starts = dedupeAndSortStarts(chapterNodes.filter((n) => n.depth === chosenDepth));
+      if (starts.length >= 2) {
+        return { starts, stopBeforePage: findStopBeforePage(starts) };
+      }
+    }
+  }
+
+  // Strategy 2: Walk down past root wrapper or Unit/Part containers
+  const pickLevel = (nodes: OutlineNode[]): OutlineNode[] => {
+    const valid = nodes.filter((n) => {
+      const t = String(n?.title || '').trim();
+      return t && resolveOutlinePageNumber(doc, n, pageCount) !== null;
+    });
+    const withKids = valid.filter((n) => Array.isArray(n.down) && n.down.length >= 2);
+    if (valid.length <= 2 && withKids.length >= 1) {
+      const next: OutlineNode[] = [];
+      for (const n of nodes) {
+        if (Array.isArray(n.down) && n.down.length >= 2) next.push(...n.down);
+        else next.push(n);
+      }
+      return pickLevel(next);
+    }
+    const unitRatio =
+      valid.length > 0 ? valid.filter((n) => UNIT_WRAPPER_RE.test(String(n.title || '').trim())).length / valid.length : 0;
+    if (unitRatio >= 0.4 && withKids.length >= 2) {
+      const next: OutlineNode[] = [];
+      for (const n of nodes) {
+        const title = String(n?.title || '').trim();
+        if (UNIT_WRAPPER_RE.test(title) && Array.isArray(n.down) && n.down.length >= 1) {
+          next.push(...n.down);
+        } else if (!FRONT_BACK_NOISE_RE.test(title) && !UNIT_WRAPPER_RE.test(title)) {
+          next.push(n);
+        }
+      }
+      if (next.length >= 2) return next;
+    }
+    return nodes;
+  };
+
+  const levelNodes = pickLevel(rawOutline);
+  const levelEntries: Array<{ title: string; pageStart: number }> = [];
+  for (const n of levelNodes) {
+    const title = String(n?.title || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (!title) continue;
+    const p = resolveOutlinePageNumber(doc, n, pageCount);
+    if (p === null) continue;
+    levelEntries.push({ title, pageStart: p });
+  }
+
+  // Prefer numbered chapters if present at this level, otherwise drop front/back matter noise
+  const numbered = levelEntries.filter(
+    (e) => NUMBERED_CHAPTER_RE.test(e.title) && !SUBSECTION_RE.test(e.title) && !FRONT_BACK_NOISE_RE.test(e.title)
+  );
+  const filtered = levelEntries.filter((e) => !FRONT_BACK_NOISE_RE.test(e.title) && !SUBSECTION_RE.test(e.title));
+  const chosen = numbered.length >= 2 ? numbered : filtered.length >= 2 ? filtered : levelEntries;
+  const starts = dedupeAndSortStarts(chosen);
+  return { starts, stopBeforePage: findStopBeforePage(starts) };
+}
+
+/**
+ * Uses PDF Page Labels (when embedded by the publisher) to detect the offset between
+ * printed textbook page numbers and 1-indexed PDF page numbers:
+ *   pdfPage = printedTocPage + detectedPageOffset
+ */
+function detectPrintedPageOffset(doc: mupdf.Document, pageCount: number): number {
+  const scanLimit = Math.min(pageCount, 80);
+  for (let i = 0; i < scanLimit; i++) {
+    const page = doc.loadPage(i);
+    try {
+      const label = typeof page.getLabel === 'function' ? String(page.getLabel() || '').trim() : '';
+      if (label === '1') {
+        // If printed page "1" is PDF page 25 (index 24), offset = 24
+        return i;
+      }
+    } catch {
+      // ignore pages without labels
+    } finally {
+      page.destroy();
+    }
+  }
+  return 0;
+}
+
 export function buildChapterSpansFromStarts(
-  starts: Array<{ title: string; pageStart: number }>,
+  starts: ChapterStartInput[],
   pageCount: number,
-  fallbackTitle = 'Uploaded PDF'
+  fallbackTitle = 'Uploaded PDF',
+  stopBeforePage?: number
 ): ParsedChapterSpan[] {
   const clean = starts
-    .map((s) => ({
-      title: String(s.title || '').replace(/\s+/g, ' ').trim().slice(0, 120) || 'Chapter',
-      pageStart: Math.max(1, Math.min(pageCount, Math.floor(Number(s.pageStart) || 1))),
-    }))
+    .map((s) => {
+      const pageStart = Math.max(1, Math.min(pageCount, Math.floor(Number(s.pageStart) || 1)));
+      const rawEnd = s.pageEnd !== undefined && s.pageEnd !== null && Number.isFinite(Number(s.pageEnd))
+        ? Math.floor(Number(s.pageEnd))
+        : undefined;
+      const pageEnd = rawEnd !== undefined ? Math.max(pageStart, Math.min(pageCount, rawEnd)) : undefined;
+      return {
+        title: String(s.title || '').replace(/\s+/g, ' ').trim().slice(0, 120) || 'Chapter',
+        pageStart,
+        pageEnd,
+      };
+    })
     .sort((a, b) => a.pageStart - b.pageStart);
 
-  // Deduplicate identical start pages
-  const deduped: Array<{ title: string; pageStart: number }> = [];
+  // Deduplicate identical start pages (preserving an explicit pageEnd if provided)
+  const deduped: Array<{ title: string; pageStart: number; pageEnd?: number }> = [];
   for (const item of clean) {
     if (!deduped.length || deduped[deduped.length - 1].pageStart !== item.pageStart) {
       deduped.push(item);
+    } else if (item.pageEnd !== undefined && deduped[deduped.length - 1].pageEnd === undefined) {
+      deduped[deduped.length - 1].pageEnd = item.pageEnd;
     }
   }
 
@@ -183,11 +357,22 @@ export function buildChapterSpansFromStarts(
     ];
   }
 
+  const safeCap =
+    typeof stopBeforePage === 'number' && Number.isFinite(stopBeforePage) && stopBeforePage > 1
+      ? Math.min(pageCount, Math.floor(stopBeforePage) - 1)
+      : pageCount;
+
   const spans: ParsedChapterSpan[] = [];
   for (let i = 0; i < deduped.length; i++) {
     const start = deduped[i].pageStart;
-    const nextStart = i + 1 < deduped.length ? deduped[i + 1].pageStart : pageCount + 1;
-    const end = Math.max(start, Math.min(pageCount, nextStart - 1));
+    const explicitEnd = deduped[i].pageEnd;
+    const nextStart = i + 1 < deduped.length ? deduped[i + 1].pageStart : safeCap + 1;
+    let end: number;
+    if (explicitEnd !== undefined) {
+      end = Math.max(start, Math.min(pageCount, explicitEnd));
+    } else {
+      end = Math.max(start, Math.min(pageCount, nextStart - 1));
+    }
     spans.push({
       index: i,
       chapterId: slugifyChapterId(i, deduped[i].title),
@@ -197,6 +382,57 @@ export function buildChapterSpansFromStarts(
     });
   }
   return spans;
+}
+
+/**
+ * Converts user-entered manual TOC rows (printed page numbers + optional end page + PDF page offset)
+ * into deterministic 1-indexed PDF chapter spans. Rejects rows that fall completely out of range.
+ */
+export function buildManualTocChapters(
+  entries: ManualTocEntry[],
+  pageOffset: number,
+  pageCount: number
+): ParsedChapterSpan[] {
+  const offset = Number.isFinite(Number(pageOffset)) ? Math.floor(Number(pageOffset)) : 0;
+  const converted: ChapterStartInput[] = [];
+
+  for (const raw of entries) {
+    const chLabelRaw = String(raw?.chapter ?? '').replace(/\s+/g, ' ').trim();
+    const tocStart = Math.floor(Number(raw?.tocStart));
+    if (!Number.isFinite(tocStart)) continue;
+    const pdfStart = tocStart + offset;
+    if (pdfStart < 1 || pdfStart > pageCount) {
+      throw new Error(
+        `Chapter "${chLabelRaw || '?'}" start page ${tocStart} (PDF page ${pdfStart}) is outside 1–${pageCount}. Adjust the PDF page offset or start page.`
+      );
+    }
+
+    let pdfEnd: number | undefined;
+    if (raw?.tocEnd !== undefined && raw?.tocEnd !== null && String(raw.tocEnd).trim() !== '') {
+      const tocEnd = Math.floor(Number(raw.tocEnd));
+      if (!Number.isFinite(tocEnd)) {
+        throw new Error(`Chapter "${chLabelRaw || '?'}" end page is invalid.`);
+      }
+      if (tocEnd < tocStart) {
+        throw new Error(`Chapter "${chLabelRaw || '?'}" end page (${tocEnd}) cannot be before start page (${tocStart}).`);
+      }
+      pdfEnd = Math.min(pageCount, tocEnd + offset);
+    }
+
+    const title = chLabelRaw
+      ? /^\d+$/.test(chLabelRaw)
+        ? `Chapter ${chLabelRaw}`
+        : chLabelRaw.slice(0, 120)
+      : `Chapter ${converted.length + 1}`;
+
+    converted.push({ title, pageStart: pdfStart, pageEnd: pdfEnd });
+  }
+
+  if (!converted.length) {
+    throw new Error('Add at least one chapter with a valid starting page.');
+  }
+
+  return buildChapterSpansFromStarts(converted, pageCount);
 }
 
 export function buildHeuristicChunkChapters(pageCount: number, pageTexts: string[], fallbackTitle = 'Uploaded PDF'): ParsedChapterSpan[] {
@@ -366,7 +602,8 @@ export async function inspectPdfBuffer(buffer: Buffer, fallbackTitle = 'Uploaded
     const isScannedLikely = nonEmptyTextPages < Math.max(1, Math.floor(pageCount * 0.25));
     if (isScannedLikely) estimatedVisionPages = pageCount;
 
-    const bookmarkStarts = extractBookmarkSpans(doc, pageCount);
+    const detectedPageOffset = detectPrintedPageOffset(doc, pageCount);
+    const { starts: bookmarkStarts, stopBeforePage } = extractBookmarkSpans(doc, pageCount);
     let tocSource: TocSource = 'bookmarks';
     let needsTocFallback = false;
     let chapters: ParsedChapterSpan[];
@@ -377,7 +614,7 @@ export async function inspectPdfBuffer(buffer: Buffer, fallbackTitle = 'Uploaded
       (pageCount <= 40 && bookmarkStarts.length >= 1);
 
     if (bookmarksLookGood) {
-      chapters = buildChapterSpansFromStarts(bookmarkStarts, pageCount, fallbackTitle);
+      chapters = buildChapterSpansFromStarts(bookmarkStarts, pageCount, fallbackTitle, stopBeforePage);
       tocSource = 'bookmarks';
       needsTocFallback = false;
     } else {
@@ -392,6 +629,7 @@ export async function inspectPdfBuffer(buffer: Buffer, fallbackTitle = 'Uploaded
       isScannedLikely,
       tocSource,
       needsTocFallback,
+      detectedPageOffset,
       chapters,
       pageTexts,
     };

@@ -37,6 +37,32 @@ import {
   MAX_PDF_BYTES,
   type IngestPipelineAdapters,
 } from './ingestWorker';
+import { buildManualTocChapters, type ManualTocEntry } from './pdfEngine';
+
+function verifyIngestBypassPhrase(provided: unknown): { ok: boolean; configured: boolean; error?: string } {
+  const expected = String(process.env.INGEST_BYPASS_PHRASE || '').trim();
+  const input = typeof provided === 'string' ? provided.trim() : '';
+  if (!input) {
+    return {
+      ok: false,
+      configured: Boolean(expected),
+      error: 'Enter the security phrase to proceed.',
+    };
+  }
+  if (!expected) {
+    return {
+      ok: false,
+      configured: false,
+      error: 'Security phrase is not configured on this server. Set INGEST_BYPASS_PHRASE in Settings > Secrets.',
+    };
+  }
+  const a = crypto.createHash('sha256').update(input, 'utf8').digest();
+  const b = crypto.createHash('sha256').update(expected, 'utf8').digest();
+  if (!crypto.timingSafeEqual(a, b)) {
+    return { ok: false, configured: true, error: 'Invalid security phrase.' };
+  }
+  return { ok: true, configured: true };
+}
 
 const SESSION_COOKIE = 'osmosis_session';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -2039,7 +2065,11 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       const stored = await objectStore.put('pdfs', 'pdf', rawBuffer);
       const assetId = `ast-${crypto.randomUUID()}`;
       const ts = nowIso();
-      const selectedQuote = computeWholeBookQuoteCredits(inspected.pageCount, mcqDensity, cfg);
+      const billablePages = Math.max(
+        1,
+        chapters.reduce((acc, c) => acc + Math.max(1, c.pageEnd - c.pageStart + 1), 0)
+      );
+      const selectedQuote = computeWholeBookQuoteCredits(billablePages, mcqDensity, cfg);
 
       // Single short transaction writing source_documents + batched page_artifacts (NOT in sync_changelog)
       db.exec('BEGIN IMMEDIATE');
@@ -2099,15 +2129,17 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       const ch1Pages = ch1 ? ch1.pageEnd - ch1.pageStart + 1 : inspected.pageCount;
 
       const densityQuotes = {
-        50: computeWholeBookQuoteCredits(inspected.pageCount, 50, cfg).creditsRequired,
-        100: computeWholeBookQuoteCredits(inspected.pageCount, 100, cfg).creditsRequired,
-        150: computeWholeBookQuoteCredits(inspected.pageCount, 150, cfg).creditsRequired,
+        50: computeWholeBookQuoteCredits(billablePages, 50, cfg).creditsRequired,
+        100: computeWholeBookQuoteCredits(billablePages, 100, cfg).creditsRequired,
+        150: computeWholeBookQuoteCredits(billablePages, 150, cfg).creditsRequired,
       };
 
       res.status(201).json({
         documentId: docId,
         title,
         pageCount: inspected.pageCount,
+        billablePages,
+        detectedPageOffset: inspected.detectedPageOffset,
         estimatedVisionPages: inspected.estimatedVisionPages,
         isScannedLikely: inspected.isScannedLikely,
         tocSource,
@@ -2119,6 +2151,8 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
         estimatedMcqs: chapters.length * mcqDensity,
         creditsRequired: selectedQuote.creditsRequired,
         balanceCredits: bal.balanceMicros / MICROS_PER_CREDIT,
+        bypassPhraseRequired: true,
+        bypassPhraseConfigured: Boolean(String(process.env.INGEST_BYPASS_PHRASE || '').trim()),
         trialEnabled: cfg.enableCh1Trial,
         trialEligible: cfg.enableCh1Trial && trial.eligible,
         trialPageCap: TRIAL_PAGE_CAP,
@@ -2130,11 +2164,85 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
     }
   });
 
+  app.post('/api/v1/ingest/documents/:id/toc', requireAuth, (req: AuthedRequest, res: Response) => {
+    try {
+      const user = req.user!;
+      const documentId = clampString(req.params.id, 100);
+      const doc = db
+        .prepare('SELECT id, page_count, mcq_density, status FROM source_documents WHERE id = ? AND user_id = ?')
+        .get(documentId, user.id) as
+        | { id: string; page_count: number; mcq_density: number; status: string }
+        | undefined;
+      if (!doc) {
+        res.status(404).json({ error: 'Document quote not found.' });
+        return;
+      }
+      const existingJobs = db
+        .prepare('SELECT COUNT(*) AS cnt FROM ingestion_jobs WHERE document_id = ?')
+        .get(documentId) as { cnt: number };
+      if (Number(existingJobs.cnt) > 0) {
+        res.status(409).json({ error: 'Chapters cannot be changed after ingestion has started.' });
+        return;
+      }
+
+      const rawEntries = Array.isArray(req.body?.entries) ? req.body.entries : [];
+      if (rawEntries.length === 0) {
+        res.status(400).json({ error: 'Provide at least one chapter entry.' });
+        return;
+      }
+      if (rawEntries.length > 200) {
+        res.status(400).json({ error: 'Too many chapter entries (max 200).' });
+        return;
+      }
+      const sanitizedEntries: ManualTocEntry[] = rawEntries.map((item: unknown) => {
+        const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+        return {
+          chapter: clampString(obj.chapter, 100, ''),
+          tocStart: Number(obj.tocStart),
+          tocEnd:
+            obj.tocEnd === null || obj.tocEnd === undefined || String(obj.tocEnd).trim() === ''
+              ? null
+              : Number(obj.tocEnd),
+        };
+      });
+      const pageOffset = Number.isFinite(Number(req.body?.pageOffset)) ? Math.floor(Number(req.body.pageOffset)) : 0;
+      const chapters = buildManualTocChapters(sanitizedEntries, pageOffset, Number(doc.page_count));
+      const cfg = getPipelineConfig();
+      const mcqDensity = normalizeMcqDensity(req.body?.mcqDensity ?? doc.mcq_density);
+      const billablePages = Math.max(
+        1,
+        chapters.reduce((acc, c) => acc + Math.max(1, c.pageEnd - c.pageStart + 1), 0)
+      );
+      const selectedQuote = computeWholeBookQuoteCredits(billablePages, mcqDensity, cfg);
+      const densityQuotes = {
+        50: computeWholeBookQuoteCredits(billablePages, 50, cfg).creditsRequired,
+        100: computeWholeBookQuoteCredits(billablePages, 100, cfg).creditsRequired,
+        150: computeWholeBookQuoteCredits(billablePages, 150, cfg).creditsRequired,
+      };
+
+      db.prepare(
+        `UPDATE source_documents SET toc_json = ?, toc_source = 'manual', updated_at_utc = ? WHERE id = ?`
+      ).run(JSON.stringify(chapters), nowIso(), documentId);
+
+      res.json({
+        documentId,
+        tocSource: 'manual',
+        pageOffset,
+        chapters,
+        billablePages,
+        densityQuotes,
+        estimatedMcqs: chapters.length * mcqDensity,
+        creditsRequired: selectedQuote.creditsRequired,
+      });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message || 'Could not update chapters.' });
+    }
+  });
+
   app.post('/api/v1/ingest/start', requireAuth, (req: AuthedRequest, res: Response) => {
     const user = req.user!;
     const documentId = clampString(req.body?.documentId, 100);
     const cfg = getPipelineConfig();
-    const useTrial = Boolean(req.body?.useTrial) && cfg.enableCh1Trial;
     const onlyChapter1 = Boolean(req.body?.onlyChapter1) && cfg.enableCh1Trial;
     const mcqDensity = normalizeMcqDensity(req.body?.mcqDensity);
 
@@ -2164,61 +2272,21 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       return;
     }
 
-    const ip = String(req.headers['x-forwarded-for'] || req.ip || 'unknown');
-    let trialGrantedPages = 0;
+    // Strict testing gate: require valid security phrase before proceeding, bypassing credits entirely.
+    const bypassCheck = verifyIngestBypassPhrase(req.body?.bypassPhrase);
+    if (!bypassCheck.ok) {
+      res.status(403).json({ error: bypassCheck.error || 'Security phrase is required to proceed.' });
+      return;
+    }
+
+    const trialGrantedPages = 0;
     try {
-      const ch1Pages = targetChapters[0].pageEnd - targetChapters[0].pageStart + 1;
-      const totalRequestedPages = targetChapters.reduce((n, c) => n + (c.pageEnd - c.pageStart + 1), 0);
-
-      if (useTrial) {
-        const redeemed = billing.redeemTrialForChapter1(
-          user.id,
-          user.email,
-          user.emailVerifiedAt,
-          ip,
-          ch1Pages,
-          documentId,
-          mailer.configured
-        );
-        trialGrantedPages = redeemed.grantedPages;
-      }
-
-      const billablePages = Math.max(0, totalRequestedPages - trialGrantedPages);
-      const quote =
-        billablePages > 0
-          ? computeWholeBookQuoteCredits(billablePages, mcqDensity, cfg)
-          : { creditsRequired: 0, densityMultiplier: cfg.densityMultipliers[mcqDensity], baseRateCreditsPerPage: cfg.baseRateCreditsPerPage };
-
-      if (quote.creditsRequired > 0) {
-        billing.reserveCredits({
-          userId: user.id,
-          costMicros: quote.creditsRequired * MICROS_PER_CREDIT,
-          reason: 'pdf_reserve',
-          refType: 'document',
-          refId: documentId,
-          idempotencyKey: `pdf_reserve:${documentId}`,
-        });
-      }
-
-      // Distribute whole-book reserved credits proportionally across billable chapters
-      // so sum(chapter.credits_reserved) === quote.creditsRequired exactly.
-      let trialRemaining = trialGrantedPages;
-      const chBillable = targetChapters.map((ch) => {
-        const chPages = Math.max(1, ch.pageEnd - ch.pageStart + 1);
-        const covered = Math.min(chPages, trialRemaining);
-        trialRemaining -= covered;
-        return Math.max(0, chPages - covered);
-      });
-      const sumBillablePages = chBillable.reduce((a, b) => a + b, 0);
-      let allocated = 0;
-      const chapterCredits = chBillable.map((pages, i) => {
-        if (quote.creditsRequired === 0 || sumBillablePages === 0 || pages === 0) return 0;
-        const isLastBillable = i === chBillable.length - 1 || chBillable.slice(i + 1).every((p) => p === 0);
-        if (isLastBillable) return Math.max(0, quote.creditsRequired - allocated);
-        const share = Math.round((pages / sumBillablePages) * quote.creditsRequired);
-        allocated += share;
-        return share;
-      });
+      const quote = {
+        creditsRequired: 0,
+        densityMultiplier: cfg.densityMultipliers[mcqDensity],
+        baseRateCreditsPerPage: cfg.baseRateCreditsPerPage,
+      };
+      const chapterCredits = targetChapters.map(() => 0);
 
       const ts = nowIso();
       db.exec('BEGIN IMMEDIATE');
@@ -2264,7 +2332,8 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
         ok: true,
         documentId,
         mcqDensity,
-        creditsReserved: quote.creditsRequired,
+        creditsReserved: 0,
+        creditsBypassed: true,
         trialGrantedPages,
         queuedChapters: targetChapters.length,
       });

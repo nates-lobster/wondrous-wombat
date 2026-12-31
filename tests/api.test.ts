@@ -440,14 +440,18 @@ describe('Osmosis API, Storage, Billing & Ingestion Integration', () => {
     assert.equal(confirmed.status, 200);
 
     const prevTrialFlag = process.env.ENABLE_CH1_TRIAL;
+    const prevBypassPhrase = process.env.INGEST_BYPASS_PHRASE;
     process.env.ENABLE_CH1_TRIAL = 'true';
+    process.env.INGEST_BYPASS_PHRASE = 'test-phrase-api';
     const start = await reqJson(baseUrl, '/api/v1/ingest/start', {
       method: 'POST',
       token,
-      body: { documentId: docId, useTrial: true, onlyChapter1: true },
+      body: { documentId: docId, useTrial: true, onlyChapter1: true, bypassPhrase: 'test-phrase-api' },
     });
     if (prevTrialFlag === undefined) delete process.env.ENABLE_CH1_TRIAL;
     else process.env.ENABLE_CH1_TRIAL = prevTrialFlag;
+    if (prevBypassPhrase === undefined) delete process.env.INGEST_BYPASS_PHRASE;
+    else process.env.INGEST_BYPASS_PHRASE = prevBypassPhrase;
     assert.equal(start.status, 202);
 
     // Simulate expired heartbeat crash before running
