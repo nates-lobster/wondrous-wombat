@@ -1119,9 +1119,11 @@ export function selectQuestionsForRun(
   const topic = options.topic || '';
 
   if (options.questionIds && options.questionIds.length > 0) {
-    const idSet = new Set(options.questionIds);
-    const direct = questions.filter((q) => idSet.has(q.id));
-    if (direct.length > 0) return spreadByConcept(direct);
+    const byId = new Map(questions.map((q) => [q.id, q]));
+    const ordered = options.questionIds
+      .map((id) => byId.get(id))
+      .filter((q): q is Question => Boolean(q));
+    if (ordered.length > 0) return ordered;
   }
 
   let pool = questions.filter((q) => {
@@ -1571,5 +1573,100 @@ export function buildCheckpoint(
     masteredDelta: prev ? mastered - prev.mastered : null,
     sessionSummary,
     topics,
+  };
+}
+
+export interface ExamDailyGoal {
+  examDate: string;
+  daysToExam: number;
+  bufferDays: number;
+  studyDaysLeft: number; // Days until 1 week before exam (min 1 when exam is upcoming)
+  totalQuestions: number;
+  masteredQuestions: number;
+  remainingQuestions: number;
+  passesToMaster: number;
+  remainingPasses: number;
+  dailyTarget: number; // Question reviews needed per day to finish 1 week before exam
+  doneToday: number;
+  progressPct: number; // 0-100
+  inBufferWeek: boolean;
+  pastExam: boolean;
+}
+
+/**
+ * Calculates a daily study target divided so the learner finishes all material
+ * 1 week (7 days) before their target exam date, accounting for passesToMaster.
+ */
+export function computeExamDailyGoal(
+  ws: Workspace,
+  nowMs = Date.now(),
+  bufferDays = 7
+): ExamDailyGoal | null {
+  const examDate = ws.settings.targetExamDate || ws.settings.examDate || null;
+  if (!examDate) return null;
+  const examMs = Date.parse(`${examDate}T23:59:59Z`);
+  if (!Number.isFinite(examMs)) return null;
+
+  const daysToExam = Math.ceil((examMs - nowMs) / DAY_MS);
+  const pastExam = daysToExam < 0;
+  const inBufferWeek = daysToExam >= 0 && daysToExam <= bufferDays;
+  const studyDaysLeft = Math.max(1, daysToExam - bufferDays);
+
+  const eff = resolveEffectiveConfig(ws.settings);
+  const passesToMaster = Math.max(1, eff.passesToMaster);
+  const activeQuestions = ws.questions.filter(
+    (q) => getScopeImportance(ws.topicMeta, q.chapter, q.topic) !== 'skip'
+  );
+  const totalQuestions = activeQuestions.length;
+
+  let masteredQuestions = 0;
+  let remainingPasses = 0;
+  for (const q of activeQuestions) {
+    const stage = getEffectiveStage(q.progress, eff, nowMs, {
+      importance: getScopeImportance(ws.topicMeta, q.chapter, q.topic),
+      confidenceEnabled: ws.settings.confidenceEnabled,
+    });
+    if (stage === 'mastered') {
+      masteredQuestions += 1;
+    } else {
+      const done = Math.min(passesToMaster, Math.max(0, q.progress.consecutiveCorrect || 0));
+      remainingPasses += Math.max(1, passesToMaster - done);
+    }
+  }
+
+  const remainingQuestions = Math.max(0, totalQuestions - masteredQuestions);
+  const rawDaily =
+    remainingPasses > 0 ? Math.ceil(remainingPasses / studyDaysLeft) : 0;
+  const dailyTarget = Math.max(0, rawDaily);
+
+  const todayKey = localDateKey(new Date(nowMs));
+  const doneToday =
+    ws.sessions
+      .filter((s) => s.localDateKey === todayKey)
+      .reduce((sum, s) => sum + (s.totalCount || 0), 0) +
+    (ws.activeDraft?.results.length || 0);
+
+  const progressPct =
+    dailyTarget > 0
+      ? Math.min(100, Math.round((doneToday / dailyTarget) * 100))
+      : remainingQuestions === 0
+      ? 100
+      : 0;
+
+  return {
+    examDate,
+    daysToExam,
+    bufferDays,
+    studyDaysLeft,
+    totalQuestions,
+    masteredQuestions,
+    remainingQuestions,
+    passesToMaster,
+    remainingPasses,
+    dailyTarget,
+    doneToday,
+    progressPct,
+    inBufferWeek,
+    pastExam,
   };
 }

@@ -806,6 +806,40 @@
   will-change: transform, opacity;
 }
 
+@keyframes osmosis-ring-pulse {
+  0%, 100% {
+    opacity: 0.95;
+    transform: scale(1);
+    box-shadow: 0 0 0 2px var(--accent), 0 0 18px 2px color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+  50% {
+    opacity: 0.72;
+    transform: scale(1.025);
+    box-shadow: 0 0 0 3px var(--accent-hover), 0 0 28px 6px color-mix(in srgb, var(--accent) 70%, transparent);
+  }
+}
+
+@keyframes osmosis-cursor-bob {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(-3px, -4px, 0);
+  }
+}
+
+.onboarding-glow-ring {
+  animation: osmosis-ring-pulse 1.8s ease-in-out infinite;
+  border-radius: var(--radius);
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.onboarding-cursor-bob {
+  animation: osmosis-cursor-bob 2.2s ease-in-out infinite;
+  will-change: transform;
+}
+
 .smooth-scroll {
   scroll-behavior: smooth;
   overscroll-behavior: contain;

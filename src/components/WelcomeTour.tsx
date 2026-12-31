@@ -2,35 +2,165 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
-  Compass,
+  Check,
+  Coins,
+  Copy,
+  FileUp,
   FolderPlus,
-  SlidersHorizontal,
-  Sparkles,
-  UserPlus,
+  Mail,
+  MousePointer2,
+  Play,
+  SkipForward,
   X,
 } from 'lucide-react';
 import {
-  APP_RELEASE_CHANNEL,
-  APP_RELEASE_LABEL,
   TOUR_REPLAY_EVENT,
   UPDATE_TOUR_EVENT,
+  readOnboardingProfile,
   readOnboardingSeen,
   requestOpenChangelog,
+  writeOnboardingProfile,
   writeOnboardingSeen,
+  type OnboardingGoal,
+  type OnboardingProfile,
 } from '../core/version';
-import { UPDATE_TOUR_STEPS, type UpdateTourStep } from '../core/changelog';
+import { UPDATE_TOUR_STEPS } from '../core/changelog';
+import {
+  DEMO_CHAPTER,
+  DEMO_Q_EASY_ID,
+  DEMO_Q_TYPO_ID,
+  DEMO_Q_WRONG_ID,
+  DEMO_TOPIC,
+} from '../core/seed';
+import { MCQ_PROMPT_GUIDE_MD } from '../core/promptGuides';
+import { STRICTNESS_PRESETS } from '../core/engine';
+import type {
+  RunCountOption,
+  StrictnessPresetId,
+  WorkspaceSettings,
+} from '../core/types';
 import { useOsmosis } from '../context/OsmosisContext';
-import type { WorkspaceSettings } from '../core/types';
-import { ReviewConfigGuideModal } from './ReviewConfigGuideModal';
-import { Modal } from './ui/Modal';
 import { OsmosisLogo } from './ui/OsmosisLogo';
 import { Portal, Z_DIALOG } from './ui/Portal';
-import { PromptDialog } from './ui/PromptDialog';
 import { useToast } from './ui/ToastProvider';
 
-interface TourStep extends UpdateTourStep {
-  showWhen?: () => boolean;
+type FlowPhase =
+  | 'closed'
+  | 'calibrate'
+  | 'demo'
+  | 'account'
+  | 'create_workspace'
+  | 'credits'
+  | 'update_tour';
+
+type DemoStepId =
+  | 'q1_select'
+  | 'q1_next'
+  | 'q2_select'
+  | 'q2_card'
+  | 'q2_explain'
+  | 'q2_source'
+  | 'q2_next'
+  | 'q3_select'
+  | 'q3_flag'
+  | 'q3_edit'
+  | 'q3_finish';
+
+interface DemoStepDef {
+  id: DemoStepId;
+  title: string;
+  body: string;
+  selector: string;
+  side: 'top' | 'bottom' | 'left' | 'right';
 }
+
+const DEMO_STEPS: DemoStepDef[] = [
+  {
+    id: 'q1_select',
+    title: 'Try an easy question',
+    body: 'Pick the right answer, then press Confirm (or Enter).',
+    selector: '[data-tour="study-options"]',
+    side: 'top',
+  },
+  {
+    id: 'q1_next',
+    title: 'Right answer!',
+    body: 'Notice "Next in Nd" — spaced repetition pushes correct items further out. Click Next to continue.',
+    selector: '[data-tour="study-next"]',
+    side: 'top',
+  },
+  {
+    id: 'q2_select',
+    title: 'Now try a tough one',
+    body: 'Pick any option and confirm — you will miss this one on purpose so we can show the study tools.',
+    selector: '[data-tour="study-options"]',
+    side: 'top',
+  },
+  {
+    id: 'q2_card',
+    title: 'Open the Key-Point Card',
+    body: 'Missed a question? Tap Card for a fast summary without leaving the quiz.',
+    selector: '[data-tour="study-card"]',
+    side: 'top',
+  },
+  {
+    id: 'q2_explain',
+    title: 'Try AI Explain',
+    body: 'Tap Explain for a breakdown of every choice. (Free preview during this lesson.)',
+    selector: '[data-tour="study-explain"]',
+    side: 'top',
+  },
+  {
+    id: 'q2_source',
+    title: 'Verify the linked Source',
+    body: 'Tap Source to jump straight to the exact excerpt your question came from.',
+    selector: '[data-tour="study-source"]',
+    side: 'top',
+  },
+  {
+    id: 'q2_next',
+    title: 'One last question',
+    body: 'Click Next — keep an eye out for a sneaky mistake.',
+    selector: '[data-tour="study-next"]',
+    side: 'top',
+  },
+  {
+    id: 'q3_select',
+    title: 'Spot the mistake',
+    body: 'Pick "Press E" and confirm. Notice how choice 3 is misspelled and wrongly marked correct.',
+    selector: '[data-tour="study-options"]',
+    side: 'top',
+  },
+  {
+    id: 'q3_flag',
+    title: 'Flag it for review',
+    body: 'Tap Flag (or press F) to bookmark this question in your Question Bank so you can revisit it later.',
+    selector: '[data-tour="study-flag"]',
+    side: 'bottom',
+  },
+  {
+    id: 'q3_edit',
+    title: 'Fix it with Edit',
+    body: 'Tap Edit (or press E) to fix the spelling of "panceake" and mark "Press E" as the correct answer.',
+    selector: '[data-tour="study-edit"]',
+    side: 'top',
+  },
+  {
+    id: 'q3_finish',
+    title: 'Nice fix!',
+    body: 'You know the full Osmosis loop. Click View summary to set up your own workspace.',
+    selector: '[data-tour="study-next"]',
+    side: 'top',
+  },
+];
+
+const USE_CASE_OPTIONS: Array<{ id: OnboardingGoal; label: string; desc: string }> = [
+  { id: 'exam_prep', label: 'Upcoming exam', desc: 'Midterms, finals, or standardized tests' },
+  { id: 'coursework', label: 'Ongoing course', desc: 'Weekly lectures & textbooks' },
+  { id: 'boards', label: 'Boards / certification', desc: 'MCAT, USMLE, bar, or licensing' },
+  { id: 'self_study', label: 'Self-study', desc: 'Learning a subject at your own pace' },
+  { id: 'other', label: 'Just exploring', desc: 'Trying out Osmosis first' },
+];
 
 interface TargetRect {
   top: number;
@@ -43,14 +173,9 @@ function findVisibleRect(selector?: string): TargetRect | null {
   if (!selector || typeof document === 'undefined') return null;
   const nodes = Array.from(document.querySelectorAll<HTMLElement>(selector));
   for (const el of nodes) {
-    const rect = el.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) {
-      return {
-        top: rect.top,
-        left: rect.left,
-        width: rect.width,
-        height: rect.height,
-      };
+    const r = el.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) {
+      return { top: r.top, left: r.left, width: r.width, height: r.height };
     }
   }
   return null;
@@ -63,650 +188,1034 @@ export function WelcomeTour() {
     activeWorkspace,
     updateWorkspaceSettings,
     createWorkspace,
+    startRun,
     user,
     openAuthModal,
+    openPdfUpload,
     setView,
   } = useOsmosis();
   const { pushToast } = useToast();
 
-  const [open, setOpen] = useState(false);
-  const [mode, setMode] = useState<'onboarding' | 'update'>('onboarding');
-  const [stepIndex, setStepIndex] = useState(0);
+  const [phase, setPhase] = useState<FlowPhase>('closed');
+  const [calStep, setCalStep] = useState(0);
+  const [demoStepIdx, setDemoStepIdx] = useState(0);
+  const [updateStepIdx, setUpdateStepIdx] = useState(0);
   const [targetRect, setTargetRect] = useState<TargetRect | null>(null);
+  const [modalObscuring, setModalObscuring] = useState(false);
   const [viewport, setViewport] = useState<{ w: number; h: number }>({
     w: typeof window !== 'undefined' ? window.innerWidth : 1280,
     h: typeof window !== 'undefined' ? window.innerHeight : 720,
   });
 
-  // Post-tour calibration & next-step modals
-  const [guideOpen, setGuideOpen] = useState(false);
-  const [nextStepOpen, setNextStepOpen] = useState(false);
-  const [createOpen, setCreateOpen] = useState(false);
-  const savedCalibrationRef = useRef(false);
+  // Calibration state (carried into both starter workspace & new user workspace)
+  const existingProfile = useMemo(() => readOnboardingProfile(), []);
+  const [useCase, setUseCase] = useState<OnboardingGoal>(existingProfile?.useCase || 'exam_prep');
+  const [subject, setSubject] = useState(existingProfile?.subject || '');
+  const [examDate, setExamDate] = useState(
+    existingProfile?.examDate || activeWorkspace.settings.targetExamDate || ''
+  );
+  const [passesToMaster, setPassesToMaster] = useState(
+    existingProfile?.passesToMaster || activeWorkspace.settings.passesToMasterOverride || 2
+  );
+  const [questionFormat, setQuestionFormat] = useState<'both' | 'mcq' | 'frq'>(
+    existingProfile?.questionFormat || activeWorkspace.settings.questionFormat || 'both'
+  );
+  const [strictnessPreset, setStrictnessPreset] = useState<StrictnessPresetId>(
+    activeWorkspace.settings.strictnessPreset || 'standard'
+  );
+  const [defaultCount, setDefaultCount] = useState<RunCountOption>(
+    activeWorkspace.settings.defaultCount || 10
+  );
+  const [confidenceEnabled, setConfidenceEnabled] = useState(
+    Boolean(activeWorkspace.settings.confidenceEnabled)
+  );
+  const [shuffleOptions, setShuffleOptions] = useState(
+    activeWorkspace.settings.shuffleOptions !== false
+  );
+  const [blindRecallDefault, setBlindRecallDefault] = useState(
+    Boolean(activeWorkspace.settings.blindRecallDefault)
+  );
 
-  const frqEnabled = activeWorkspace.settings.frqEnabled !== false;
+  // Create-workspace form state
+  const [wsName, setWsName] = useState('');
+  const [wsCreated, setWsCreated] = useState(false);
+  const awaitingAuthRef = useRef(false);
 
-  const onboardingSteps = useMemo<TourStep[]>(() => {
-    const all: TourStep[] = [
-      {
-        id: 'welcome',
-        title: 'Welcome to Osmosis',
-        body: 'You are starting in a sample Cell biology workspace with ready-made Multiple Choice, Free Response, and Key-Point Cards. Take a quick look around before calibrating your settings and creating your own workspace.',
-        placement: 'center',
-        badge: `${APP_RELEASE_CHANNEL} · ${APP_RELEASE_LABEL}`,
-        navigateTo: 'dashboard',
-      },
-      {
-        id: 'dashboard',
-        title: 'Overview',
-        body: 'Your home screen tracks due questions, your study calendar, and chapter progress. Progress bars use green for mastered, yellow for in progress, and red for due. Switch between Multiple choice and Free Response right in the chapters list.',
-        selector: '[data-tour="nav-dashboard"]',
-        placement: 'right',
-        navigateTo: 'dashboard',
-      },
-      {
-        id: 'start-session',
-        title: 'Start session',
-        body: 'One button sets up any run—Multiple choice, Free Response, or Cards. Pick your scope, count, and optional timer. Clicking Practice on a chapter skips this menu and starts immediately.',
-        selector: '[data-tour="start-review"]',
-        placement: 'bottom',
-        hint: 'Progress needs 2 correct passes by default before a question counts as mastered.',
-        navigateTo: 'dashboard',
-      },
-      {
-        id: 'mcq-flow',
-        title: 'Multiple Choice & daily cards',
-        body: 'In Multiple Choice runs, answers show "Next in Nd" when right or "Review soon" when missed. Open Source, Ask AI, or Card(s) in place without losing your spot. On Overview, cycle daily takeaways right from this deck.',
-        selector: '[data-tour="daily-deck"]',
-        placement: 'bottom',
-        hint: '1–N pick · Enter confirm · Space pause · E edit · Review missed at session end',
-        navigateTo: 'dashboard',
-      },
-      {
-        id: 'frq',
-        title: 'Free Response',
-        body: 'Practice fill-in-the-blank, short-answer, and multi-step prompts one card at a time. Grade with AI is the default; Self-grade is always available as a free backup. Source, Ask AI, and Card(s) open in pop-ups.',
-        selector: '[data-tour="nav-frq"]',
-        placement: 'right',
-        hint: 'The sample workspace includes 3 Free Response prompts so you can test the flow right away.',
-        navigateTo: 'frq',
-        showWhen: () => frqEnabled,
-      },
-      {
-        id: 'flashcards',
-        title: 'Key-Point Cards',
-        body: 'Review one-sided takeaway cards grouped by chapter before or after drilling questions. Move cards between Still learning and Learned as you skim.',
-        selector: '[data-tour="nav-flashcards"]',
-        placement: 'right',
-        hint: '← Still learning · Space cycle · → Learned',
-        navigateTo: 'flashcards',
-      },
-      {
-        id: 'library',
-        title: 'Question Bank',
-        body: 'Every Multiple Choice question, Free Response prompt, and Key-Point Card lives here—Add, Import, and Export are all centralized on this screen.',
-        selector: '[data-tour="nav-library"]',
-        placement: 'right',
-        navigateTo: 'library',
-      },
-      {
-        id: 'library-view',
-        title: 'Grouped or Spreadsheet view',
-        body: 'Browse items organized by chapter and topic, or switch to Spreadsheet view to scan and bulk-edit wording, answers, and tags quickly.',
-        selector: '[data-tour="library-view-toggle"]',
-        placement: 'bottom',
-        navigateTo: 'library',
-      },
-      {
-        id: 'import-questions',
-        title: 'Importing questions',
-        body: 'Click Add to copy our free prompt guide into any AI tool, paste or upload the JSON it generates, or upload a PDF directly. Prompts keep topics broad (~10–20 questions each) and skip sub-topics when a chapter is small.',
-        selector: '[data-tour="library-add"]',
-        placement: 'top-left',
-        badge: 'No manual entry needed',
-        hint: 'Add → Prompt guide (free) · JSON import · PDF upload',
-        navigateTo: 'library',
-      },
-      {
-        id: 'statistics',
-        title: 'Statistics',
-        body: 'Check streaks, 14-day activity, recent sessions, hardest questions, and your reading pace. Recovery imports stay separate from real accuracy.',
-        selector: '[data-tour="nav-statistics"]',
-        placement: 'right',
-        navigateTo: 'statistics',
-      },
-      {
-        id: 'settings',
-        title: 'Settings & replays',
-        body: 'Adjust mastery passes, strictness, reading speed, theme, and sync anytime. Click the version number in the sidebar whenever you want to replay this tour or read release notes.',
-        selector: '[data-tour="nav-settings"]',
-        placement: 'right',
-        navigateTo: 'settings',
-      },
-      {
-        id: 'get-started',
-        title: 'Ready to set up your study pace?',
-        body: 'Run the quick calibration guide to tune mastery passes, reading speed, and defaults. Afterward you can create a blank workspace or make an account to sync across devices.',
-        placement: 'center',
-        badge: 'Next steps',
-        navigateTo: 'dashboard',
-      },
-    ];
-    return all.filter((s) => (s.showWhen ? s.showWhen() : true));
-  }, [frqEnabled]);
-
-  const steps = mode === 'update' ? UPDATE_TOUR_STEPS : onboardingSteps;
-
-  // Show full onboarding only for first-time visitors
+  // Trigger onboarding automatically on first visit (no sign-up wall!)
   useEffect(() => {
     if (!ready || shareToken) return;
     if (!readOnboardingSeen()) {
       const timer = window.setTimeout(() => {
-        setMode('onboarding');
-        setStepIndex(0);
-        setOpen(true);
-      }, 350);
+        setCalStep(0);
+        setPhase('calibrate');
+      }, 280);
       return () => window.clearTimeout(timer);
     }
   }, [ready, shareToken]);
 
-  // Manual replay events
+  // Manual replay / update tour listeners
   useEffect(() => {
-    const handleOnboarding = () => {
-      setMode('onboarding');
-      setStepIndex(0);
-      setOpen(true);
+    const onReplay = () => {
+      setCalStep(0);
+      setWsCreated(false);
+      setPhase('calibrate');
     };
-    const handleUpdate = () => {
-      setMode('update');
-      setStepIndex(0);
-      setOpen(true);
+    const onUpdate = () => {
+      setUpdateStepIdx(0);
+      setPhase('update_tour');
     };
-    window.addEventListener(TOUR_REPLAY_EVENT, handleOnboarding);
-    window.addEventListener(UPDATE_TOUR_EVENT, handleUpdate);
+    window.addEventListener(TOUR_REPLAY_EVENT, onReplay);
+    window.addEventListener(UPDATE_TOUR_EVENT, onUpdate);
     return () => {
-      window.removeEventListener(TOUR_REPLAY_EVENT, handleOnboarding);
-      window.removeEventListener(UPDATE_TOUR_EVENT, handleUpdate);
+      window.removeEventListener(TOUR_REPLAY_EVENT, onReplay);
+      window.removeEventListener(UPDATE_TOUR_EVENT, onUpdate);
     };
   }, []);
 
-  const currentStep = steps[Math.min(stepIndex, Math.max(0, steps.length - 1))];
-
+  // Auto-advance from account step once user finishes signing in / registering
   useEffect(() => {
-    if (!open || !currentStep?.navigateTo) return;
-    setView(currentStep.navigateTo);
-  }, [open, currentStep, setView]);
+    if (user && awaitingAuthRef.current) {
+      awaitingAuthRef.current = false;
+      setWsName(subject.trim() || 'My Course');
+      setPhase('create_workspace');
+      pushToast('Account connected — free trial credits ready!', 'success');
+    }
+  }, [user, subject, pushToast]);
+
+  const currentDemoStep = DEMO_STEPS[Math.min(demoStepIdx, DEMO_STEPS.length - 1)];
+
+  // Track whether a modal dialog (Card / Explain / Source / Edit) is open during the demo
+  useEffect(() => {
+    if (phase !== 'demo') {
+      setModalObscuring(false);
+      return;
+    }
+    const check = () => {
+      const modal = document.querySelector('[role="dialog"][aria-modal="true"]');
+      setModalObscuring(Boolean(modal));
+    };
+    check();
+    const observer = new MutationObserver(check);
+    observer.observe(document.body, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [phase]);
+
+  // Listen for real StudyView actions to auto-advance the interactive demo
+  useEffect(() => {
+    if (phase !== 'demo') return;
+    const onDemoEvent = (e: Event) => {
+      const detail = (e as CustomEvent<{ type?: string; questionId?: string }>).detail;
+      if (!detail?.type) return;
+      const step = DEMO_STEPS[demoStepIdx];
+      if (!step) return;
+
+      if (detail.type === 'answered' && detail.questionId === DEMO_Q_EASY_ID && step.id === 'q1_select') {
+        setDemoStepIdx(DEMO_STEPS.findIndex((s) => s.id === 'q1_next'));
+      } else if (detail.type === 'answered' && detail.questionId === DEMO_Q_WRONG_ID && step.id === 'q2_select') {
+        setDemoStepIdx(DEMO_STEPS.findIndex((s) => s.id === 'q2_card'));
+      } else if (detail.type === 'card-opened' && step.id === 'q2_card') {
+        setDemoStepIdx(DEMO_STEPS.findIndex((s) => s.id === 'q2_explain'));
+      } else if (detail.type === 'explain-opened' && step.id === 'q2_explain') {
+        setDemoStepIdx(DEMO_STEPS.findIndex((s) => s.id === 'q2_source'));
+      } else if (detail.type === 'source-opened' && step.id === 'q2_source') {
+        setDemoStepIdx(DEMO_STEPS.findIndex((s) => s.id === 'q2_next'));
+      } else if (detail.type === 'answered' && detail.questionId === DEMO_Q_TYPO_ID && step.id === 'q3_select') {
+        setDemoStepIdx(DEMO_STEPS.findIndex((s) => s.id === 'q3_flag'));
+      } else if (detail.type === 'flagged' && step.id === 'q3_flag') {
+        setDemoStepIdx(DEMO_STEPS.findIndex((s) => s.id === 'q3_edit'));
+      } else if (detail.type === 'edit-saved' && step.id === 'q3_edit') {
+        setDemoStepIdx(DEMO_STEPS.findIndex((s) => s.id === 'q3_finish'));
+      }
+    };
+    window.addEventListener('osmosis:demo-event', onDemoEvent);
+    return () => window.removeEventListener('osmosis:demo-event', onDemoEvent);
+  }, [phase, demoStepIdx]);
+
+  // Advance demo cursor automatically when user clicks Next inside StudyView
+  useEffect(() => {
+    if (phase !== 'demo') return;
+    const cursor = activeWorkspace.activeDraft?.cursor;
+    const activeQ = activeWorkspace.activeDraft?.items[cursor ?? -1]?.questionId;
+    if (!activeWorkspace.activeDraft && currentDemoStep?.id === 'q3_finish') {
+      // User finished the 3-question lesson! Move cleanly to Account (before spending credits).
+      setWsName(subject.trim() || 'My Course');
+      setPhase(user ? 'create_workspace' : 'account');
+      return;
+    }
+    if (activeQ === DEMO_Q_WRONG_ID && currentDemoStep?.id === 'q1_next') {
+      setDemoStepIdx(DEMO_STEPS.findIndex((s) => s.id === 'q2_select'));
+    } else if (activeQ === DEMO_Q_TYPO_ID && currentDemoStep?.id === 'q2_next') {
+      setDemoStepIdx(DEMO_STEPS.findIndex((s) => s.id === 'q3_select'));
+    }
+  }, [phase, activeWorkspace.activeDraft, currentDemoStep, subject, user]);
+
+  // Compute target element bounding rect for glowing ring + cursor bubble
+  const activeSelector =
+    phase === 'demo' && !modalObscuring
+      ? currentDemoStep?.selector
+      : phase === 'update_tour'
+      ? UPDATE_TOUR_STEPS[updateStepIdx]?.selector
+      : undefined;
 
   const updateRect = useCallback(() => {
     setViewport({ w: window.innerWidth, h: window.innerHeight });
-    if (!open || !currentStep?.selector) {
+    if (!activeSelector) {
       setTargetRect(null);
       return;
     }
-    setTargetRect(findVisibleRect(currentStep.selector));
-  }, [open, currentStep]);
+    setTargetRect(findVisibleRect(activeSelector));
+  }, [activeSelector]);
 
   useEffect(() => {
-    if (!open) return;
+    if (phase !== 'demo' && phase !== 'update_tour') return;
     updateRect();
     const raf = window.requestAnimationFrame(updateRect);
-    const t1 = window.setTimeout(updateRect, 120);
-    const t2 = window.setTimeout(updateRect, 280);
+    const id = window.setInterval(updateRect, 350);
     window.addEventListener('resize', updateRect);
     window.addEventListener('scroll', updateRect, true);
     return () => {
       window.cancelAnimationFrame(raf);
-      window.clearTimeout(t1);
-      window.clearTimeout(t2);
+      window.clearInterval(id);
       window.removeEventListener('resize', updateRect);
       window.removeEventListener('scroll', updateRect, true);
     };
-  }, [open, updateRect]);
+  }, [phase, updateRect]);
 
-  const finishTour = useCallback(() => {
-    writeOnboardingSeen();
-    setOpen(false);
-    setTargetRect(null);
-  }, []);
-
-  const handleOpenCalibration = useCallback(() => {
-    writeOnboardingSeen();
-    savedCalibrationRef.current = false;
-    setOpen(false);
-    setTargetRect(null);
-    setGuideOpen(true);
-  }, []);
-
-  const handleCreateWorkspaceClick = useCallback(() => {
-    writeOnboardingSeen();
-    setOpen(false);
-    setTargetRect(null);
-    setNextStepOpen(false);
-    setCreateOpen(true);
-  }, []);
-
-  const handleCreateAccountClick = useCallback(() => {
-    writeOnboardingSeen();
-    setOpen(false);
-    setTargetRect(null);
-    setNextStepOpen(false);
-    openAuthModal('register');
-  }, [openAuthModal]);
-
-  const handleApplyCalibration = useCallback(
-    (patch: Partial<WorkspaceSettings>) => {
-      savedCalibrationRef.current = true;
-      updateWorkspaceSettings(patch);
-      pushToast('Study settings saved.', 'success');
-    },
-    [updateWorkspaceSettings, pushToast]
-  );
-
-  const handleCloseCalibration = useCallback(() => {
-    setGuideOpen(false);
-    if (savedCalibrationRef.current) {
-      savedCalibrationRef.current = false;
-      setNextStepOpen(true);
-    }
-  }, []);
-
-  const handleConfirmCreateWorkspace = useCallback(
-    (name: string) => {
-      createWorkspace(name);
-      setCreateOpen(false);
-      setView('library');
-    },
-    [createWorkspace, setView]
-  );
-
-  const handleNext = useCallback(() => {
-    if (stepIndex >= steps.length - 1) {
-      finishTour();
-    } else {
-      setStepIndex((i) => Math.min(steps.length - 1, i + 1));
-    }
-  }, [stepIndex, steps.length, finishTour]);
-
-  const handleBack = useCallback(() => {
-    setStepIndex((i) => Math.max(0, i - 1));
-  }, []);
-
-  const isWelcome = mode === 'onboarding' && stepIndex === 0;
-  const isFinishHub = mode === 'onboarding' && currentStep?.id === 'get-started';
-
+  // Sync view when update tour runs
   useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        finishTour();
-      } else if ((e.key === 'ArrowRight' || e.key === 'Enter' || e.code === 'NumpadEnter') && !isFinishHub) {
-        e.preventDefault();
-        handleNext();
-      } else if (e.key === 'ArrowLeft' && stepIndex > 0) {
-        e.preventDefault();
-        handleBack();
-      }
+    if (phase !== 'update_tour') return;
+    const step = UPDATE_TOUR_STEPS[updateStepIdx];
+    if (step?.navigateTo) setView(step.navigateTo);
+  }, [phase, updateStepIdx, setView]);
+
+  const buildSettingsPatch = useCallback((): Partial<WorkspaceSettings> => {
+    return {
+      strictnessPreset,
+      passesToMasterOverride: passesToMaster,
+      targetExamDate: examDate || null,
+      examDate: examDate || null,
+      questionFormat,
+      frqEnabled: questionFormat !== 'mcq',
+      defaultCount,
+      confidenceEnabled,
+      shuffleOptions,
+      blindRecallDefault,
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, stepIndex, isFinishHub, finishTour, handleNext, handleBack]);
+  }, [
+    strictnessPreset,
+    passesToMaster,
+    examDate,
+    questionFormat,
+    defaultCount,
+    confidenceEnabled,
+    shuffleOptions,
+    blindRecallDefault,
+  ]);
 
-  const totalCount = mode === 'onboarding' ? Math.max(1, steps.length - 2) : steps.length;
-  const displayStep = mode === 'onboarding' ? Math.min(Math.max(1, stepIndex), totalCount) : stepIndex + 1;
-  const isLast = stepIndex === steps.length - 1;
-  const pad = 6;
-  const cardWidth = Math.min(392, viewport.w - 32);
+  const persistProfile = useCallback(() => {
+    const profile: OnboardingProfile = {
+      useCase,
+      subject: subject.trim(),
+      examDate: examDate || null,
+      questionFormat,
+      passesToMaster,
+      updatedAt: new Date().toISOString(),
+    };
+    writeOnboardingProfile(profile);
+  }, [useCase, subject, examDate, questionFormat, passesToMaster]);
 
-  let cardStyle: React.CSSProperties = {};
-  if (open && currentStep) {
-    if (!targetRect || currentStep.placement === 'center') {
-      cardStyle = {
-        top: '50%',
-        left: '50%',
-        transform: 'translate(-50%, -50%)',
-        width: isWelcome || isFinishHub ? Math.min(460, viewport.w - 32) : cardWidth,
-      };
-    } else if (currentStep.placement === 'right') {
-      const rawLeft = targetRect.left + targetRect.width + 18;
-      const left = Math.min(Math.max(16, rawLeft), viewport.w - cardWidth - 16);
-      const rawTop = targetRect.top - 12;
-      const top = Math.min(Math.max(16, rawTop), Math.max(16, viewport.h - 280));
-      cardStyle = { top, left, width: cardWidth };
-    } else if (currentStep.placement === 'bottom') {
-      const rawLeft = Math.min(targetRect.left, viewport.w - cardWidth - 16);
-      const left = Math.max(16, rawLeft);
-      const top = Math.min(targetRect.top + targetRect.height + 16, Math.max(16, viewport.h - 280));
-      cardStyle = { top, left, width: cardWidth };
+  const handleStartDemoLesson = useCallback(() => {
+    persistProfile();
+    updateWorkspaceSettings(buildSettingsPatch());
+
+    // Start scripted 3-question Osmosis lesson in order (no shuffle)
+    const demoIds = [DEMO_Q_EASY_ID, DEMO_Q_WRONG_ID, DEMO_Q_TYPO_ID].filter((id) =>
+      activeWorkspace.questions.some((q) => q.id === id)
+    );
+    const started =
+      demoIds.length === 3
+        ? startRun({
+            mode: 'targeted',
+            count: 'all',
+            questionIds: demoIds,
+            chapters: [DEMO_CHAPTER],
+            topic: DEMO_TOPIC,
+            label: 'Osmosis interactive lesson',
+          })
+        : startRun({
+            mode: 'targeted',
+            count: 5,
+            label: 'Osmosis interactive lesson',
+          });
+
+    if (started) {
+      setDemoStepIdx(0);
+      setPhase('demo');
     } else {
-      // Align beneath target on its right edge (used for top-right toolbar buttons like Add)
-      const rightAlignedLeft = targetRect.left + targetRect.width - cardWidth;
-      const left = Math.min(Math.max(16, rightAlignedLeft), viewport.w - cardWidth - 16);
-      const spaceBelow = viewport.h - (targetRect.top + targetRect.height);
-      if (spaceBelow >= 270) {
-        cardStyle = { top: targetRect.top + targetRect.height + 16, left, width: cardWidth };
-      } else {
-        const bottom = Math.min(Math.max(16, viewport.h - targetRect.top + 16), viewport.h - 240);
-        cardStyle = { bottom, left, width: cardWidth };
+      setWsName(subject.trim() || 'My Course');
+      setPhase(user ? 'create_workspace' : 'account');
+    }
+  }, [
+    persistProfile,
+    updateWorkspaceSettings,
+    buildSettingsPatch,
+    activeWorkspace.questions,
+    startRun,
+    subject,
+    user,
+  ]);
+
+  const handleFinishOnboarding = useCallback(() => {
+    writeOnboardingSeen();
+    setPhase('closed');
+    setTargetRect(null);
+  }, []);
+
+  const handleSkipCalibration = useCallback(() => {
+    writeOnboardingSeen();
+    setPhase('closed');
+    setTargetRect(null);
+  }, []);
+
+  const handleSkipDemo = useCallback(() => {
+    setWsName(subject.trim() || 'My Course');
+    setPhase(user ? 'create_workspace' : 'account');
+  }, [subject, user]);
+
+  const handleCreateOwnWorkspace = useCallback(
+    (nextAction: 'pdf' | 'prompt' | 'skip') => {
+      const cleanName = wsName.trim() || subject.trim() || 'My Course';
+      if (!wsCreated) {
+        createWorkspace(cleanName, buildSettingsPatch());
+        setWsCreated(true);
       }
+      if (nextAction === 'pdf') {
+        writeOnboardingSeen();
+        setPhase('closed');
+        setView('library');
+        window.setTimeout(() => openPdfUpload(), 120);
+      } else if (nextAction === 'prompt') {
+        void navigator.clipboard.writeText(MCQ_PROMPT_GUIDE_MD).catch(() => {});
+        pushToast('Free prompt guide copied! Paste it into any AI tool, then import JSON.', 'success');
+        writeOnboardingSeen();
+        setPhase('closed');
+        setView('library');
+      } else {
+        setPhase(user ? 'credits' : 'closed');
+        if (!user) {
+          writeOnboardingSeen();
+          setView('dashboard');
+        }
+      }
+    },
+    [wsName, subject, wsCreated, createWorkspace, buildSettingsPatch, setView, openPdfUpload, pushToast, user]
+  );
+
+  // Live exam-date preview calculation inside Calibration Step 2
+  const examPreview = useMemo(() => {
+    if (!examDate) return null;
+    const ms = Date.parse(`${examDate}T23:59:59Z`) - Date.now();
+    if (!Number.isFinite(ms)) return null;
+    const daysToExam = Math.ceil(ms / 86_400_000);
+    if (daysToExam < 0) return { daysToExam, studyDays: 0, sampleDaily: 0, isPast: true, inBuffer: false };
+    const inBuffer = daysToExam <= 7;
+    const studyDays = Math.max(1, daysToExam - 7);
+    const sampleBank = 100;
+    const sampleDaily = Math.ceil((sampleBank * passesToMaster) / studyDays);
+    return { daysToExam, studyDays, sampleDaily, isPast: false, inBuffer };
+  }, [examDate, passesToMaster]);
+
+  // Compute non-blocking cursor + bubble positioning
+  const bubbleWidth = Math.min(316, viewport.w - 32);
+  let cursorPos: { top: number; left: number } | null = null;
+  let bubbleStyle: React.CSSProperties = {
+    bottom: 24,
+    right: 24,
+    width: bubbleWidth,
+  };
+
+  if (phase === 'demo' && targetRect && !modalObscuring) {
+    const cx = targetRect.left + Math.min(targetRect.width * 0.55, targetRect.width - 14);
+    const cy = targetRect.top + Math.min(targetRect.height * 0.65, targetRect.height - 6);
+    cursorPos = {
+      top: Math.max(8, Math.min(viewport.h - 28, cy)),
+      left: Math.max(8, Math.min(viewport.w - 28, cx)),
+    };
+
+    const estBubbleHeight = 152;
+    const spaceAbove = targetRect.top - 18;
+    const spaceBelow = viewport.h - (targetRect.top + targetRect.height) - 18;
+
+    const left = Math.min(
+      Math.max(16, cursorPos.left - bubbleWidth / 2),
+      viewport.w - bubbleWidth - 16
+    );
+
+    if (spaceAbove >= estBubbleHeight || (currentDemoStep.side === 'top' && spaceAbove >= 115)) {
+      bubbleStyle = {
+        top: Math.max(16, targetRect.top - estBubbleHeight - 10),
+        left,
+        width: bubbleWidth,
+      };
+    } else if (spaceBelow >= 130) {
+      bubbleStyle = {
+        top: Math.min(viewport.h - estBubbleHeight - 16, targetRect.top + targetRect.height + 16),
+        left,
+        width: bubbleWidth,
+      };
+    } else {
+      bubbleStyle = { bottom: 20, right: 20, width: bubbleWidth };
     }
   }
 
+  if (phase === 'closed') return null;
+
   return (
-    <>
-      {open && currentStep && (
-        <Portal>
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={currentStep.title}
-            data-feedback-ignore="true"
-            className="fixed inset-0"
-            style={{ zIndex: Z_DIALOG + 2 }}
-          >
-            {targetRect ? (
-              <>
-                <div className="fixed inset-0" onClick={finishTour} aria-hidden="true" />
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none fixed transition-all duration-200 ease-out"
-                  style={{
-                    top: targetRect.top - pad,
-                    left: targetRect.left - pad,
-                    width: targetRect.width + pad * 2,
-                    height: targetRect.height + pad * 2,
-                    boxShadow: '0 0 0 9999px rgba(9, 11, 14, 0.72), 0 0 0 2px var(--accent)',
-                  }}
-                />
-              </>
-            ) : (
-              <div
-                className="fixed inset-0 bg-[var(--modal-scrim)]"
-                onClick={finishTour}
-                aria-hidden="true"
-              />
-            )}
-
-            <div
-              className="glass-panel fixed border border-[var(--border-strong)] p-5 transition-all duration-200 ease-out"
-              style={cardStyle}
-            >
-              {isWelcome ? (
-                <div className="space-y-4">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-center gap-3">
-                      <OsmosisLogo size={42} />
-                      <div>
-                        <div className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-[var(--accent-text)]">
-                          <Sparkles className="h-3 w-3" />
-                          <span>{currentStep.badge}</span>
-                        </div>
-                        <h2 className="font-display text-xl font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
-                          {currentStep.title}
-                        </h2>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={finishTour}
-                      aria-label="Close welcome tour"
-                      className="p-1.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
+    <Portal>
+      {/* ===================== PHASE 1: NATURAL CALIBRATION ===================== */}
+      {phase === 'calibrate' && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Set up Osmosis"
+          className="fixed inset-0 flex items-center justify-center bg-[var(--modal-scrim)] p-4"
+          style={{ zIndex: Z_DIALOG }}
+        >
+          <div className="glass-overlay w-full max-w-lg overflow-hidden">
+            {/* Header */}
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--glass-line)] px-5 py-4">
+              <div className="flex items-center gap-3">
+                <OsmosisLogo size={34} className="shrink-0" />
+                <div>
+                  <div className="font-mono text-[10.5px] text-[var(--accent-text)] tabular-nums">
+                    Step {calStep + 1} of 4 · Setup
                   </div>
-
-                  <p className="text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
-                    {currentStep.body}
-                  </p>
-
-                  <div className="flex items-center justify-between gap-3 border-t border-[var(--glass-line)] pt-4">
-                    <button
-                      type="button"
-                      onClick={finishTour}
-                      className="text-xs font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
-                    >
-                      Skip for now
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleNext}
-                      className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-xs font-medium"
-                    >
-                      <Compass className="h-3.5 w-3.5" />
-                      Start tour
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
+                  <h2 className="font-display text-lg font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+                    {calStep === 0 && 'What are you studying for?'}
+                    {calStep === 1 && 'Exam date & mastery passes'}
+                    {calStep === 2 && 'Preferred question format'}
+                    {calStep === 3 && 'Fine-tune your study feel'}
+                  </h2>
                 </div>
-              ) : isFinishHub ? (
-                <div className="space-y-4">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="space-y-1">
-                      <div className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-[var(--accent-text)]">
-                        <SlidersHorizontal className="h-3 w-3" />
-                        <span>{currentStep.badge}</span>
-                      </div>
-                      <h2 className="font-display text-lg font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-                        {currentStep.title}
-                      </h2>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={finishTour}
-                      aria-label="Close tour"
-                      className="p-1.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleSkipCalibration}
+                aria-label="Close setup"
+                className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
 
-                  <p className="text-[13px] leading-relaxed text-[var(--text-secondary)]">
-                    {currentStep.body}
+            {/* Body */}
+            <div className="p-5 space-y-4">
+              {calStep === 0 && (
+                <>
+                  <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                    No account needed yet. Answer a few quick questions so we can tailor your workspace, then take a 1-minute interactive lesson inside <strong className="text-[var(--text-primary)]">Osmosis Basics</strong>.
                   </p>
-
-                  <div className="space-y-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={handleOpenCalibration}
-                      className="btn-primary flex w-full items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium"
-                    >
-                      <SlidersHorizontal className="h-3.5 w-3.5" />
-                      Calibrate settings
-                    </button>
-
-                    <div className={user ? 'grid grid-cols-1 gap-2' : 'grid grid-cols-2 gap-2'}>
-                      <button
-                        type="button"
-                        onClick={handleCreateWorkspaceClick}
-                        className="btn-glass flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-[var(--text-secondary)]"
-                      >
-                        <FolderPlus className="h-3.5 w-3.5" />
-                        New workspace
-                      </button>
-                      {!user && (
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {USE_CASE_OPTIONS.map((opt) => {
+                      const active = useCase === opt.id;
+                      return (
                         <button
+                          key={opt.id}
                           type="button"
-                          onClick={handleCreateAccountClick}
-                          className="btn-glass flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-[var(--text-secondary)]"
+                          onClick={() => setUseCase(opt.id)}
+                          className={`p-3 text-left transition-colors ${
+                            active ? 'tactile-thumb-accent' : 'glass-interactive'
+                          }`}
                         >
-                          <UserPlus className="h-3.5 w-3.5" />
-                          Create account
+                          <div className="text-xs font-semibold text-[var(--text-primary)]">{opt.label}</div>
+                          <div className="mt-0.5 text-[11px] opacity-80">{opt.desc}</div>
                         </button>
-                      )}
-                    </div>
+                      );
+                    })}
                   </div>
+                  <label className="block pt-1 text-xs font-medium text-[var(--text-secondary)]">
+                    Subject or course name (optional)
+                    <input
+                      type="text"
+                      value={subject}
+                      onChange={(e) => setSubject(e.target.value)}
+                      placeholder="e.g. Organic Chemistry, MCAT Biology, Bar Exam"
+                      maxLength={60}
+                      className="glass-input mt-1.5 w-full px-3 py-2 text-sm"
+                    />
+                  </label>
+                </>
+              )}
 
-                  <div className="flex items-center justify-between gap-2 border-t border-[var(--glass-line)] pt-3">
-                    <button
-                      type="button"
-                      onClick={handleBack}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
-                    >
-                      <ArrowLeft className="h-3.5 w-3.5" />
-                      Back
-                    </button>
-                    <button
-                      type="button"
-                      onClick={finishTour}
-                      className="text-xs font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
-                    >
-                      Keep exploring sample workspace
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-3.5">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex items-center gap-2 font-mono text-[10.5px] text-[var(--text-muted)]">
-                        <span>
-                          {mode === 'update' ? 'Update' : 'Step'} {displayStep} of {totalCount}
-                        </span>
-                        {currentStep.badge && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="text-[var(--accent-text)]">{currentStep.badge}</span>
-                          </>
+              {calStep === 1 && (
+                <>
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                      Do you have an exam date? (optional)
+                      <div className="mt-1.5 flex items-center gap-2">
+                        <input
+                          type="date"
+                          value={examDate}
+                          onChange={(e) => setExamDate(e.target.value)}
+                          className="glass-input h-9 flex-1 px-3 font-mono text-xs"
+                        />
+                        {examDate && (
+                          <button
+                            type="button"
+                            onClick={() => setExamDate('')}
+                            className="btn-glass h-9 px-3 text-xs"
+                          >
+                            Clear
+                          </button>
                         )}
                       </div>
-                      <h2 className="font-display text-[17px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-                        {currentStep.title}
-                      </h2>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={finishTour}
-                      aria-label="Exit tour"
-                      className="p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
+                    </label>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Adds a daily goal progress bar on your Overview divided to finish all material 1 week before your exam.
+                    </p>
                   </div>
 
-                  <p className="text-[13px] leading-relaxed text-[var(--text-secondary)]">
-                    {currentStep.body}
-                  </p>
+                  <div className="space-y-2 border-t border-[var(--border-hairline)] pt-4">
+                    <div className="text-xs font-medium text-[var(--text-secondary)]">
+                      Passes through the material
+                    </div>
+                    <div className="tactile-track grid grid-cols-3 gap-1 p-1">
+                      {[
+                        { val: 1, label: '1 pass', hint: 'Faster refresh' },
+                        { val: 2, label: '2 passes', hint: 'Recommended' },
+                        { val: 3, label: '3 passes', hint: 'Thorough prep' },
+                      ].map((opt) => (
+                        <button
+                          key={opt.val}
+                          type="button"
+                          onClick={() => setPassesToMaster(opt.val)}
+                          className={`py-2.5 text-center transition-colors ${
+                            passesToMaster === opt.val
+                              ? 'tactile-thumb-accent'
+                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          <div className="text-xs font-semibold">{opt.label}</div>
+                          <div className="text-[10.5px] opacity-80">{opt.hint}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
-                  {currentStep.hint && (
-                    <div className="border border-[var(--glass-line)] bg-[var(--bg-canvas)]/55 px-3 py-2 font-mono text-[11px] leading-relaxed text-[var(--text-muted)]">
-                      {currentStep.hint}
+                  {examPreview && !examPreview.isPast && (
+                    <div className="border border-[var(--border-base)] bg-[var(--bg-canvas)]/55 px-3.5 py-2.5 text-xs text-[var(--text-secondary)] tabular-nums">
+                      {examPreview.inBuffer ? (
+                        <span>Exam in {examPreview.daysToExam}d — you’re in the final review week.</span>
+                      ) : (
+                        <span>
+                          Exam in <strong>{examPreview.daysToExam}d</strong> ({examPreview.studyDays}d before 1-week buffer) · e.g. 100 questions at {passesToMaster} pass{passesToMaster === 1 ? '' : 'es'} ≈ <strong>{examPreview.sampleDaily} reviews/day</strong>.
+                        </span>
+                      )}
                     </div>
                   )}
+                </>
+              )}
 
-                  <div className="h-1 w-full overflow-hidden border border-[var(--border-base)] bg-[var(--bg-canvas)]">
-                    <div
-                      className="h-full bg-[var(--accent)] transition-all duration-200"
-                      style={{ width: `${Math.round((displayStep / totalCount) * 100)}%` }}
-                    />
+              {calStep === 2 && (
+                <>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Choose which question types to highlight across your workspace. You can change this anytime in Settings.
+                  </p>
+                  <div className="space-y-2.5">
+                    {([
+                      {
+                        id: 'both',
+                        title: 'Both MCQ & Free Response',
+                        desc: 'Fast recognition drills plus rubric-graded written synthesis.',
+                      },
+                      {
+                        id: 'mcq',
+                        title: 'Multiple choice only (MCQ)',
+                        desc: 'Focused active-recall quizzes and Key-Point Cards.',
+                      },
+                      {
+                        id: 'frq',
+                        title: 'Free Response focus (FRQ)',
+                        desc: 'Emphasize written prompts alongside supporting decks.',
+                      },
+                    ] as const).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setQuestionFormat(opt.id)}
+                        className={`flex w-full items-start justify-between gap-3 p-3.5 text-left transition-colors ${
+                          questionFormat === opt.id ? 'tactile-thumb-accent' : 'glass-interactive'
+                        }`}
+                      >
+                        <div>
+                          <div className="text-xs font-semibold text-[var(--text-primary)]">{opt.title}</div>
+                          <div className="mt-0.5 text-[11px] opacity-80">{opt.desc}</div>
+                        </div>
+                        {questionFormat === opt.id && <Check className="mt-0.5 h-4 w-4 shrink-0" />}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              {calStep === 3 && (
+                <div className="space-y-4">
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-medium text-[var(--text-secondary)]">Review strictness</div>
+                    <div className="tactile-track grid grid-cols-3 gap-1 p-1">
+                      {Object.values(STRICTNESS_PRESETS).map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => setStrictnessPreset(preset.id)}
+                          className={`py-2 text-center text-xs font-medium transition-colors ${
+                            strictnessPreset === preset.id
+                              ? 'tactile-thumb-accent'
+                              : 'text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 pt-0.5">
-                    <div className="flex items-center gap-3">
-                      <button
-                        type="button"
-                        onClick={finishTour}
-                        className="text-xs font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
-                      >
-                        {mode === 'update' ? 'Done' : 'Skip tour'}
-                      </button>
-                      {mode === 'update' && (
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-medium text-[var(--text-secondary)]">Default session length</div>
+                    <div className="tactile-track grid grid-cols-4 gap-1 p-1">
+                      {([5, 10, 20, 'all'] as RunCountOption[]).map((cnt) => (
+                        <button
+                          key={String(cnt)}
+                          type="button"
+                          onClick={() => setDefaultCount(cnt)}
+                          className={`py-1.5 font-mono text-xs tabular-nums transition-colors ${
+                            defaultCount === cnt
+                              ? 'tactile-thumb-accent'
+                              : 'text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          {cnt === 'all' ? 'All' : cnt}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="divide-y divide-[var(--border-hairline)] border border-[var(--border-base)] bg-[var(--bg-canvas)]/40">
+                    {[
+                      {
+                        label: 'Shuffle answer choices',
+                        desc: 'Prevents memorizing option letters.',
+                        val: shuffleOptions,
+                        set: setShuffleOptions,
+                      },
+                      {
+                        label: 'Confidence rating',
+                        desc: 'Ask Guess / Unsure / Sure before reveal.',
+                        val: confidenceEnabled,
+                        set: setConfidenceEnabled,
+                      },
+                      {
+                        label: 'Blind Recall by default',
+                        desc: 'Hide options until you recall first.',
+                        val: blindRecallDefault,
+                        set: setBlindRecallDefault,
+                      },
+                    ].map((row) => (
+                      <div key={row.label} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                        <div>
+                          <div className="text-xs font-medium text-[var(--text-primary)]">{row.label}</div>
+                          <div className="text-[11px] text-[var(--text-muted)]">{row.desc}</div>
+                        </div>
                         <button
                           type="button"
-                          onClick={() => {
-                            finishTour();
-                            requestOpenChangelog('changelog');
-                          }}
-                          className="text-xs font-medium text-[var(--accent-text)] hover:underline"
+                          onClick={() => row.set(!row.val)}
+                          aria-pressed={row.val}
+                          className={`px-3 py-1 text-[11px] font-medium transition-colors ${
+                            row.val ? 'tactile-thumb-accent' : 'btn-glass text-[var(--text-secondary)]'
+                          }`}
                         >
-                          Changelog
+                          {row.val ? 'On' : 'Off'}
                         </button>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {stepIndex > 0 && (
-                        <button
-                          type="button"
-                          onClick={handleBack}
-                          className="btn-glass inline-flex h-8 items-center gap-1 px-2.5 text-xs font-medium text-[var(--text-secondary)]"
-                        >
-                          <ArrowLeft className="h-3.5 w-3.5" />
-                          Back
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={handleNext}
-                        className="btn-primary inline-flex h-8 items-center gap-1.5 px-3.5 text-xs font-medium"
-                      >
-                        <span>{isLast ? 'Finish' : 'Next'}</span>
-                        {!isLast && <ArrowRight className="h-3.5 w-3.5" />}
-                      </button>
-                    </div>
+                      </div>
+                    ))}
                   </div>
                 </div>
               )}
+
+              {/* Progress bar */}
+              <div className="h-1 w-full overflow-hidden border border-[var(--border-base)] bg-[var(--bg-canvas)]">
+                <div
+                  className="h-full bg-[var(--accent)] transition-all duration-200"
+                  style={{ width: `${Math.round(((calStep + 1) / 4) * 100)}%` }}
+                />
+              </div>
+            </div>
+
+            {/* Footer */}
+            <div className="flex items-center justify-between gap-3 border-t border-[var(--glass-line)] px-5 py-3.5">
+              {calStep === 0 ? (
+                <button
+                  type="button"
+                  onClick={handleSkipCalibration}
+                  className="text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  Skip for now
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setCalStep((s) => Math.max(0, s - 1))}
+                  className="btn-glass inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  Back
+                </button>
+              )}
+
+              {calStep < 3 ? (
+                <button
+                  type="button"
+                  onClick={() => setCalStep((s) => s + 1)}
+                  className="btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium"
+                >
+                  Next
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleStartDemoLesson}
+                  className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-xs font-medium"
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  Start interactive lesson
+                </button>
+              )}
             </div>
           </div>
-        </Portal>
+        </div>
       )}
 
-      <ReviewConfigGuideModal
-        open={guideOpen}
-        onClose={handleCloseCalibration}
-        settings={activeWorkspace.settings}
-        workspaceName={activeWorkspace.name}
-        onApply={handleApplyCalibration}
-      />
-
-      <Modal
-        open={nextStepOpen}
-        onClose={() => setNextStepOpen(false)}
-        title="Settings saved"
-        description="Ready to start your own deck, or keep practicing in the sample workspace?"
-        size="sm"
-        zIndex={Z_DIALOG}
-        footer={
-          <button
-            type="button"
-            onClick={() => setNextStepOpen(false)}
-            className="text-xs font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
-          >
-            Stay in sample workspace
-          </button>
-        }
-      >
-        <div className="space-y-2.5">
-          <button
-            type="button"
-            onClick={handleCreateWorkspaceClick}
-            className="btn-primary flex w-full items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium"
-          >
-            <FolderPlus className="h-3.5 w-3.5" />
-            Create new workspace
-          </button>
-          {!user && (
-            <button
-              type="button"
-              onClick={handleCreateAccountClick}
-              className="btn-glass flex w-full items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium text-[var(--text-secondary)]"
-            >
-              <UserPlus className="h-3.5 w-3.5" />
-              Create account to sync across devices
-            </button>
+      {/* ===================== PHASE 2: NON-BLOCKING CURSOR-BUBBLE DEMO ===================== */}
+      {phase === 'demo' && !modalObscuring && (
+        <div
+          data-feedback-ignore="true"
+          className="pointer-events-none fixed inset-0"
+          style={{ zIndex: Z_DIALOG - 5 }}
+        >
+          {/* Glowing ring directly around the real interactive element */}
+          {targetRect && (
+            <div
+              aria-hidden="true"
+              className="onboarding-glow-ring fixed transition-all duration-200 ease-out"
+              style={{
+                top: Math.max(0, targetRect.top - 5),
+                left: Math.max(0, targetRect.left - 5),
+                width: targetRect.width + 10,
+                height: targetRect.height + 10,
+              }}
+            />
           )}
-        </div>
-      </Modal>
 
-      <PromptDialog
-        open={createOpen}
-        title="Create new workspace"
-        label="Course or deck name"
-        placeholder="e.g. Organic Chemistry"
-        confirmLabel="Create workspace"
-        onConfirm={handleConfirmCreateWorkspace}
-        onCancel={() => setCreateOpen(false)}
-      />
-    </>
+          {/* Floating pointer cursor attached near the highlighted target */}
+          {cursorPos && (
+            <div
+              aria-hidden="true"
+              className="onboarding-cursor-bob fixed text-[var(--accent-text)] drop-shadow-[0_2px_6px_rgba(0,0,0,0.6)] transition-all duration-200"
+              style={{ top: cursorPos.top, left: cursorPos.left }}
+            >
+              <MousePointer2 className="h-6 w-6 fill-[var(--accent)] text-white" />
+            </div>
+          )}
+
+          {/* Crisp speech bubble (never blocks the rest of the screen) */}
+          <div
+            className="pointer-events-auto fixed border border-[var(--accent-border)] bg-[var(--bg-elevated)] p-3.5 shadow-[var(--tactile-shadow-lg)] transition-all duration-200"
+            style={bubbleStyle}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-mono text-[10px] text-[var(--accent-text)] tabular-nums">
+                  Lesson {demoStepIdx + 1} / {DEMO_STEPS.length}
+                </div>
+                <h3 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+                  {currentDemoStep.title}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={handleSkipDemo}
+                aria-label="Skip demo"
+                className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+              {currentDemoStep.body}
+            </p>
+
+            <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2">
+              <button
+                type="button"
+                onClick={handleSkipDemo}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                <SkipForward className="h-3 w-3" />
+                Skip demo
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (demoStepIdx >= DEMO_STEPS.length - 1) {
+                    setWsName(subject.trim() || 'My Course');
+                    setPhase(user ? 'create_workspace' : 'account');
+                  } else {
+                    setDemoStepIdx((i) => i + 1);
+                  }
+                }}
+                className="text-[11px] font-medium text-[var(--accent-text)] hover:underline"
+              >
+                {demoStepIdx >= DEMO_STEPS.length - 1 ? 'Continue →' : 'Next tip →'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================== PHASE 3A: ACCOUNT & TRIAL CREDITS (BEFORE SPENDING!) ===================== */}
+      {phase === 'account' && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Save progress and unlock free trial credits"
+          className="fixed inset-0 flex items-center justify-center bg-[var(--modal-scrim)] p-4"
+          style={{ zIndex: Z_DIALOG }}
+        >
+          <div className="glass-overlay w-full max-w-md p-6 space-y-5">
+            <div className="space-y-1.5">
+              <div className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[var(--accent-text)]">
+                <Mail className="h-3.5 w-3.5" />
+                <span>Optional · Before you generate chapters</span>
+              </div>
+              <h2 className="font-display text-xl font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+                Claim free trial credits first
+              </h2>
+              <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                Create an account now to sync across devices and receive <strong>50 free trial credits</strong> (+50 more with a verified <span className="font-mono">.edu</span> email) before creating your question bank. Prefer offline? Stay local for free forever.
+              </p>
+            </div>
+
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  awaitingAuthRef.current = true;
+                  openAuthModal('register');
+                }}
+                className="btn-primary flex w-full items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium"
+              >
+                <Mail className="h-3.5 w-3.5" />
+                Create account &amp; claim credits
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setWsName(subject.trim() || 'My Course');
+                  setPhase('create_workspace');
+                }}
+                className="btn-glass flex w-full items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium text-[var(--text-secondary)]"
+              >
+                Continue locally (free forever)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================== PHASE 3B: CREATE YOUR OWN WORKSPACE & BANK ===================== */}
+      {phase === 'create_workspace' && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Create your workspace"
+          className="fixed inset-0 flex items-center justify-center bg-[var(--modal-scrim)] p-4"
+          style={{ zIndex: Z_DIALOG }}
+        >
+          <div className="glass-overlay w-full max-w-md p-6 space-y-5">
+            <div className="space-y-1.5">
+              <div className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[var(--accent-text)]">
+                <FolderPlus className="h-3.5 w-3.5" />
+                <span>Your workspace</span>
+              </div>
+              <h2 className="font-display text-xl font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+                Build your own question bank
+              </h2>
+              <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                We’ll carry over your {passesToMaster}-pass pace{examDate ? `, ${examDate} exam goal,` : ''} and {questionFormat === 'both' ? 'MCQ + FRQ' : questionFormat.toUpperCase()} preference.
+              </p>
+            </div>
+
+            <label className="block text-xs font-medium text-[var(--text-secondary)]">
+              Workspace name
+              <input
+                type="text"
+                value={wsName}
+                onChange={(e) => setWsName(e.target.value)}
+                placeholder="e.g. Biochemistry 201"
+                maxLength={60}
+                className="glass-input mt-1.5 w-full px-3 py-2 text-sm"
+              />
+            </label>
+
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => handleCreateOwnWorkspace('pdf')}
+                className="btn-primary flex w-full items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium"
+              >
+                <FileUp className="h-3.5 w-3.5" />
+                Upload PDF (use free trial credits)
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCreateOwnWorkspace('prompt')}
+                className="btn-glass flex w-full items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium text-[var(--text-primary)]"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Copy free AI prompt guide (JSON)
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCreateOwnWorkspace('skip')}
+                className="w-full py-2 text-center text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                Skip for now — open my workspace
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================== PHASE 3C: OPTIONAL CREDITS SUMMARY ===================== */}
+      {phase === 'credits' && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Optional AI credits"
+          className="fixed inset-0 flex items-center justify-center bg-[var(--modal-scrim)] p-4"
+          style={{ zIndex: Z_DIALOG }}
+        >
+          <div className="glass-overlay w-full max-w-md p-6 space-y-5">
+            <div className="space-y-1.5">
+              <div className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[var(--accent-text)]">
+                <Coins className="h-3.5 w-3.5" />
+                <span>You’re all set</span>
+              </div>
+              <h2 className="font-display text-xl font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+                Need more AI credits later?
+              </h2>
+              <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                Studying, spaced repetition, and JSON imports stay free forever. You can top up AI credits anytime from the top bar whenever you want to process more chapters.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-t border-[var(--glass-line)] pt-4">
+              <button
+                type="button"
+                onClick={() => {
+                  handleFinishOnboarding();
+                  setView('settings');
+                }}
+                className="btn-glass px-3.5 py-2 text-xs font-medium"
+              >
+                View credit packs
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  handleFinishOnboarding();
+                  setView('dashboard');
+                }}
+                className="btn-primary px-4 py-2 text-xs font-medium"
+              >
+                Continue for free
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================== RETURNING USER UPDATE TOUR ===================== */}
+      {phase === 'update_tour' && UPDATE_TOUR_STEPS[updateStepIdx] && (() => {
+        const step = UPDATE_TOUR_STEPS[updateStepIdx];
+        const isLast = updateStepIdx >= UPDATE_TOUR_STEPS.length - 1;
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={step.title}
+            className="fixed inset-0 flex items-center justify-center bg-[var(--modal-scrim)] p-4"
+            style={{ zIndex: Z_DIALOG }}
+          >
+            <div className="glass-overlay w-full max-w-md p-5 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <div className="font-mono text-[10.5px] text-[var(--accent-text)] tabular-nums">
+                    Update {updateStepIdx + 1} of {UPDATE_TOUR_STEPS.length}
+                  </div>
+                  <h2 className="font-display text-lg font-semibold text-[var(--text-primary)]">
+                    {step.title}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleFinishOnboarding}
+                  aria-label="Close update tour"
+                  className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <p className="text-xs leading-relaxed text-[var(--text-secondary)]">{step.body}</p>
+              <div className="flex items-center justify-between gap-2 border-t border-[var(--glass-line)] pt-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleFinishOnboarding();
+                    requestOpenChangelog('changelog');
+                  }}
+                  className="text-xs font-medium text-[var(--accent-text)] hover:underline"
+                >
+                  Changelog
+                </button>
+                <div className="flex items-center gap-2">
+                  {updateStepIdx > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setUpdateStepIdx((i) => Math.max(0, i - 1))}
+                      className="btn-glass px-3 py-1.5 text-xs"
+                    >
+                      Back
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isLast) handleFinishOnboarding();
+                      else setUpdateStepIdx((i) => i + 1);
+                    }}
+                    className="btn-primary px-4 py-1.5 text-xs font-medium"
+                  >
+                    {isLast ? 'Done' : 'Next'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+    </Portal>
   );
 }

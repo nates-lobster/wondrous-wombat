@@ -151,7 +151,7 @@ interface OsmosisContextValue {
   workspaces: Workspace[];
   activeWorkspace: Workspace;
   switchWorkspace: (id: string) => void;
-  createWorkspace: (name: string) => void;
+  createWorkspace: (name: string, settingsPatch?: Partial<WorkspaceSettings>) => void;
   renameWorkspace: (id: string, name: string) => void;
   deleteWorkspace: (id: string) => void;
   mutateActiveWorkspace: (updater: (ws: Workspace) => Workspace) => void;
@@ -916,8 +916,11 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
   );
 
   const createWorkspace = useCallback(
-    (name: string) => {
-      const ws = createBlankWorkspace(name.trim() || 'Untitled workspace');
+    (name: string, settingsPatch?: Partial<WorkspaceSettings>) => {
+      const base = createBlankWorkspace(name.trim() || 'Untitled workspace');
+      const ws: Workspace = settingsPatch
+        ? { ...base, settings: { ...base.settings, ...settingsPatch } }
+        : base;
       const next = [...workspacesRef.current, ws];
       setWorkspaces(next);
       setActiveWorkspaceId(ws.id);
@@ -1048,7 +1051,7 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
           updatedAt: nowIso,
         });
       }
-      pushToast(entry.flagged ? 'Flagged & saved override.' : 'Saved question override.', 'success');
+      pushToast(entry.flagged ? 'Flagged for review.' : 'Removed review flag.', 'success');
     },
     [mutateActiveWorkspace, pushToast, queueDeltaMutation]
   );

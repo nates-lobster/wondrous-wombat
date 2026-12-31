@@ -1053,10 +1053,10 @@ export function SettingsView() {
           <div>
             <h2 className="flex items-center gap-2 text-base font-semibold tracking-tight text-[var(--text-primary)]">
               <Coins className="h-4 w-4 text-[var(--accent-text)]" />
-              Prepaid AI credits
+              AI credits
             </h2>
             <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-              Core study, spaced repetition, BYO uploads, and self-graded FRQs stay free forever. 1 credit = $0.01 USD (800-page textbook ≈ $3.00 / 300 cr).
+              Core study is free. 1 cr = $0.01 USD.
             </p>
           </div>
           {user && (
@@ -1071,7 +1071,7 @@ export function SettingsView() {
 
         {!user ? (
           <p className="text-xs text-[var(--text-muted)]">
-            Sign in to claim your 100-credit free trial (50 cr on sign-up + 50 cr with a verified .edu email) and manage credit packs.
+            Sign in to claim free trial credits (+50 cr on sign-up, +50 cr with .edu email).
           </p>
         ) : billingLoading ? (
           <p className="text-xs text-[var(--text-muted)]">Loading billing details...</p>
@@ -1245,15 +1245,15 @@ export function SettingsView() {
           <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)] shrink-0">
             <input
               type="checkbox"
-              checked={hideVersion}
+              checked={!hideVersion}
               onChange={(e) => {
-                const next = e.target.checked;
-                setHideVersion(next);
-                writeHideVersion(next);
+                const nextHidden = !e.target.checked;
+                setHideVersion(nextHidden);
+                writeHideVersion(nextHidden);
               }}
               className="h-4 w-4 accent-[var(--stripe-accent)]"
             />
-            Hide version number in sidebar
+            Show version number in sidebar
           </label>
         </div>
 

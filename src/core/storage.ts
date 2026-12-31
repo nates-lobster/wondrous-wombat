@@ -18,7 +18,7 @@ const WORKSPACES_KEY = 'workspaces';
 const ACTIVE_WS_KEY = 'active_workspace_id';
 const LS_FALLBACK_KEY = 'osmosis_guest_fallback_v2';
 
-export function createStarterWorkspace(name = 'Cell biology (starter)'): Workspace {
+export function createStarterWorkspace(name = 'Osmosis Basics'): Workspace {
   const ts = new Date().toISOString();
   return {
     id: `ws-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,

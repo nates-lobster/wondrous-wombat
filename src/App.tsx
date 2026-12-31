@@ -21,6 +21,7 @@ import { ShareBankModal } from './components/ShareBankModal';
 import { SharePreviewView } from './components/SharePreviewView';
 import { CitationViewerModal } from './components/CitationViewerModal';
 import { PdfUploadQuoteModal } from './components/PdfUploadQuoteModal';
+import { CreditsModal } from './components/CreditsModal';
 import { Modal } from './components/ui/Modal';
 import { CalendarWidget } from './components/ui/CalendarWidget';
 import { BetaFeedbackWidget } from './components/BetaFeedbackWidget';
@@ -153,6 +154,7 @@ function OsmosisShell() {
       <ShareBankModal />
       <CitationViewerModal />
       <PdfUploadQuoteModal />
+      <CreditsModal />
       <Modal
         open={calendarModalOpen}
         onClose={closeCalendarModal}

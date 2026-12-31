@@ -14,6 +14,7 @@ import {
 import { useOsmosis } from '../context/OsmosisContext';
 import {
   computeAggregateStats,
+  computeExamDailyGoal,
   computeTopicStats,
   formatDuration,
   getScopeImportance,
@@ -477,12 +478,8 @@ export function DashboardView() {
       : 'All caught up';
 
   const targetExamDate = activeWorkspace.settings.targetExamDate || activeWorkspace.settings.examDate || null;
-  const daysToExam = useMemo(() => {
-    if (!targetExamDate) return null;
-    const ms = Date.parse(`${targetExamDate}T23:59:59Z`) - Date.now();
-    if (!Number.isFinite(ms)) return null;
-    return Math.ceil(ms / 86_400_000);
-  }, [targetExamDate]);
+  const dailyGoal = useMemo(() => computeExamDailyGoal(activeWorkspace), [activeWorkspace]);
+  const daysToExam = dailyGoal?.daysToExam ?? null;
 
   const nextUpDetail = useMemo(() => {
     if (!nextTopicPick) return null;
@@ -530,6 +527,44 @@ export function DashboardView() {
                   ? `${activeDraft.results.length} of ${activeDraft.items.length} answered · ${formatDuration(activeDraft.activeDurationMs)} active`
                   : readinessSubline}
               </p>
+
+              {dailyGoal && !dailyGoal.pastExam && totalQ > 0 && (
+                <div className="mt-4 max-w-md border border-[var(--border-base)] bg-[var(--bg-canvas)]/55 p-3">
+                  <div className="flex items-baseline justify-between gap-2 text-xs">
+                    <span className="font-medium text-[var(--text-primary)]">
+                      {dailyGoal.inBufferWeek ? 'Final review week' : 'Daily goal'}
+                    </span>
+                    <span className="font-mono tabular-nums text-[var(--text-secondary)]">
+                      {dailyGoal.dailyTarget > 0
+                        ? `${dailyGoal.doneToday} / ${dailyGoal.dailyTarget} today`
+                        : 'Goal met'}
+                    </span>
+                  </div>
+                  <div
+                    className="mt-2 h-2 w-full overflow-hidden border border-[var(--border-base)] bg-[var(--bg-surface)]"
+                    role="progressbar"
+                    aria-valuenow={dailyGoal.progressPct}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-label="Daily exam prep goal progress"
+                  >
+                    <div
+                      className="h-full bg-[var(--accent)] transition-all duration-200"
+                      style={{ width: `${dailyGoal.progressPct}%` }}
+                    />
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)] tabular-nums">
+                    <span>
+                      {dailyGoal.inBufferWeek
+                        ? `Exam in ${dailyGoal.daysToExam}d · polish weak spots`
+                        : `Finishes 1 wk before ${dailyGoal.examDate} (${dailyGoal.studyDaysLeft}d left)`}
+                    </span>
+                    <span>
+                      {dailyGoal.passesToMaster} pass{dailyGoal.passesToMaster === 1 ? '' : 'es'}
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="mt-7 flex flex-wrap items-center gap-2.5">

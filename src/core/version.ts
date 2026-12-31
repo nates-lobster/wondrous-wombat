@@ -10,15 +10,34 @@ export const APP_RELEASE_CHANNEL = 'Alpha';
 export const APP_RELEASE_LABEL = `v${APP_VERSION}`;
 
 export const ONBOARDING_SEEN_KEY = 'osmosis:onboarding_seen';
+export const ONBOARDING_PROFILE_KEY = 'osmosis:onboarding_profile';
 export const LAST_SEEN_VERSION_KEY = 'osmosis:last_seen_version';
 export const HIDE_VERSION_KEY = 'osmosis:hide_version';
 
 export const TOUR_REPLAY_EVENT = 'osmosis:replay-tour';
 export const UPDATE_TOUR_EVENT = 'osmosis:update-tour';
 export const OPEN_CHANGELOG_EVENT = 'osmosis:open-changelog';
+export const OPEN_BILLING_EVENT = 'osmosis:open-billing';
 export const VERSION_VISIBILITY_EVENT = 'osmosis:version-visibility';
 
 export type ChangelogTab = 'changelog' | 'feedback' | 'notes';
+
+export type OnboardingGoal =
+  | 'exam_prep'
+  | 'coursework'
+  | 'boards'
+  | 'self_study'
+  | 'other';
+
+export interface OnboardingProfile {
+  useCase: OnboardingGoal;
+  subject: string;
+  examDate: string | null;
+  questionFormat: 'both' | 'mcq' | 'frq';
+  passesToMaster: number;
+  dailyPaceHint?: string;
+  updatedAt: string;
+}
 
 export function hasLegacyTourSeen(): boolean {
   if (typeof window === 'undefined') return false;
@@ -55,6 +74,26 @@ export function writeOnboardingSeen(): void {
   }
 }
 
+export function readOnboardingProfile(): OnboardingProfile | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(ONBOARDING_PROFILE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as OnboardingProfile;
+  } catch {
+    return null;
+  }
+}
+
+export function writeOnboardingProfile(profile: OnboardingProfile): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(ONBOARDING_PROFILE_KEY, JSON.stringify(profile));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function readLastSeenVersion(): string | null {
   if (typeof window === 'undefined') return null;
   try {
@@ -74,11 +113,11 @@ export function writeLastSeenVersion(version: string = APP_VERSION): void {
 }
 
 export function readHideVersion(): boolean {
-  if (typeof window === 'undefined') return false;
+  if (typeof window === 'undefined') return true;
   try {
-    return window.localStorage.getItem(HIDE_VERSION_KEY) === '1';
+    return window.localStorage.getItem(HIDE_VERSION_KEY) !== '0';
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -107,5 +146,11 @@ export function requestUpdateTour(): void {
 export function requestOpenChangelog(tab: ChangelogTab = 'changelog'): void {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(OPEN_CHANGELOG_EVENT, { detail: { tab } }));
+  }
+}
+
+export function requestOpenBilling(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(OPEN_BILLING_EVENT));
   }
 }

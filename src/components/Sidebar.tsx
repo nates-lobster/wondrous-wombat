@@ -6,6 +6,7 @@ import {
   ChevronsUpDown,
   Cloud,
   CloudOff,
+  Coins,
   FileText,
   FolderPlus,
   HardDrive,
@@ -35,6 +36,7 @@ import {
   APP_RELEASE_LABEL,
   VERSION_VISIBILITY_EVENT,
   readHideVersion,
+  requestOpenBilling,
   requestOpenChangelog,
 } from '../core/version';
 import { Z_DRAWER } from './ui/Portal';
@@ -415,6 +417,18 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
             {user ? (
               <div className="space-y-1">
                 <div className="px-2 py-1 text-xs text-[var(--text-muted)] truncate">{user.email}</div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onCloseMobile();
+                    requestOpenBilling();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                >
+                  <Coins className="h-4 w-4 shrink-0 text-[var(--accent-text)]" />
+                  AI credits &amp; plans
+                </button>
                 <button
                   type="button"
                   onClick={() => {

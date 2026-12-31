@@ -18,7 +18,7 @@ import {
   Sparkles,
   XCircle,
 } from 'lucide-react';
-import type { ConfidenceLevel, QuestionOverride, RunCountOption, StudySession } from '../core/types';
+import type { ConfidenceLevel, RunCountOption, StudySession } from '../core/types';
 import {
   computeLatencyLogRatio,
   computeTopicStats,
@@ -32,6 +32,7 @@ import {
   topicCompositeKey,
 } from '../core/engine';
 import { getShortcutDigit, isEnterKey } from '../core/platform';
+import { DEMO_Q_TYPO_ID, DEMO_Q_WRONG_ID } from '../core/seed';
 import { api } from '../core/storage';
 import { useOsmosis } from '../context/OsmosisContext';
 import { Modal } from './ui/Modal';
@@ -118,13 +119,6 @@ export function StudyView() {
   const [editAnswer, setEditAnswer] = useState(0);
   const [editExplanation, setEditExplanation] = useState('');
 
-  // 1-key Flag / Override modal ('F')
-  const [flagOpen, setFlagOpen] = useState(false);
-  const [flagReason, setFlagReason] = useState<QuestionOverride['flagReason']>('ambiguous');
-  const [flagNote, setFlagNote] = useState('');
-  const [flagStem, setFlagStem] = useState('');
-  const [flagExplanation, setFlagExplanation] = useState('');
-
   const lastActivityRef = useRef<number>(Date.now());
   const lastTickRef = useRef<number>(Date.now());
   const sessionRemRef = useRef<number>(draft?.remainingMs || 0);
@@ -133,7 +127,7 @@ export function StudyView() {
   const [questionAnim, setQuestionAnim] = useState<'idle' | 'exit' | 'enter'>('idle');
 
   const isOverlayOpen =
-    editOpen || flagOpen || finishConfirmOpen || discardConfirmOpen || askAiOpen || relevantCardsOpen;
+    editOpen || finishConfirmOpen || discardConfirmOpen || askAiOpen || relevantCardsOpen;
   const isTimerPaused =
     manualPaused || autoPauseReason !== null || phase !== 'selecting' || isOverlayOpen;
   const hideForPause = (manualPaused || autoPauseReason !== null) && phase !== 'revealed';
@@ -312,12 +306,14 @@ export function StudyView() {
         switchedAnswer: switched,
       });
       if (!outcome) return;
+      const forceWrong = currentItem.questionId === DEMO_Q_WRONG_ID;
+      const isCorrectEffective = forceWrong ? false : outcome.correct;
       setFeedback({
         questionKey: `${currentItem.questionId}:${draft.cursor}`,
         selectedIndex: idx,
-        correct: outcome.correct,
+        correct: isCorrectEffective,
         triggeredLeech: outcome.triggeredLeech,
-        promotedToMastered: outcome.promotedToMastered,
+        promotedToMastered: forceWrong ? false : outcome.promotedToMastered,
         activeSeconds,
         latencyLogRatio: outcome.latencyLogRatio,
         answerSwitches,
@@ -325,6 +321,11 @@ export function StudyView() {
         confidence: conf,
       });
       setPhase('revealed');
+      window.dispatchEvent(
+        new CustomEvent('osmosis:demo-event', {
+          detail: { type: 'answered', questionId: currentItem.questionId, correct: isCorrectEffective },
+        })
+      );
     },
     [currentItem, draft, answerSwitches, firstSelectedIndex, submitAnswer]
   );
@@ -417,15 +418,32 @@ export function StudyView() {
     }, 240);
   }, [draft, extendTimeboxedRun, advanceRunCursor, handleFinishSession]);
 
-  const openFlagModal = useCallback(() => {
+  const toggleFlagForReview = useCallback(() => {
     if (!currentItem || !currentQuestion) return;
     const existing = activeWorkspace.questionOverrides?.[overrideKey(currentQuestion.id, currentItem.variantIndex)];
-    setFlagReason(existing?.flagReason || 'ambiguous');
-    setFlagNote(existing?.note || '');
-    setFlagStem(existing?.question || currentItem.question);
-    setFlagExplanation(existing?.explanation ?? currentItem.explanation);
-    setFlagOpen(true);
-  }, [activeWorkspace.questionOverrides, currentItem, currentQuestion]);
+    if (existing?.flagged) {
+      clearQuestionOverride(currentQuestion.id, currentItem.variantIndex);
+      window.dispatchEvent(
+        new CustomEvent('osmosis:demo-event', {
+          detail: { type: 'unflagged', questionId: currentQuestion.id },
+        })
+      );
+    } else {
+      saveQuestionOverride({
+        questionId: currentQuestion.id,
+        variantIndex: currentItem.variantIndex,
+        flagged: true,
+        flagReason: 'other',
+        note: 'Flagged for review',
+        status: 'active',
+      });
+      window.dispatchEvent(
+        new CustomEvent('osmosis:demo-event', {
+          detail: { type: 'flagged', questionId: currentQuestion.id },
+        })
+      );
+    }
+  }, [activeWorkspace.questionOverrides, currentItem, currentQuestion, saveQuestionOverride, clearQuestionOverride]);
 
   const openInlineEditor = useCallback(() => {
     if (phase !== 'revealed' || !currentQuestion || !currentItem) return;
@@ -475,11 +493,11 @@ export function StudyView() {
 
       if (hideForPause) return;
 
-      // F flags/overrides anytime
+      // F toggles Flag for review anytime
       if (e.key === 'f' || e.key === 'F') {
         if (currentItem) {
           e.preventDefault();
-          openFlagModal();
+          toggleFlagForReview();
         }
         return;
       }
@@ -554,7 +572,7 @@ export function StudyView() {
     currentItem,
     selectedIndex,
     blindRecallActive,
-    openFlagModal,
+    toggleFlagForReview,
     openInlineEditor,
     handlePickConfidence,
     handleConfirmSelection,
@@ -617,6 +635,11 @@ export function StudyView() {
         : null,
     }));
     setEditOpen(false);
+    window.dispatchEvent(
+      new CustomEvent('osmosis:demo-event', {
+        detail: { type: 'edit-saved', questionId: currentQuestion.id },
+      })
+    );
   };
 
   // --- Completed Session Summary View ---
@@ -989,14 +1012,19 @@ export function StudyView() {
 
           <button
             type="button"
-            onClick={openFlagModal}
-            aria-label="Flag question (F)"
-            title="Flag or override (F)"
-            className={`btn-glass inline-flex h-8 w-8 items-center justify-center ${
-              activeOverride?.flagged ? 'text-[var(--state-due)]' : 'text-[var(--text-secondary)]'
+            data-tour="study-flag"
+            onClick={toggleFlagForReview}
+            aria-pressed={Boolean(activeOverride?.flagged)}
+            aria-label={activeOverride?.flagged ? 'Remove review flag (F)' : 'Flag question for review (F)'}
+            title={activeOverride?.flagged ? 'Flagged for review — click to unflag (F)' : 'Flag for review (F)'}
+            className={`btn-glass inline-flex h-8 items-center gap-1.5 px-2.5 text-xs font-medium ${
+              activeOverride?.flagged
+                ? 'border-[var(--state-learning)] bg-[var(--state-learning-soft)] text-[var(--state-learning)]'
+                : 'text-[var(--text-secondary)]'
             }`}
           >
-            <Flag className="h-3.5 w-3.5" />
+            <Flag className={`h-3.5 w-3.5 ${activeOverride?.flagged ? 'fill-current' : ''}`} />
+            <span className="hidden sm:inline">{activeOverride?.flagged ? 'Flagged' : 'Flag'}</span>
           </button>
 
           <button
@@ -1189,18 +1217,22 @@ export function StudyView() {
               </button>
             </div>
           ) : (
-            <div className="mt-6 space-y-2.5">
+            <div className="mt-6 space-y-2.5" data-tour="study-options">
               {currentItem.options.map((opt, idx) => {
                 const isRevealed =
                   phase === 'revealed' &&
                   feedback !== null &&
                   feedback.questionKey === `${currentItem.questionId}:${draft.cursor}`;
-                const isCorrect = idx === currentItem.answer;
+                const forceWrongQuestion = currentItem.questionId === DEMO_Q_WRONG_ID;
+                const isCorrect = forceWrongQuestion ? false : idx === currentItem.answer;
                 const isSelected = !isRevealed && selectedIndex === idx;
                 const isPicked = isRevealed && feedback.selectedIndex === idx;
                 const optExplanation = currentItem.optionExplanations?.[idx];
                 const showFallbackRationale =
-                  isRevealed && !optExplanation && isCorrect && Boolean(currentItem.explanation);
+                  isRevealed &&
+                  !optExplanation &&
+                  ((forceWrongQuestion && isPicked) || (!forceWrongQuestion && isCorrect)) &&
+                  Boolean(currentItem.explanation);
 
                 let stateStyle = 'study-option-rest';
                 if (isSelected) {
@@ -1294,6 +1326,7 @@ export function StudyView() {
               </span>
               <button
                 type="button"
+                data-tour="study-confirm"
                 onClick={handleConfirmSelection}
                 className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm"
               >
@@ -1349,7 +1382,15 @@ export function StudyView() {
                   {hasCitation ? (
                     <button
                       type="button"
-                      onClick={() => openCitationViewer(currentItem.citation!)}
+                      data-tour="study-source"
+                      onClick={() => {
+                        openCitationViewer(currentItem.citation!);
+                        window.dispatchEvent(
+                          new CustomEvent('osmosis:demo-event', {
+                            detail: { type: 'source-opened', questionId: currentItem.questionId },
+                          })
+                        );
+                      }}
                       className="btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--accent-text)]"
                     >
                       <BookOpen className="h-3.5 w-3.5" />
@@ -1364,22 +1405,54 @@ export function StudyView() {
 
                   <button
                     type="button"
+                    data-tour="study-explain"
                     onClick={() => {
                       setAiExplainError(null);
+                      if (currentItem.questionId.startsWith('osmosis-demo-') && !aiExplainResult) {
+                        setAiExplainResult({
+                          explanation:
+                            currentItem.questionId === DEMO_Q_WRONG_ID
+                              ? 'Every option here was a playful trick! Osmosis never asks you to memorize arbitrary Greek constants. Instead, its scheduler adapts from your real recall speed, accuracy, and confidence—bringing missed items back sooner and spacing mastered ones further out.'
+                              : currentItem.questionId === DEMO_Q_TYPO_ID
+                              ? 'This question deliberately shipped with a typo ("panceake") and the wrong answer key so you can practice fixing your bank. Click Edit to spell it right and select "Press E".'
+                              : 'Correct answers expand the review interval using spaced repetition so you spend less time reviewing things you already know.',
+                          optionNotes:
+                            currentItem.questionId === DEMO_Q_WRONG_ID
+                              ? [
+                                  'α = 0.618 is the golden ratio, not an Osmosis penalty exponent.',
+                                  'β = 1.414 is √2 — unrelated to FSRS scheduling.',
+                                  'γ = 2.718 is Euler’s number e — not used as a lapse reset.',
+                                  'δ = 3.141 is π — included just to make this question unmistakably missable.',
+                                ]
+                              : [],
+                          balanceCredits: 0,
+                        });
+                      }
                       setAskAiOpen(true);
+                      window.dispatchEvent(
+                        new CustomEvent('osmosis:demo-event', {
+                          detail: { type: 'explain-opened', questionId: currentItem.questionId },
+                        })
+                      );
                     }}
                     className="btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)]"
                   >
                     <Sparkles className="h-3.5 w-3.5 text-[var(--stripe-accent)]" />
-                    Explain (0.1 cr)
+                    {currentItem.questionId.startsWith('osmosis-demo-') ? 'Explain (demo)' : 'Explain (0.1 cr)'}
                   </button>
 
                   {matchingCardCount > 0 && (
                     <button
                       type="button"
+                      data-tour="study-card"
                       onClick={() => {
                         setRelevantCardIdx(0);
                         setRelevantCardsOpen(true);
+                        window.dispatchEvent(
+                          new CustomEvent('osmosis:demo-event', {
+                            detail: { type: 'card-opened', questionId: currentItem.questionId },
+                          })
+                        );
                       }}
                       className="btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)]"
                     >
@@ -1390,7 +1463,15 @@ export function StudyView() {
 
                   <button
                     type="button"
-                    onClick={openInlineEditor}
+                    data-tour="study-edit"
+                    onClick={() => {
+                      openInlineEditor();
+                      window.dispatchEvent(
+                        new CustomEvent('osmosis:demo-event', {
+                          detail: { type: 'edit-opened', questionId: currentItem.questionId },
+                        })
+                      );
+                    }}
                     className="btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)]"
                   >
                     <Pencil className="h-3.5 w-3.5" />
@@ -1400,6 +1481,7 @@ export function StudyView() {
 
                 <button
                   type="button"
+                  data-tour="study-next"
                   onClick={handleNext}
                   className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm"
                 >
@@ -1517,11 +1599,19 @@ export function StudyView() {
         open={askAiOpen}
         onClose={() => setAskAiOpen(false)}
         title="Explain this question"
-        description="0.10 credits per explanation · auto-refunded if generation fails."
+        description={
+          currentItem.questionId.startsWith('osmosis-demo-')
+            ? 'Free sample AI walkthrough — no account or credits needed.'
+            : '0.10 cr per run · auto-refunded if generation fails.'
+        }
         size="md"
         footer={
           <div className="flex w-full items-center justify-between gap-2">
-            {aiExplainResult ? (
+            {currentItem.questionId.startsWith('osmosis-demo-') ? (
+              <span className="font-mono text-xs tabular-nums text-[var(--state-mastered)]">
+                Demo preview · 0.00 cr
+              </span>
+            ) : aiExplainResult ? (
               <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
                 Balance: {aiExplainResult.balanceCredits.toFixed(2)} cr
               </span>
@@ -1574,7 +1664,7 @@ export function StudyView() {
                     ? 'Ask follow-up (0.1 cr)'
                     : 'Explain (0.1 cr)'}
                 </button>
-              ) : (
+              ) : !currentItem.questionId.startsWith('osmosis-demo-') ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -1585,15 +1675,15 @@ export function StudyView() {
                 >
                   Sign in to explain
                 </button>
-              )}
+              ) : null}
             </div>
           </div>
         }
       >
         <div className="space-y-4 text-sm text-[var(--text-secondary)]">
-          {!user && (
+          {!user && !currentItem.questionId.startsWith('osmosis-demo-') && (
             <p className="text-xs text-[var(--text-muted)]">
-              Sign in to use AI MCQ explanations with your prepaid credits (50 free on sign-up, +50 with a verified .edu email).
+              Sign in to use AI explanations with free trial credits.
             </p>
           )}
 
@@ -1794,111 +1884,6 @@ export function StudyView() {
               value={editExplanation}
               onChange={(e) => setEditExplanation(e.target.value)}
               rows={2}
-              className="glass-input mt-1.5 w-full px-3 py-2 text-sm"
-            />
-          </label>
-        </form>
-      </Modal>
-
-      {/* 1-key Flag / Human Override Modal */}
-      <Modal
-        open={flagOpen}
-        onClose={() => setFlagOpen(false)}
-        title={`Flag / Override (${currentQuestion.id})`}
-        description="Stored separately as a human override so future bank updates never wipe your fix."
-        size="md"
-        footer={
-          <div className="flex w-full items-center justify-between gap-2">
-            <div>
-              {activeOverride && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    clearQuestionOverride(currentQuestion.id, currentItem.variantIndex);
-                    setFlagOpen(false);
-                  }}
-                  className="text-xs font-medium text-[var(--state-due)] hover:underline"
-                >
-                  Revert override
-                </button>
-              )}
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setFlagOpen(false)}
-                className="btn-glass px-3.5 py-2 text-sm font-medium text-[var(--text-secondary)]"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                form="study-flag-override"
-                className="btn-primary px-4 py-2 text-sm"
-              >
-                Save override
-              </button>
-            </div>
-          </div>
-        }
-      >
-        <form
-          id="study-flag-override"
-          className="space-y-4"
-          onSubmit={(e) => {
-            e.preventDefault();
-            saveQuestionOverride({
-              questionId: currentQuestion.id,
-              variantIndex: currentItem.variantIndex,
-              question: flagStem.trim() !== currentItem.question ? flagStem.trim() : undefined,
-              explanation: flagExplanation.trim(),
-              flagReason,
-              note: flagNote.trim(),
-              flagged: true,
-              status: 'active',
-            });
-            setFlagOpen(false);
-          }}
-        >
-          <label className="block text-sm font-medium text-[var(--text-secondary)]">
-            Reason
-            <select
-              value={flagReason || 'ambiguous'}
-              onChange={(e) => setFlagReason(e.target.value as QuestionOverride['flagReason'])}
-              className="glass-input mt-1.5 w-full px-3 py-2 text-sm"
-            >
-              <option value="ambiguous">Ambiguous wording</option>
-              <option value="wrong_key">Wrong answer key</option>
-              <option value="typo">Typo or formatting</option>
-              <option value="out_of_scope">Out of scope</option>
-              <option value="other">Other</option>
-            </select>
-          </label>
-          <label className="block text-sm font-medium text-[var(--text-secondary)]">
-            Override stem (optional)
-            <textarea
-              value={flagStem}
-              onChange={(e) => setFlagStem(e.target.value)}
-              rows={2}
-              className="glass-input mt-1.5 w-full px-3 py-2 text-sm"
-            />
-          </label>
-          <label className="block text-sm font-medium text-[var(--text-secondary)]">
-            Override explanation (optional)
-            <textarea
-              value={flagExplanation}
-              onChange={(e) => setFlagExplanation(e.target.value)}
-              rows={2}
-              className="glass-input mt-1.5 w-full px-3 py-2 text-sm"
-            />
-          </label>
-          <label className="block text-sm font-medium text-[var(--text-secondary)]">
-            Note
-            <input
-              type="text"
-              value={flagNote}
-              onChange={(e) => setFlagNote(e.target.value)}
-              placeholder="What needs fixing?"
               className="glass-input mt-1.5 w-full px-3 py-2 text-sm"
             />
           </label>

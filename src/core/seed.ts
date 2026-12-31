@@ -1,5 +1,12 @@
 import type { FrqPrompt, KeyPointCard, Question, QuestionProgress } from './types';
 
+export const DEMO_CHAPTER = 'Osmosis Basics';
+export const DEMO_TOPIC = 'How Osmosis works';
+export const DEMO_Q_EASY_ID = 'osmosis-demo-01';
+export const DEMO_Q_WRONG_ID = 'osmosis-demo-02';
+export const DEMO_Q_TYPO_ID = 'osmosis-demo-03';
+export const DEMO_CITATION_DOC_ID = 'osmosis-handbook-demo';
+
 export function createInitialProgress(): QuestionProgress {
   return {
     stage: 'unseen',
@@ -32,244 +39,160 @@ export function createInitialProgress(): QuestionProgress {
 
 export const RAW_SEED_QUESTIONS = [
   {
-    id: 'bio-01',
-    chapter: 'Cell biology',
-    topic: 'Membranes',
-    keywords: ['osmosis', 'transport'],
-    question: 'A red blood cell is placed in a strongly hypotonic solution. What happens next?',
+    id: DEMO_Q_EASY_ID,
+    chapter: DEMO_CHAPTER,
+    topic: DEMO_TOPIC,
+    keywords: ['spaced repetition', 'scheduling'],
+    question: 'What happens when you answer a question correctly in Osmosis?',
     options: [
-      'It loses water and shrinks',
-      'It gains water and may lyse',
-      'There is no net water movement',
-      'It actively pumps water out',
+      'It gets deleted forever',
+      'It is scheduled further out so you review it right before forgetting',
+      'You must repeat it ten times in a row',
+      'It gets locked until next year',
+    ],
+    optionExplanations: [
+      'Nothing is deleted—you keep mastered material ready for refresh.',
+      'Correct! Each right answer widens the gap until your next review.',
+      'Spaced repetition replaces brute cramming with short, timed reviews.',
+      'Intervals grow gradually based on your recall history, not an arbitrary lock.',
     ],
     answer: 1,
     explanation:
-      'Water moves by osmosis toward the higher solute concentration inside the cell, causing it to swell.',
+      'Every correct answer expands the review interval so you spend time on weak spots instead of repeating what you already know.',
     variants: [
       {
-        question: 'Which way does water move when a cell is placed in a hypotonic solution?',
+        question: 'When you get a question right in Osmosis, how does your schedule change?',
         options: [
-          'Out of the cell',
-          'Into the cell',
-          'Equally in both directions',
-          'Water does not cross the membrane',
+          'The next review moves closer',
+          'The next review moves further out',
+          'The question disappears from your bank',
+          'It resets your streak',
         ],
         answer: 1,
       },
     ],
   },
   {
-    id: 'bio-02',
-    chapter: 'Cell biology',
-    topic: 'Membranes',
-    keywords: ['diffusion', 'gradient'],
-    question: 'What is the net direction of diffusion for a molecule across a membrane?',
+    id: DEMO_Q_WRONG_ID,
+    chapter: DEMO_CHAPTER,
+    topic: DEMO_TOPIC,
+    keywords: ['fsrs', 'review tools', 'sources'],
+    question:
+      'Which invented constant does Osmosis apply on a 3rd lapse when your recall target is set to 91%?',
     options: [
-      'From low to high concentration, using ATP',
-      'From high to low concentration',
-      'Only into the cell',
-      'Toward the region with fewer molecules',
-    ],
-    answer: 1,
-    explanation: 'Diffusion is passive net movement down a concentration gradient.',
-    variants: [],
-  },
-  {
-    id: 'bio-03',
-    chapter: 'Cell biology',
-    topic: 'Membranes',
-    keywords: ['active transport', 'ATP'],
-    question: 'A transporter moves ions against their electrochemical gradient. What must it generally use?',
-    options: [
-      'ATP or a coupled gradient',
-      'Simple diffusion',
-      'Osmosis',
-      'No energy source',
+      'α = 0.618 (Golden Decay)',
+      'β = 1.414 (Root Scaling)',
+      'γ = 2.718 (Euler Drift)',
+      'δ = 3.141 (Circular Reset)',
     ],
     answer: 0,
     explanation:
-      'Moving against a gradient requires energy, directly from ATP or indirectly through coupled transport.',
+      'Trick question! Osmosis does not use made-up constants like these. When you miss a tough question, use the Key-Point Card, Explain (AI), or Source buttons below to understand the concept right in place.',
+    citation: {
+      documentId: DEMO_CITATION_DOC_ID,
+      chapterId: 'ch-1',
+      pageNum: 4,
+      figureId: '1.2',
+      excerpt:
+        'Osmosis schedules reviews dynamically from your real recall history—stability grows after successful passes and resets gently after misses. Whenever a question trips you up, open the linked Source page to read the exact passage, skim the Key-Point Card for the takeaway, or open Explain for an AI walkthrough.',
+      verified: true,
+    },
     variants: [],
   },
   {
-    id: 'bio-04',
-    chapter: 'Cell biology',
-    topic: 'Membranes',
-    keywords: ['membrane', 'phospholipid'],
-    question: 'Why do phospholipids form a bilayer in water?',
+    id: DEMO_Q_TYPO_ID,
+    chapter: DEMO_CHAPTER,
+    topic: DEMO_TOPIC,
+    keywords: ['edit', 'shortcuts', 'flag'],
+    question: 'Which keyboard shortcut lets you edit a question right after the answer is revealed?',
     options: [
-      'Their heads and tails are both hydrophilic',
-      'Hydrophilic heads face water while hydrophobic tails avoid it',
-      'ATP pulls them into two layers',
-      'Their tails dissolve in water',
+      'Press Z',
+      'Press E',
+      'Press P for panceake',
+      'Restart your computer',
     ],
-    answer: 1,
+    answer: 2,
     explanation:
-      'Amphipathic phospholipids arrange with polar heads facing aqueous environments and nonpolar tails tucked inside.',
+      'Spot the mistake? This demo question has a spelling typo ("panceake") and the wrong answer key selected! Use Flag to mark it for review, then click Edit to fix the spelling and choose "Press E" as the correct answer.',
     variants: [],
   },
   {
-    id: 'bio-05',
-    chapter: 'Cell biology',
-    topic: 'Energy',
-    keywords: ['ATP', 'hydrolysis'],
-    question: 'What is the immediate result of ATP hydrolysis in many cellular reactions?',
+    id: 'osmosis-04',
+    chapter: DEMO_CHAPTER,
+    topic: 'Mastering your pace',
+    keywords: ['exam date', 'buffer', 'daily goal'],
+    question: 'When you set an exam date in Osmosis, how is your daily goal calculated?',
     options: [
-      'Energy is released and a phosphate may be transferred',
-      'Oxygen is produced',
-      'Glucose is synthesized',
-      'The reaction becomes impossible',
-    ],
-    answer: 0,
-    explanation:
-      'Hydrolysis of ATP to ADP and phosphate is coupled to energetically unfavorable cellular work.',
-    variants: [],
-  },
-  {
-    id: 'bio-06',
-    chapter: 'Cell biology',
-    topic: 'Energy',
-    keywords: ['mitochondria', 'respiration'],
-    question: 'In eukaryotic cells, where is most oxidative phosphorylation carried out?',
-    options: ['Cytosol', 'Mitochondrial inner membrane', 'Nucleus', 'Golgi apparatus'],
-    answer: 1,
-    explanation:
-      'The electron transport chain and ATP synthase are embedded in the inner mitochondrial membrane.',
-    variants: [],
-  },
-  {
-    id: 'bio-07',
-    chapter: 'Cell biology',
-    topic: 'Energy',
-    keywords: ['enzymes', 'activation energy'],
-    question: 'How does an enzyme typically speed up a reaction?',
-    options: [
-      'Raises the reaction temperature',
-      'Lowers activation energy',
-      'Changes the reaction equilibrium',
-      'Adds energy to the products',
-    ],
-    answer: 1,
-    explanation:
-      'Enzymes stabilize the transition state, lowering activation energy without changing equilibrium.',
-    variants: [],
-  },
-  {
-    id: 'bio-08',
-    chapter: 'Cell biology',
-    topic: 'Genetics',
-    keywords: ['DNA', 'replication'],
-    question: 'DNA replication is called semiconservative because each daughter molecule contains…',
-    options: [
-      'Two newly made strands',
-      'One parental and one new strand',
-      'Only parental DNA',
-      'A mix of RNA and protein',
-    ],
-    answer: 1,
-    explanation:
-      'Each daughter double helix inherits one original template strand paired with one newly synthesized strand.',
-    variants: [],
-  },
-  {
-    id: 'bio-09',
-    chapter: 'Cell biology',
-    topic: 'Genetics',
-    keywords: ['transcription', 'RNA'],
-    question: 'During transcription, RNA polymerase reads which DNA strand to build an RNA transcript?',
-    options: [
-      'The template strand',
-      'The coding strand only',
-      'Both strands simultaneously',
-      'A strand chosen at random',
+      'All remaining reviews are divided to finish 1 week before the exam',
+      'Every question is due on the morning of the exam',
+      'It ignores your passes-to-master setting',
+      'It schedules only 1 question per day',
     ],
     answer: 0,
     explanation:
-      'RNA polymerase reads the template strand in the 3′ to 5′ direction and synthesizes RNA 5′ to 3′.',
+      'Osmosis leaves a 7-day buffer before test day so you finish learning early and spend the final week doing calm, high-confidence review.',
     variants: [],
   },
   {
-    id: 'bio-10',
-    chapter: 'Cell biology',
-    topic: 'Genetics',
-    keywords: ['translation', 'ribosome'],
-    question: 'Where does a ribosome read mRNA codons to assemble a polypeptide?',
+    id: 'osmosis-05',
+    chapter: DEMO_CHAPTER,
+    topic: 'Mastering your pace',
+    keywords: ['passes', 'mastery'],
+    question: 'What is the difference between 1-pass and 2-pass mastery?',
     options: [
-      'During translation',
-      'During DNA replication',
-      'During transcription',
-      'During splicing',
-    ],
-    answer: 0,
-    explanation:
-      'Translation uses the mRNA sequence at a ribosome to direct amino acid assembly.',
-    variants: [],
-  },
-  {
-    id: 'bio-11',
-    chapter: 'Cell biology',
-    topic: 'Evolution',
-    keywords: ['natural selection', 'fitness'],
-    question: 'Natural selection directly changes which feature of a population over generations?',
-    options: [
-      'Allele frequencies associated with reproductive success',
-      'The needs of individual organisms',
-      'Every trait equally',
-      'The mutation rate on demand',
-    ],
-    answer: 0,
-    explanation:
-      'Heritable variants that lead to different reproductive success change in frequency across generations.',
-    variants: [],
-  },
-  {
-    id: 'bio-12',
-    chapter: 'Cell biology',
-    topic: 'Evolution',
-    keywords: ['genetic drift', 'population'],
-    question: 'Genetic drift has the strongest effect on allele frequencies in which population?',
-    options: [
-      'Very large population',
-      'Small population',
-      'Population with no reproduction',
-      'Any population equally',
+      '1 pass hides explanations permanently',
+      '2 passes require two correct reviews before marking a question Mastered',
+      '2 passes double your question bank size',
+      '1 pass disables spaced repetition',
     ],
     answer: 1,
-    explanation: 'Random sampling effects are proportionally stronger in small populations.',
+    explanation:
+      'Setting 2 passes helps prevent lucky guesses from marking a concept as mastered too early; 1 pass is faster for familiar review.',
+    variants: [],
+  },
+  {
+    id: 'osmosis-06',
+    chapter: DEMO_CHAPTER,
+    topic: 'Mastering your pace',
+    keywords: ['flag', 'review'],
+    question: 'What does flagging a question during a study session do?',
+    options: [
+      'Deletes the question from your bank',
+      'Marks it for review so you can quickly find and revisit it later',
+      'Shares it publicly with everyone',
+      'Spends AI credits',
+    ],
+    answer: 1,
+    explanation:
+      'Flagging simply bookmarks a question for later review in your Question Bank—use Edit whenever you want to change wording or answer keys.',
     variants: [],
   },
 ];
 
-// One-sided topic preview cards grounded strictly in the 12 starter questions & explanations
 export const RAW_SEED_CARDS = [
   {
-    id: 'bio-card-membranes',
-    chapter: 'Cell biology',
-    topic: 'Membranes',
+    id: 'osmosis-card-basics',
+    chapter: DEMO_CHAPTER,
+    topic: DEMO_TOPIC,
     point:
-      'Amphipathic phospholipids form a bilayer with polar heads facing water and nonpolar tails tucked inside. Passive diffusion moves molecules down their concentration gradient without energy, while osmosis pulls water toward higher solute concentration—causing red blood cells to swell and potentially lyse in hypotonic solutions. Moving ions against an electrochemical gradient requires active transport fueled directly by ATP or indirectly by a coupled gradient.',
+      'Right answers push the next review further out; misses bring it back sooner so you only drill what needs work. When stuck, open the Key-Point Card for the big picture, tap Explain (AI) for a breakdown, or jump straight to the linked Source page. Use Flag to bookmark a question for later review, and Edit (E) to fix typos or wrong keys anytime.',
+    bullets: [
+      'Spaced repetition expands intervals on correct answers and shortens them on misses.',
+      'Missed a tricky question? Open Card, Explain (AI), or Source right under the feedback.',
+      'Flag marks a question to review later; Edit (E) fixes typos and wrong answer keys.',
+    ],
   },
   {
-    id: 'bio-card-energy',
-    chapter: 'Cell biology',
-    topic: 'Energy',
+    id: 'osmosis-card-pacing',
+    chapter: DEMO_CHAPTER,
+    topic: 'Mastering your pace',
     point:
-      'ATP hydrolysis breaks ATP into ADP and phosphate to release energy for unfavorable cellular work. In eukaryotic cells, most oxidative phosphorylation occurs along the inner mitochondrial membrane via the electron transport chain and ATP synthase. Enzymes accelerate reactions by stabilizing the transition state to lower activation energy, without altering reaction equilibrium.',
-  },
-  {
-    id: 'bio-card-genetics',
-    chapter: 'Cell biology',
-    topic: 'Genetics',
-    point:
-      'DNA replication is semiconservative: each daughter helix keeps one parental template strand paired with one newly synthesized strand. During transcription, RNA polymerase reads the DNA template strand 3′ to 5′ to build RNA 5′ to 3′. During translation, ribosomes read mRNA codons to assemble polypeptides.',
-  },
-  {
-    id: 'bio-card-evolution',
-    chapter: 'Cell biology',
-    topic: 'Evolution',
-    point:
-      'Natural selection directly shifts allele frequencies tied to heritable differences in reproductive success across generations. Genetic drift reflects random sampling effects and acts most strongly on allele frequencies in small populations.',
+      'Add an exam date to unlock a daily goal progress bar on your Overview hero. Osmosis divides remaining passes so you finish the entire bank 1 full week before test day. Choose 1 pass for quick review or 2+ passes to filter out lucky guesses.',
+    bullets: [
+      'Exam dates reserve a 7-day buffer before test day.',
+      '1 pass = fast refresh · 2 passes = balanced mastery · 3+ passes = strict exam prep.',
+      'Question Bank stores all MCQs, FRQs, Cards, and Flagged items in one place.',
+    ],
   },
 ];
 
@@ -279,7 +202,9 @@ export function buildSeedQuestions(): Question[] {
     ...q,
     variants: q.variants.map((v) => ({ ...v, options: [...v.options] })),
     options: [...q.options],
+    optionExplanations: q.optionExplanations ? [...q.optionExplanations] : undefined,
     keywords: [...q.keywords],
+    citation: q.citation ? { ...q.citation } : undefined,
     progress: createInitialProgress(),
     updatedAt: ts,
   }));
@@ -289,6 +214,7 @@ export function buildSeedCards(): KeyPointCard[] {
   const ts = new Date().toISOString();
   return RAW_SEED_CARDS.map((c) => ({
     ...c,
+    bullets: c.bullets ? [...c.bullets] : undefined,
     reviewedAt: null,
     updatedAt: ts,
   }));
@@ -296,41 +222,29 @@ export function buildSeedCards(): KeyPointCard[] {
 
 export const RAW_SEED_FRQS: Array<Omit<FrqPrompt, 'attempts' | 'updatedAt'>> = [
   {
-    id: 'bio-frq-01',
-    conceptId: 'cell-biology:membranes',
-    chapter: 'Cell biology',
-    topic: 'Membranes',
-    prompt: 'A red blood cell placed in a _____ solution gains water by osmosis and may lyse.',
+    id: 'osmosis-frq-01',
+    conceptId: 'osmosis-basics:how-osmosis-works',
+    chapter: DEMO_CHAPTER,
+    topic: DEMO_TOPIC,
+    prompt: 'Explain why spaced repetition beats cramming the night before an exam.',
     rubricClaims: [
-      { id: 'c1', label: 'Identifies the solution as hypotonic.', weight: 1, conceptId: 'cell-biology:membranes' },
-    ],
-    sampleAnswer: 'hypotonic',
-  },
-  {
-    id: 'bio-frq-02',
-    conceptId: 'cell-biology:energy',
-    chapter: 'Cell biology',
-    topic: 'Energy',
-    prompt: 'How do enzymes speed up a chemical reaction without changing its equilibrium?',
-    rubricClaims: [
-      { id: 'c1', label: 'States enzymes lower the activation energy.', weight: 1, conceptId: 'cell-biology:energy' },
-      { id: 'c2', label: 'Mentions transition-state stabilization or leaving free energy change unchanged.', weight: 1, conceptId: 'cell-biology:energy' },
+      { id: 'c1', label: 'Reviewing right before forgetting strengthens recall intervals.', weight: 1, conceptId: 'osmosis-basics:how-osmosis-works' },
+      { id: 'c2', label: 'Spends less time repeating material you already know.', weight: 1, conceptId: 'osmosis-basics:how-osmosis-works' },
     ],
     sampleAnswer:
-      'Enzymes stabilize the transition state, lowering the activation energy barrier so the reaction proceeds faster while leaving the equilibrium unchanged.',
+      'Reviewing a concept right before you forget it reinforces retrieval and pushes the next review further out, so you retain more while spending less time repeating easy questions.',
   },
   {
-    id: 'bio-frq-03',
-    conceptId: 'cell-biology:genetics',
-    chapter: 'Cell biology',
-    topic: 'Genetics',
-    prompt: 'Why is DNA replication described as semiconservative?',
+    id: 'osmosis-frq-02',
+    conceptId: 'osmosis-basics:mastering-your-pace',
+    chapter: DEMO_CHAPTER,
+    topic: 'Mastering your pace',
+    prompt: 'Why does Osmosis divide your daily goal to finish 1 week before your exam date?',
     rubricClaims: [
-      { id: 'c1', label: 'Each daughter DNA molecule has one original (parental) template strand.', weight: 1, conceptId: 'cell-biology:genetics' },
-      { id: 'c2', label: 'Each daughter DNA molecule has one newly synthesized strand.', weight: 1, conceptId: 'cell-biology:genetics' },
+      { id: 'c1', label: 'Leaves a 7-day buffer for final review and consolidation before test day.', weight: 1, conceptId: 'osmosis-basics:mastering-your-pace' },
     ],
     sampleAnswer:
-      'Each daughter double helix inherits one original parental template strand paired with one newly synthesized strand.',
+      'Finishing new material 1 week before the exam leaves a calm buffer week to revisit weak spots and consolidate memory without last-minute cramming.',
   },
 ];
 

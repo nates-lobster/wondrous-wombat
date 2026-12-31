@@ -1,7 +1,8 @@
 import React from 'react';
-import { Menu } from 'lucide-react';
+import { Coins, Menu } from 'lucide-react';
 import type { AppView } from '../core/types';
 import { useOsmosis } from '../context/OsmosisContext';
+import { requestOpenBilling } from '../core/version';
 import { PWAInstallButton } from './PWAInstallButton';
 import { Z_HEADER } from './ui/Portal';
 
@@ -86,6 +87,16 @@ export function TopBar({ onOpenMenu }: { onOpenMenu: () => void }) {
       </div>
 
       <div className="flex items-center gap-2 shrink-0">
+        {user && (
+          <button
+            type="button"
+            onClick={requestOpenBilling}
+            className="btn-glass inline-flex h-8 items-center gap-1.5 px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] whitespace-nowrap"
+          >
+            <Coins className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+            <span className="hidden sm:inline">Credits</span>
+          </button>
+        )}
         <PWAInstallButton variant="compact" />
       </div>
     </header>

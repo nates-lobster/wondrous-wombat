@@ -7,6 +7,7 @@ import {
   Download,
   FileJson,
   FileText,
+  Flag,
   List,
   Pencil,
   Play,
@@ -42,6 +43,7 @@ import { api } from '../core/storage';
 import {
   getEffectiveStage,
   getStageLabel,
+  overrideKey,
   resolveEffectiveConfig,
   SCOPE_IMPORTANCE_LABELS,
   topicCompositeKey,
@@ -85,6 +87,7 @@ export function LibraryView() {
     openShareModal,
     openPdfUpload,
     setScopeImportance,
+    startRun,
     setView,
     user,
     openAuthModal,
@@ -106,6 +109,7 @@ export function LibraryView() {
 
   const [search, setSearch] = useState('');
   const [chapterFilter, setChapterFilter] = useState('');
+  const [flaggedOnly, setFlaggedOnly] = useState(false);
   const [mcqViewMode, setMcqViewMode] = useState<'grouped' | 'spreadsheet'>('grouped');
   const [editUndoStack, setEditUndoStack] = useState<Array<{ id: string; prev: Question }>>([]);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
@@ -180,10 +184,26 @@ export function LibraryView() {
     return Array.from(new Set(source)).sort();
   }, [tab, activeWorkspace.questions, allFrqs, allCards]);
 
+  const flaggedQuestionIds = useMemo(() => {
+    const ids = new Set<string>();
+    const ov = activeWorkspace.questionOverrides || {};
+    for (const q of activeWorkspace.questions) {
+      if (ov[overrideKey(q.id, -1)]?.flagged) {
+        ids.add(q.id);
+        continue;
+      }
+      if (q.variants.some((_, idx) => Boolean(ov[overrideKey(q.id, idx)]?.flagged))) {
+        ids.add(q.id);
+      }
+    }
+    return ids;
+  }, [activeWorkspace.questionOverrides, activeWorkspace.questions]);
+
   // Filtered MCQs
   const filteredMcqs = useMemo(() => {
     const q = search.trim().toLowerCase();
     return activeWorkspace.questions.filter((item) => {
+      if (flaggedOnly && !flaggedQuestionIds.has(item.id)) return false;
       if (chapterFilter && (item.chapter || 'Unsorted') !== chapterFilter) return false;
       if (!q) return true;
       const variantText = (item.variants || [])
@@ -192,7 +212,7 @@ export function LibraryView() {
       const haystack = `${item.id} ${item.chapter} ${item.topic} ${item.keywords.join(' ')} ${item.question} ${item.options.join(' ')} ${item.explanation} ${variantText}`.toLowerCase();
       return haystack.includes(q);
     });
-  }, [activeWorkspace.questions, chapterFilter, search]);
+  }, [activeWorkspace.questions, chapterFilter, flaggedOnly, flaggedQuestionIds, search]);
 
   const groupedMcqs = useMemo(() => {
     const map = new Map<string, { chapter: string; topic: string; items: Question[] }>();
@@ -1066,6 +1086,40 @@ export function LibraryView() {
             </option>
           ))}
         </select>
+        {tab === 'mcq' && (flaggedQuestionIds.size > 0 || flaggedOnly) && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              aria-pressed={flaggedOnly}
+              onClick={() => setFlaggedOnly((f) => !f)}
+              className={`inline-flex h-11 items-center gap-1.5 px-3 text-xs font-medium whitespace-nowrap ${
+                flaggedOnly
+                  ? 'border border-[var(--state-learning)] bg-[var(--state-learning-soft)] text-[var(--state-learning)]'
+                  : 'btn-glass text-[var(--text-secondary)]'
+              }`}
+            >
+              <Flag className={`h-3.5 w-3.5 ${flaggedOnly ? 'fill-current' : ''}`} />
+              <span>Flagged ({flaggedQuestionIds.size})</span>
+            </button>
+            {flaggedQuestionIds.size > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  startRun({
+                    mode: 'targeted',
+                    count: 'all',
+                    questionIds: Array.from(flaggedQuestionIds),
+                    label: 'Flagged for review',
+                  })
+                }
+                className="btn-glass inline-flex h-11 items-center gap-1.5 px-3 text-xs font-medium text-[var(--accent-text)] whitespace-nowrap"
+              >
+                <Play className="h-3 w-3 fill-current" />
+                Review
+              </button>
+            )}
+          </div>
+        )}
         {tab !== 'cards' && (
           <div
             data-tour="library-view-toggle"

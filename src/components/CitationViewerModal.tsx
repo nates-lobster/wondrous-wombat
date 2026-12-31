@@ -40,6 +40,22 @@ export function CitationViewerModal() {
       setErrorMsg(null);
       return;
     }
+    if (citationTarget.documentId === 'osmosis-handbook-demo') {
+      setLoading(false);
+      setErrorMsg(null);
+      setData({
+        documentId: 'osmosis-handbook-demo',
+        title: 'Osmosis Study Handbook (Sample Source)',
+        pdfUrl: '',
+        webpUrl: null,
+        pageNum: citationTarget.pageNum || 4,
+        excerpt:
+          citationTarget.excerpt ||
+          'Osmosis schedules reviews dynamically from your real recall history. When a question trips you up, jump straight to the exact source page, review the Key-Point Card, or open Explain for a step-by-step AI breakdown.',
+        figures: [],
+      });
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     setErrorMsg(null);
@@ -155,18 +171,20 @@ export function CitationViewerModal() {
                       </button>
                     </>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => setFullPdfMode((m) => !m)}
-                    className="glass-button inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
-                  >
-                    <FileText className="h-3.5 w-3.5" />
-                    {fullPdfMode
-                      ? data.webpUrl
-                        ? 'Show cached page'
-                        : 'Show excerpt'
-                      : 'Open full PDF page'}
-                  </button>
+                  {data.pdfUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setFullPdfMode((m) => !m)}
+                      className="glass-button inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+                    >
+                      <FileText className="h-3.5 w-3.5" />
+                      {fullPdfMode
+                        ? data.webpUrl
+                          ? 'Show cached page'
+                          : 'Show excerpt'
+                        : 'Open full PDF page'}
+                    </button>
+                  )}
                 </div>
               </div>
 

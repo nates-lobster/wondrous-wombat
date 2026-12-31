@@ -273,6 +273,7 @@ export interface WorkspaceSettings {
   smartConfidenceFade?: boolean; // default true
   blindRecallDefault?: boolean; // default false
   frqEnabled?: boolean; // default true
+  questionFormat?: 'both' | 'mcq' | 'frq'; // default 'both'
 }
 
 export interface ActiveRunItem {
