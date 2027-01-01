@@ -31,6 +31,8 @@ import { OfflineSyncIndicator } from './components/OfflineSyncIndicator';
 import { ConfirmDialog } from './components/ui/ConfirmDialog';
 import { PWAInstallPromptModal } from './components/PWAInstallPromptModal';
 import { ConfettiBurst } from './components/ui/ConfettiBurst';
+import { RewardCelebrationModal } from './components/ui/RewardCelebrationModal';
+import { CommunityLibraryView } from './components/CommunityLibraryView';
 import { initPWA } from './core/pwa';
 
 function OsmosisShell() {
@@ -146,7 +148,7 @@ function OsmosisShell() {
           {view === 'frq' && <FrqSynthesisView />}
           {view === 'flashcards' && <FlashcardsView />}
           {view === 'library' && <LibraryView />}
-          {view === 'marketplace' && <DashboardView />}
+          {view === 'marketplace' && <CommunityLibraryView />}
           {view === 'statistics' && <StatisticsView />}
           {view === 'settings' && <SettingsView />}
           {view === 'admin' && <AdminInboxView />}
@@ -165,10 +167,13 @@ function OsmosisShell() {
         open={calendarModalOpen}
         onClose={closeCalendarModal}
         title="Study calendar"
-        description="Real completed practice sessions grouped by your local day."
+        description="Review past sessions and look ahead toward your exam date."
         size="md"
       >
-        <CalendarWidget sessions={activeWorkspace.sessions} />
+        <CalendarWidget
+          sessions={activeWorkspace.sessions}
+          examDate={activeWorkspace.settings.targetExamDate || activeWorkspace.settings.examDate || null}
+        />
       </Modal>
       <Modal
         open={Boolean(resetToken)}
@@ -217,6 +222,7 @@ function OsmosisShell() {
       <OfflineSyncIndicator />
       <PWAInstallPromptModal />
       <ConfettiBurst />
+      <RewardCelebrationModal />
       <ConfirmDialog
         open={Boolean(pendingLeaveView)}
         title="Leave study session?"

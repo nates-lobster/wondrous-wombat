@@ -30,6 +30,7 @@ import type {
   SyncStatus,
   TabletDockPosition,
   ThemeMode,
+  TopicMetaEntry,
   UserAccount,
   Workspace,
   WorkspaceSettings,
@@ -159,15 +160,12 @@ interface OsmosisContextValue {
   activeWorkspace: Workspace;
   switchWorkspace: (id: string) => void;
   createWorkspace: (name: string, settingsPatch?: Partial<WorkspaceSettings>) => void;
+  importWorkspace: (ws: Workspace, opts?: { name?: string; includeProgress?: boolean }) => void;
   renameWorkspace: (id: string, name: string) => void;
   deleteWorkspace: (id: string) => void;
   mutateActiveWorkspace: (updater: (ws: Workspace) => Workspace) => void;
   updateWorkspaceSettings: (patch: Partial<WorkspaceSettings>) => void;
-  cloneSharedWorkspace: (
-    title: string,
-    questions: Array<Omit<Question, 'progress' | 'updatedAt'>>,
-    cards: Array<Pick<KeyPointCard, 'id' | 'chapter' | 'topic' | 'point' | 'cardKind' | 'bullets'>>
-  ) => void;
+  cloneSharedWorkspace: (snapshot: import('../core/types').SharedBankSnapshot) => void;
 
   // Scope weighting, overrides, leech ack & FRQs
   setScopeImportance: (scopeLevel: 'chapter' | 'topic', scopeKey: string, importance: ScopeImportance) => void;
@@ -177,6 +175,9 @@ interface OsmosisContextValue {
   recordFrqAttempt: (frqId: string, attempt: FrqAttempt) => void;
   upsertFrqPrompt: (prompt: FrqPrompt) => void;
   deleteFrqPrompt: (frqId: string) => void;
+  createChapter: (name: string) => boolean;
+  renameChapter: (oldName: string, newName: string) => boolean;
+  setChapterOrder: (order: string[]) => void;
 
   // Study runs & drafts
   startRun: (opts: StartRunOptions) => boolean;
@@ -224,7 +225,8 @@ interface OsmosisContextValue {
   openCitationViewer: (citation: SourceCitation) => void;
   closeCitationViewer: () => void;
   pdfUploadOpen: boolean;
-  openPdfUpload: () => void;
+  pdfUploadOnboardingMode: boolean;
+  openPdfUpload: (opts?: { onboardingSingleChapter?: boolean }) => void;
   closePdfUpload: () => void;
   cardsFilterLink: CardsFilterLink | null;
   openCardsForTopic: (chapter: string, topic: string) => void;
@@ -233,7 +235,12 @@ interface OsmosisContextValue {
   // Share link management
   shares: ShareLinkInfo[];
   refreshShares: () => Promise<void>;
-  createShareLink: (title: string, description: string, includeFigureCrops?: boolean) => Promise<ShareLinkInfo | null>;
+  createShareLink: (
+    title: string,
+    description: string,
+    includeFigureCrops?: boolean,
+    includeProgress?: boolean
+  ) => Promise<ShareLinkInfo | null>;
   revokeShareLink: (token: string) => Promise<void>;
 }
 
@@ -258,7 +265,8 @@ function workspaceHasMeaningfulGuestData(workspaces: Workspace[]): boolean {
       ws.questions.some((q) => q.progress.seen > 0) ||
       ws.checkpoints.length > 0 ||
       ws.cards.some((c) => Boolean(c.reviewedAt)) ||
-      ws.questions.length !== 12
+      (ws.questions.length > 0 && ws.questions.length !== 12) ||
+      (ws.cards.length > 0 && ws.questions.length === 0)
   );
 }
 
@@ -331,8 +339,8 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
   const [pendingMergeWorkspaces, setPendingMergeWorkspaces] = useState<Workspace[] | null>(null);
   const [pendingMutationCount, setPendingMutationCount] = useState(0);
 
-  // Workspaces state
-  const [workspaces, setWorkspaces] = useState<Workspace[]>(() => [createStarterWorkspace()]);
+  // Workspaces state (start blank until user creates or picks a workspace in onboarding)
+  const [workspaces, setWorkspaces] = useState<Workspace[]>(() => [createBlankWorkspace('My Workspace')]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>('');
 
   // Overlays state
@@ -344,6 +352,7 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [citationTarget, setCitationTarget] = useState<SourceCitation | null>(null);
   const [pdfUploadOpen, setPdfUploadOpen] = useState(false);
+  const [pdfUploadOnboardingMode, setPdfUploadOnboardingMode] = useState(false);
   const [cardsFilterLink, setCardsFilterLink] = useState<CardsFilterLink | null>(null);
   const [shares, setShares] = useState<ShareLinkInfo[]>([]);
 
@@ -827,11 +836,10 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
               }
             }
           } else {
-            const starter = createStarterWorkspace();
-            setWorkspaces([starter]);
-            setActiveWorkspaceId(starter.id);
-            await api.putWorkspace(starter).catch(() => {});
-            await saveCloudMirror([starter]);
+            const blank = createBlankWorkspace('My Workspace');
+            setWorkspaces([blank]);
+            setActiveWorkspaceId(blank.id);
+            await saveCloudMirror([blank]);
           }
 
           if (queued.length > 0 || dirtyWsIds.length > 0) {
@@ -1005,27 +1013,97 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
     [persistGuest, pushToast]
   );
 
-  const cloneSharedWorkspace = useCallback(
-    (
-      title: string,
-      questions: Array<Omit<Question, 'progress' | 'updatedAt'>>,
-      cards: Array<Pick<KeyPointCard, 'id' | 'chapter' | 'topic' | 'point' | 'cardKind' | 'bullets'>>
-    ) => {
+  const importWorkspace = useCallback(
+    (incoming: Workspace, opts?: { name?: string; includeProgress?: boolean }) => {
+      const includeProgress = opts?.includeProgress !== false;
       const now = new Date().toISOString();
-      const base = createStarterWorkspace(title);
+      const base = createStarterWorkspace(opts?.name?.trim() || incoming.name || 'Imported Workspace');
+      const freshProgress = createStarterWorkspace().questions[0].progress;
+      const imported: Workspace = {
+        ...base,
+        ...incoming,
+        id: base.id,
+        name: base.name,
+        settings: {
+          ...base.settings,
+          ...(incoming.settings || {}),
+        },
+        questions: (incoming.questions || []).map((q) => ({
+          ...q,
+          progress: includeProgress && q.progress ? { ...q.progress } : { ...freshProgress },
+          updatedAt: q.updatedAt || now,
+        })),
+        cards: (incoming.cards || []).map((c) => ({
+          ...c,
+          reviewedAt: includeProgress ? c.reviewedAt ?? null : null,
+          updatedAt: c.updatedAt || now,
+        })),
+        frqPrompts: (incoming.frqPrompts || []).map((f) => ({
+          ...f,
+          attempts: includeProgress && Array.isArray(f.attempts) ? [...f.attempts] : [],
+          updatedAt: f.updatedAt || now,
+        })),
+        presets: Array.isArray(incoming.presets) ? [...incoming.presets] : [],
+        topicMeta: incoming.topicMeta && typeof incoming.topicMeta === 'object' ? { ...incoming.topicMeta } : {},
+        sessions: includeProgress && Array.isArray(incoming.sessions) ? [...incoming.sessions] : [],
+        checkpoints: includeProgress && Array.isArray(incoming.checkpoints) ? [...incoming.checkpoints] : [],
+        recoveryEvents: includeProgress && Array.isArray(incoming.recoveryEvents) ? [...incoming.recoveryEvents] : [],
+        achievements:
+          includeProgress && incoming.achievements && !Array.isArray(incoming.achievements)
+            ? { ...incoming.achievements }
+            : {},
+        conceptMastery:
+          includeProgress && incoming.conceptMastery && !Array.isArray(incoming.conceptMastery)
+            ? { ...incoming.conceptMastery }
+            : {},
+        questionOverrides: includeProgress && incoming.questionOverrides ? { ...incoming.questionOverrides } : {},
+        activeDraft: null,
+        updatedAt: now,
+      };
+      const next = [...workspacesRef.current, imported];
+      setWorkspaces(next);
+      setActiveWorkspaceId(imported.id);
+      if (userRef.current) queueCloudSync(imported);
+      else void persistGuest(next, imported.id);
+      setRawView('dashboard');
+      pushToast(`Imported "${imported.name}" workspace`, 'success');
+    },
+    [persistGuest, pushToast, queueCloudSync]
+  );
+
+  const cloneSharedWorkspace = useCallback(
+    (snapshot: import('../core/types').SharedBankSnapshot) => {
+      const now = new Date().toISOString();
+      const base = createStarterWorkspace(snapshot.title);
+      const freshProgress = createStarterWorkspace().questions[0].progress;
+      const includeProgress = Boolean(snapshot.includeProgress);
+      const meta = snapshot.workspaceMeta || null;
       const cloned: Workspace = {
         ...base,
-        name: title,
-        questions: questions.map((q) => ({
+        name: snapshot.title,
+        settings: meta?.settings ? { ...base.settings, ...meta.settings } : base.settings,
+        topicMeta: meta?.topicMeta ? { ...meta.topicMeta } : base.topicMeta,
+        questions: (snapshot.questions || []).map((q) => ({
           ...q,
-          progress: createStarterWorkspace().questions[0].progress,
+          progress: includeProgress && q.progress ? { ...q.progress } : { ...freshProgress },
           updatedAt: now,
         })),
-        cards: cards.map((c) => ({
+        cards: (snapshot.cards || []).map((c) => ({
           ...c,
-          reviewedAt: null,
+          reviewedAt: includeProgress ? c.reviewedAt ?? null : null,
           updatedAt: now,
         })),
+        frqPrompts: (snapshot.frqPrompts || []).map((f) => ({
+          ...f,
+          attempts: includeProgress && Array.isArray(f.attempts) ? [...f.attempts] : [],
+          updatedAt: now,
+        })),
+        sessions: includeProgress && Array.isArray(meta?.sessions) ? [...meta.sessions] : [],
+        checkpoints: includeProgress && Array.isArray(meta?.checkpoints) ? [...meta.checkpoints] : [],
+        achievements:
+          includeProgress && meta?.achievements && !Array.isArray(meta.achievements)
+            ? { ...meta.achievements }
+            : {},
       };
       const next = [...workspacesRef.current, cloned];
       setWorkspaces(next);
@@ -1035,7 +1113,7 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
       window.location.hash = '';
       setShareToken(null);
       setRawView('dashboard');
-      pushToast(`Cloned "${title}" into your workspace`, 'success');
+      pushToast(`Cloned "${snapshot.title}" into your workspaces`, 'success');
     },
     [persistGuest, pushToast, queueCloudSync]
   );
@@ -1063,6 +1141,100 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [mutateActiveWorkspace, queueDeltaMutation]
+  );
+
+  const createChapter = useCallback(
+    (name: string): boolean => {
+      const clean = name.trim();
+      if (!clean) return false;
+      const ws = activeWorkspace;
+      const existing = new Set<string>([
+        ...(ws.settings.emptyChapters || []),
+        ...ws.questions.map((q) => q.chapter || 'Unsorted'),
+        ...ws.cards.map((c) => c.chapter || 'Unsorted'),
+        ...(ws.frqPrompts || []).map((f) => f.chapter || 'Unsorted'),
+      ]);
+      if (existing.has(clean)) {
+        pushToast(`Chapter "${clean}" already exists.`, 'info');
+        return false;
+      }
+      const nextEmpty = [...(ws.settings.emptyChapters || []), clean];
+      const nextOrder = [...(ws.settings.chapterOrder || []), clean];
+      mutateActiveWorkspace((prev) => ({
+        ...prev,
+        settings: {
+          ...prev.settings,
+          emptyChapters: Array.from(new Set(nextEmpty)),
+          chapterOrder: Array.from(new Set(nextOrder)),
+        },
+      }));
+      pushToast(`Created empty chapter "${clean}"`, 'success');
+      return true;
+    },
+    [activeWorkspace, mutateActiveWorkspace, pushToast]
+  );
+
+  const renameChapter = useCallback(
+    (oldName: string, newName: string): boolean => {
+      const from = oldName.trim();
+      const to = newName.trim();
+      if (!from || !to || from === to) return false;
+      const nowIso = new Date().toISOString();
+      mutateActiveWorkspace((prev) => {
+        const nextQuestions = prev.questions.map((q) =>
+          (q.chapter || 'Unsorted') === from ? { ...q, chapter: to, updatedAt: nowIso } : q
+        );
+        const nextCards = prev.cards.map((c) =>
+          (c.chapter || 'Unsorted') === from ? { ...c, chapter: to } : c
+        );
+        const nextFrqs = (prev.frqPrompts || []).map((f) =>
+          (f.chapter || 'Unsorted') === from ? { ...f, chapter: to, updatedAt: nowIso } : f
+        );
+        const nextTopicMeta: Record<string, TopicMetaEntry> = {};
+        for (const [k, v] of Object.entries(prev.topicMeta || {})) {
+          if (v.scopeLevel === 'chapter' && k === from) {
+            nextTopicMeta[to] = { ...v, scopeKey: to, updatedAt: nowIso };
+          } else if (v.scopeLevel === 'topic' && k.startsWith(`${from}::`)) {
+            const topicPart = k.slice(from.length + 2);
+            const newKey = `${to}::${topicPart}`;
+            nextTopicMeta[newKey] = { ...v, scopeKey: newKey, updatedAt: nowIso };
+          } else {
+            nextTopicMeta[k] = v;
+          }
+        }
+        const nextOrder = (prev.settings.chapterOrder || []).map((ch) => (ch === from ? to : ch));
+        const nextEmpty = (prev.settings.emptyChapters || []).map((ch) => (ch === from ? to : ch));
+        return {
+          ...prev,
+          questions: nextQuestions,
+          cards: nextCards,
+          frqPrompts: nextFrqs,
+          topicMeta: nextTopicMeta,
+          settings: {
+            ...prev.settings,
+            chapterOrder: Array.from(new Set(nextOrder)),
+            emptyChapters: Array.from(new Set(nextEmpty)),
+          },
+        };
+      });
+      pushToast(`Renamed chapter to "${to}"`, 'success');
+      return true;
+    },
+    [mutateActiveWorkspace, pushToast]
+  );
+
+  const setChapterOrder = useCallback(
+    (order: string[]) => {
+      const clean = Array.from(new Set(order.map((s) => s.trim()).filter(Boolean)));
+      mutateActiveWorkspace((prev) => ({
+        ...prev,
+        settings: {
+          ...prev.settings,
+          chapterOrder: clean,
+        },
+      }));
+    },
+    [mutateActiveWorkspace]
   );
 
   const saveQuestionOverride = useCallback(
@@ -1268,11 +1440,10 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
           setWorkspaces(boot.workspaces);
           setActiveWorkspaceId(boot.workspaces[0].id);
         } else {
-          const starter = createStarterWorkspace();
-          finalWorkspaces = [starter];
-          setWorkspaces([starter]);
-          setActiveWorkspaceId(starter.id);
-          await api.putWorkspace(starter);
+          const blank = createBlankWorkspace('My Workspace');
+          finalWorkspaces = [blank];
+          setWorkspaces([blank]);
+          setActiveWorkspaceId(blank.id);
         }
       } else if (guestHasData && boot.workspaces.length > 0) {
         // Existing cloud account + meaningful guest progress → launch Merge Wizard
@@ -1827,8 +1998,14 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
   const openCitationViewer = useCallback((citation: SourceCitation) => setCitationTarget(citation), []);
   const closeCitationViewer = useCallback(() => setCitationTarget(null), []);
 
-  const openPdfUpload = useCallback(() => setPdfUploadOpen(true), []);
-  const closePdfUpload = useCallback(() => setPdfUploadOpen(false), []);
+  const openPdfUpload = useCallback((opts?: { onboardingSingleChapter?: boolean }) => {
+    setPdfUploadOnboardingMode(Boolean(opts?.onboardingSingleChapter));
+    setPdfUploadOpen(true);
+  }, []);
+  const closePdfUpload = useCallback(() => {
+    setPdfUploadOpen(false);
+    setPdfUploadOnboardingMode(false);
+  }, []);
 
   const openCardsForTopic = useCallback((chapter: string, topic: string) => {
     setCardsFilterLink({ chapter, topic });
@@ -1846,7 +2023,8 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
     async (
       title: string,
       description: string,
-      includeFigureCrops = false
+      includeFigureCrops = false,
+      includeProgress = false
     ): Promise<ShareLinkInfo | null> => {
       if (!userRef.current) {
         openAuthModal('login');
@@ -1858,8 +2036,21 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
         title,
         description,
         includeFigureCrops,
+        includeProgress,
         questions: ws.questions,
         cards: ws.cards,
+        frqPrompts: ws.frqPrompts || [],
+        workspaceMeta: {
+          settings: ws.settings,
+          topicMeta: ws.topicMeta,
+          ...(includeProgress
+            ? {
+                sessions: ws.sessions,
+                checkpoints: ws.checkpoints,
+                achievements: ws.achievements,
+              }
+            : {}),
+        },
       });
       setShares((prev) => [share, ...prev]);
       return share;
@@ -1921,6 +2112,7 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
     activeWorkspace,
     switchWorkspace,
     createWorkspace,
+    importWorkspace,
     renameWorkspace,
     deleteWorkspace,
     mutateActiveWorkspace,
@@ -1933,6 +2125,9 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
     recordFrqAttempt,
     upsertFrqPrompt,
     deleteFrqPrompt,
+    createChapter,
+    renameChapter,
+    setChapterOrder,
     startRun,
     resumeDraft,
     discardDraft,
@@ -1959,6 +2154,7 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
     openCitationViewer,
     closeCitationViewer,
     pdfUploadOpen,
+    pdfUploadOnboardingMode,
     openPdfUpload,
     closePdfUpload,
     cardsFilterLink,

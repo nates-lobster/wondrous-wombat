@@ -19,6 +19,9 @@ export const UPDATE_TOUR_EVENT = 'osmosis:update-tour';
 export const OPEN_CHANGELOG_EVENT = 'osmosis:open-changelog';
 export const OPEN_BILLING_EVENT = 'osmosis:open-billing';
 export const VERSION_VISIBILITY_EVENT = 'osmosis:version-visibility';
+export const ONBOARDING_PDF_STEP_EVENT = 'osmosis:onboarding-pdf-step';
+export const ONBOARDING_PDF_DONE_EVENT = 'osmosis:onboarding-pdf-done';
+export const ONBOARDING_WIZARD_POS_KEY = 'osmosis:wizard_pos';
 
 export type ChangelogTab = 'changelog' | 'feedback' | 'notes';
 
@@ -30,14 +33,19 @@ export type OnboardingGoal =
   | 'other';
 
 export interface OnboardingProfile {
+  displayName?: string;
   useCase: OnboardingGoal;
   subject: string;
+  isStudent?: boolean;
+  emailChecked?: boolean;
   examDate: string | null;
   questionFormat: 'both' | 'mcq' | 'frq';
   enabledModes?: Array<'cards' | 'mcq' | 'frq'>;
   accentColor?: string | null;
+  themeMode?: 'light' | 'dark' | 'system';
   passesToMaster: number;
   dailyPaceHint?: string;
+  workspaceReady?: boolean;
   updatedAt: string;
 }
 

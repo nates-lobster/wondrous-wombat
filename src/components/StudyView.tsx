@@ -21,6 +21,7 @@ import {
 import type { ConfidenceLevel, RunCountOption, StudySession } from '../core/types';
 import {
   STUDY_MODE_META,
+  computeAggregateStats,
   computeLatencyLogRatio,
   computeTopicStats,
   computeWordCount,
@@ -40,6 +41,11 @@ import {
 import { getShortcutDigit, isEnterKey } from '../core/platform';
 import { DEMO_Q_TYPO_ID, DEMO_Q_WRONG_ID } from '../core/seed';
 import { api } from '../core/storage';
+import {
+  claimDailyStreakAnimation,
+  enqueueRewardSequences,
+  type RewardModalSequence,
+} from '../core/rewards';
 import { useOsmosis } from '../context/OsmosisContext';
 import { Modal } from './ui/Modal';
 import { ConfirmDialog } from './ui/ConfirmDialog';
@@ -244,17 +250,79 @@ export function StudyView() {
       setCompletedSession(sess);
       setCompletedResults(snapResults);
       const touchedChapters = Array.from(new Set(snapResults.map((r) => r.chapter || 'Unsorted')));
-      const completedChapter = touchedChapters.some((ch) => isChapterCompleted(activeWorkspace, ch));
+      const completedChapterName = touchedChapters.find((ch) => isChapterCompleted(activeWorkspace, ch));
+      const completedChapter = Boolean(completedChapterName);
       const acc = sess.totalCount > 0 ? sess.correctCount / sess.totalCount : 0;
-      if (completedChapter) {
-        triggerCelebration('chapter');
-      } else if (acc >= 0.75) {
+      const pct = Math.round(acc * 100);
+
+      const sequence: RewardModalSequence[] = [];
+      const streakCheck = claimDailyStreakAnimation();
+      if (streakCheck.shouldPlay) {
+        const stats = computeAggregateStats({
+          ...activeWorkspace,
+          sessions: [...activeWorkspace.sessions, sess],
+        });
+        sequence.push({
+          kind: 'streak',
+          streakDays: Math.max(1, stats.streak.current || 1),
+          variantIndex: streakCheck.variantIndex,
+        });
+      }
+
+      if (completedChapter && completedChapterName) {
+        const chapterTotal =
+          activeWorkspace.questions.filter((q) => (q.chapter || 'Unsorted') === completedChapterName).length +
+          activeWorkspace.cards.filter((c) => (c.chapter || 'Unsorted') === completedChapterName).length +
+          (activeWorkspace.frqPrompts || []).filter((f) => (f.chapter || 'Unsorted') === completedChapterName).length;
+        sequence.push({
+          kind: 'mastery',
+          title: completedChapterName,
+          subtitle: `You finished every item in this chapter (${pct}% on this run).`,
+          isChapter: true,
+        });
+        sequence.push({
+          kind: 'chest',
+          trigger: 'chapter_complete',
+          label: `${completedChapterName} Vault`,
+          claimKey: `ch:${completedChapterName}:${sess.id}`,
+          totalItems: Math.max(1, chapterTotal),
+          isGuest: !user,
+        });
+      } else {
+        if (pct === 100 && sess.totalCount >= 1) {
+          const masteredTitle =
+            sess.scope?.topic ||
+            (sess.scope?.chapters && sess.scope.chapters.length === 1 ? sess.scope.chapters[0] : '') ||
+            'Perfect run';
+          sequence.push({
+            kind: 'mastery',
+            title: masteredTitle,
+            subtitle: `${sess.correctCount} of ${sess.totalCount} correct (100%). Nailed it!`,
+            isChapter: false,
+          });
+        }
+        if (pct === 100 && sess.totalCount >= 10) {
+          sequence.push({
+            kind: 'chest',
+            trigger: 'perfect_run',
+            label: 'Perfect Run Vault',
+            claimKey: `run:${sess.id}`,
+            scorePct: pct,
+            questionCount: sess.totalCount,
+            isGuest: !user,
+          });
+        }
+      }
+
+      if (sequence.length > 0) {
+        enqueueRewardSequences(sequence);
+      } else if (acc >= 0.8) {
         triggerCelebration('lesson');
       }
     } else {
       setView('dashboard');
     }
-  }, [draft, completeActiveRun, updateDraftRemaining, setView, activeWorkspace]);
+  }, [draft, completeActiveRun, updateDraftRemaining, setView, activeWorkspace, user]);
 
   // Monotonic tick loop
   useEffect(() => {
@@ -402,6 +470,11 @@ export function StudyView() {
 
   const handleNext = useCallback(() => {
     if (!draft || advancingRef.current) return;
+    window.dispatchEvent(
+      new CustomEvent('osmosis:demo-event', {
+        detail: { type: 'next', questionId: currentItem?.questionId },
+      })
+    );
     advancingRef.current = true;
     setQuestionAnim('exit');
     window.setTimeout(() => {
@@ -437,7 +510,7 @@ export function StudyView() {
       setQuestionAnim('enter');
       advancingRef.current = false;
     }, 240);
-  }, [draft, extendTimeboxedRun, advanceRunCursor, handleFinishSession]);
+  }, [draft, currentItem?.questionId, extendTimeboxedRun, advanceRunCursor, handleFinishSession]);
 
   const toggleFlagForReview = useCallback(() => {
     if (!currentItem || !currentQuestion) return;
@@ -988,50 +1061,66 @@ export function StudyView() {
                   (p) => (p.chapter || 'Unsorted') === flowChapter
                 );
 
-              if (nextStep === 'frq' && flowChapter && hasFrqForChapter) {
+              const canContinueFrq = nextStep === 'frq' && flowChapter && hasFrqForChapter;
+              const goToFrq = () => {
+                if (!flowChapter) return;
+                setCompletedSession(null);
+                writeChapterFlow({ ...flow!, currentStep: 'frq' });
+                try {
+                  window.sessionStorage.setItem(
+                    'osmosis:frqLaunch',
+                    JSON.stringify({ chapters: [flowChapter], count: 'all' })
+                  );
+                } catch {
+                  // ignore storage errors
+                }
+                setView('frq');
+              };
+
+              if (missedIds.length > 0) {
+                return (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCompletedSession(null);
+                        startRun({
+                          mode: 'comprehensive',
+                          count: 'all',
+                          questionIds: missedIds,
+                          chapters: scopedChapters,
+                          topic: scopedTopic,
+                          label: `Missed questions (${missedIds.length})`,
+                        });
+                      }}
+                      className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm whitespace-nowrap shrink-0"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Repeat missed ({missedIds.length})
+                    </button>
+                    {canContinueFrq && (
+                      <button
+                        type="button"
+                        onClick={goToFrq}
+                        className="btn-glass inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)] whitespace-nowrap shrink-0"
+                      >
+                        Skip to {STUDY_MODE_META.frq.label}
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </>
+                );
+              }
+
+              if (canContinueFrq) {
                 return (
                   <button
                     type="button"
-                    onClick={() => {
-                      setCompletedSession(null);
-                      writeChapterFlow({ ...flow!, currentStep: 'frq' });
-                      try {
-                        window.sessionStorage.setItem(
-                          'osmosis:frqLaunch',
-                          JSON.stringify({ chapters: [flowChapter], count: 'all' })
-                        );
-                      } catch {
-                        // ignore storage errors
-                      }
-                      setView('frq');
-                    }}
+                    onClick={goToFrq}
                     className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm whitespace-nowrap shrink-0"
                   >
                     <ArrowRight className="h-3.5 w-3.5" />
                     Continue to {STUDY_MODE_META.frq.label}
-                  </button>
-                );
-              }
-
-              if (missedIds.length > 0) {
-                return (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCompletedSession(null);
-                      startRun({
-                        mode: 'comprehensive',
-                        count: 'all',
-                        questionIds: missedIds,
-                        chapters: scopedChapters,
-                        topic: scopedTopic,
-                        label: `Missed questions (${missedIds.length})`,
-                      });
-                    }}
-                    className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm whitespace-nowrap shrink-0"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    Review missed ({missedIds.length})
                   </button>
                 );
               }

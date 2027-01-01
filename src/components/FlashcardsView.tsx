@@ -282,7 +282,7 @@ export function FlashcardsView() {
     setStage('study');
   }, [history, setCardReviewed]);
 
-  // Keyboard controls while studying: Left = Not learned, Space = Cycle, Right = Learned
+  // Keyboard controls while studying: Left = Still learning, Right = Learned
   useEffect(() => {
     if (stage !== 'study' || !activeCard || addOpen || deleteTarget) return;
     const onKey = (e: KeyboardEvent) => {
@@ -299,9 +299,6 @@ export function FlashcardsView() {
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         performStudyAction('learning');
-      } else if (e.code === 'Space' || e.key === ' ') {
-        e.preventDefault();
-        performStudyAction('cycle');
       } else if ((e.key === 'z' || e.key === 'Z') && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         handleUndo();
@@ -923,8 +920,8 @@ export function FlashcardsView() {
               Swipe left: Still learning · Swipe right: Learned
             </p>
 
-            {/* Desktop 3-action control bar */}
-            <div className="hidden xl:grid grid-cols-3 gap-2.5">
+            {/* Desktop 2-action control bar */}
+            <div className="hidden xl:grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 onClick={() => performStudyAction('learning')}
@@ -932,15 +929,6 @@ export function FlashcardsView() {
               >
                 <kbd className="keycap hidden sm:inline-flex">←</kbd>
                 <span>Still learning</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => performStudyAction('cycle')}
-                className="btn-glass flex items-center justify-center gap-2 py-3 text-xs sm:text-sm font-medium text-[var(--text-secondary)]"
-              >
-                <kbd className="keycap hidden sm:inline-flex">Space</kbd>
-                <span>Cycle</span>
               </button>
 
               <button
@@ -1010,28 +998,12 @@ export function FlashcardsView() {
                     .filter(Boolean) as KeyPointCard[];
                   startSessionWithCards(missed);
                 }}
-                className="btn-glass inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium text-[var(--state-learning)]"
+                className="btn-primary inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-medium"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 Review still learning ({stillLearningIds.length})
               </button>
             )}
-
-            <button
-              type="button"
-              onClick={() => setStage('topics')}
-              className="btn-glass inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium text-[var(--text-primary)]"
-            >
-              Choose more topics
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setStage('table')}
-              className="btn-glass inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium text-[var(--text-secondary)]"
-            >
-              All chapter decks
-            </button>
 
             {(() => {
               const flow = readChapterFlow();
@@ -1044,6 +1016,10 @@ export function FlashcardsView() {
                 (activeWorkspace.frqPrompts || []).some(
                   (p) => (p.chapter || 'Unsorted') === selectedChapter
                 );
+              const ctaClass =
+                stillLearningIds.length > 0
+                  ? 'btn-glass inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium text-[var(--text-secondary)]'
+                  : 'btn-primary inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-medium';
 
               if (nextStep === 'mcq' && hasMcq) {
                 return (
@@ -1059,10 +1035,12 @@ export function FlashcardsView() {
                         label: selectedChapter,
                       });
                     }}
-                    className="btn-primary inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-medium"
+                    className={ctaClass}
                   >
                     <ArrowRight className="h-3.5 w-3.5" />
-                    Continue to {STUDY_MODE_META.mcq.label}
+                    {stillLearningIds.length > 0
+                      ? `Skip to ${STUDY_MODE_META.mcq.label}`
+                      : `Continue to ${STUDY_MODE_META.mcq.label}`}
                   </button>
                 );
               }
@@ -1083,10 +1061,12 @@ export function FlashcardsView() {
                       }
                       setView('frq');
                     }}
-                    className="btn-primary inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-medium"
+                    className={ctaClass}
                   >
                     <ArrowRight className="h-3.5 w-3.5" />
-                    Continue to {STUDY_MODE_META.frq.label}
+                    {stillLearningIds.length > 0
+                      ? `Skip to ${STUDY_MODE_META.frq.label}`
+                      : `Continue to ${STUDY_MODE_META.frq.label}`}
                   </button>
                 );
               }
@@ -1097,13 +1077,29 @@ export function FlashcardsView() {
                   onClick={() =>
                     openRunSetup({ chapters: [selectedChapter], label: selectedChapter })
                   }
-                  className="btn-primary inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-medium"
+                  className={ctaClass}
                 >
                   <Play className="h-3.5 w-3.5 fill-current" />
                   Drill {selectedChapter} questions
                 </button>
               ) : null;
             })()}
+
+            <button
+              type="button"
+              onClick={() => setStage('topics')}
+              className="btn-glass inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium text-[var(--text-primary)]"
+            >
+              Choose more topics
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setStage('table')}
+              className="btn-glass inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium text-[var(--text-secondary)]"
+            >
+              All chapter decks
+            </button>
           </div>
         </section>
       )}

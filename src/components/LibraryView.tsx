@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { LiquidSegmented } from './ui/LiquidControls';
 import {
   Check,
@@ -7,7 +7,6 @@ import {
   Copy,
   Download,
   FileJson,
-  FileText,
   Flag,
   List,
   Pencil,
@@ -30,17 +29,9 @@ import type {
   QuestionVariant,
   ScopeImportance,
 } from '../core/types';
-import {
-  createInitialProgress,
-  FLASHCARD_AUTHORING_SCHEMA,
-  QUESTION_AUTHORING_SCHEMA,
-} from '../core/seed';
-import {
-  validateCardImport,
-  validateFrqImport,
-  validateQuestionImport,
-} from '../core/validators';
-import { FRQ_PROMPT_GUIDE_MD, MCQ_PROMPT_GUIDE_MD } from '../core/promptGuides';
+import { createInitialProgress } from '../core/seed';
+import { CARD_PROMPT_GUIDE_MD, FRQ_PROMPT_GUIDE_MD, MCQ_PROMPT_GUIDE_MD } from '../core/promptGuides';
+import { validateCardImport, validateFrqImport, validateQuestionImport } from '../core/validators';
 import { api } from '../core/storage';
 import {
   getEffectiveStage,
@@ -55,10 +46,15 @@ import { useOsmosis } from '../context/OsmosisContext';
 import { useToast } from './ui/ToastProvider';
 import { Modal } from './ui/Modal';
 import { ConfirmDialog } from './ui/ConfirmDialog';
+import { ExportWorkspaceModal } from './ui/ExportWorkspaceModal';
 
 type BankTab = 'mcq' | 'frq' | 'cards';
-type DuplicateStrategy = 'skip' | 'update' | 'replace';
-type AddModalStep = 'choose' | 'json';
+
+function stripJsonCodeFences(raw: string): string {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return match ? match[1].trim() : trimmed;
+}
 
 function makeEmptyFrq(defaultChapter = '', defaultTopic = ''): FrqPrompt {
   const ch = defaultChapter || 'General';
@@ -127,21 +123,14 @@ export function LibraryView() {
   const [editUndoStack, setEditUndoStack] = useState<Array<{ id: string; prev: Question }>>([]);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
 
-  // Unified Add modal
-  const [addOpen, setAddOpen] = useState(false);
-  const [addStep, setAddStep] = useState<AddModalStep>('choose');
-  const [addKind, setAddKind] = useState<BankTab>('mcq');
+  // Export backup modal & Free JSON upload modal
+  const [exportOpen, setExportOpen] = useState(false);
+  const [manualOpen, setManualOpen] = useState(false);
   const [copiedGuide, setCopiedGuide] = useState<BankTab | null>(null);
-
-  // JSON import state (works for both MCQ & FRQ)
-  const [importText, setImportText] = useState('');
-  const [importStrategy, setImportStrategy] = useState<DuplicateStrategy>('update');
-  const [importErrors, setImportErrors] = useState<string[]>([]);
-  const [importDuplicates, setImportDuplicates] = useState<string[]>([]);
-  const [pendingReplaceMcqs, setPendingReplaceMcqs] = useState<Question[] | null>(null);
-  const [pendingReplaceFrqs, setPendingReplaceFrqs] = useState<FrqPrompt[] | null>(null);
-  const [pendingReplaceCards, setPendingReplaceCards] = useState<KeyPointCard[] | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [jsonUploadRevealed, setJsonUploadRevealed] = useState(false);
+  const [jsonKind, setJsonKind] = useState<BankTab>('mcq');
+  const [jsonRawInput, setJsonRawInput] = useState('');
+  const jsonFileInputRef = React.useRef<HTMLInputElement>(null);
 
   // MCQ editor modal
   const [editing, setEditing] = useState<Question | null>(null);
@@ -363,55 +352,135 @@ export function LibraryView() {
     });
   };
 
-  const openAddModal = (initialKind?: BankTab) => {
-    setAddKind(initialKind || tab);
-    setAddStep('choose');
-    setImportErrors([]);
-    setImportDuplicates([]);
-    setImportText('');
-    setAddOpen(true);
+  const openAddFlow = () => {
+    openPdfUpload();
   };
 
   useEffect(() => {
+    const win = window as unknown as { __osmosisPendingManualOpen?: boolean };
+    if (win.__osmosisPendingManualOpen) {
+      win.__osmosisPendingManualOpen = false;
+      setManualOpen(true);
+    }
     const onDockAction = (e: Event) => {
       const detail = (e as CustomEvent<{ view?: string }>).detail;
       if (detail?.view === 'library') {
-        openAddModal(tab);
+        openPdfUpload();
       }
     };
+    const onManualAuthor = () => {
+      win.__osmosisPendingManualOpen = false;
+      setManualOpen(true);
+    };
     window.addEventListener(DOCK_ACTION_EVENT, onDockAction);
-    return () => window.removeEventListener(DOCK_ACTION_EVENT, onDockAction);
-  }, [tab]);
+    window.addEventListener('osmosis:manual-author', onManualAuthor);
+    return () => {
+      window.removeEventListener(DOCK_ACTION_EVENT, onDockAction);
+      window.removeEventListener('osmosis:manual-author', onManualAuthor);
+    };
+  }, [openPdfUpload]);
+
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent('osmosis:manual-event', {
+        detail: { type: manualOpen ? 'modal-opened' : 'modal-closed' },
+      })
+    );
+  }, [manualOpen]);
 
   const handleCopyPromptGuide = async (kind: BankTab) => {
-    if (kind === 'cards') return;
-    const text = kind === 'mcq' ? MCQ_PROMPT_GUIDE_MD : FRQ_PROMPT_GUIDE_MD;
+    const text =
+      kind === 'mcq'
+        ? MCQ_PROMPT_GUIDE_MD
+        : kind === 'frq'
+        ? FRQ_PROMPT_GUIDE_MD
+        : CARD_PROMPT_GUIDE_MD;
+    const label = kind === 'mcq' ? 'MCQ' : kind === 'frq' ? 'FRQ' : 'Key-Point Card';
     try {
       await navigator.clipboard.writeText(text);
       setCopiedGuide(kind);
-      pushToast(
-        `Copied ${kind === 'mcq' ? 'MCQ' : 'FRQ'} Markdown prompt guide. Paste it into any AI tool with your notes.`,
-        'success'
-      );
+      pushToast(`Copied ${label} guide — paste into your AI tool, then upload the JSON below.`, 'success');
       window.setTimeout(() => setCopiedGuide((cur) => (cur === kind ? null : cur)), 2500);
     } catch {
       pushToast('Could not access clipboard. Select and copy manually.', 'warning');
     }
+    setJsonKind(kind);
+    setJsonUploadRevealed(true);
+    window.dispatchEvent(
+      new CustomEvent('osmosis:manual-event', { detail: { type: 'guide-copied', kind } })
+    );
   };
 
-  const handleJsonFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const jsonValidation = useMemo(() => {
+    const cleaned = stripJsonCodeFences(jsonRawInput);
+    if (!cleaned) return null;
+    if (jsonKind === 'mcq') {
+      const existing = new Set(activeWorkspace.questions.map((q) => q.id));
+      return validateQuestionImport(cleaned, existing);
+    }
+    if (jsonKind === 'frq') {
+      const existing = new Set((activeWorkspace.frqPrompts || []).map((f) => f.id));
+      return validateFrqImport(cleaned, existing);
+    }
+    const existing = new Set((activeWorkspace.cards || []).map((c) => c.id));
+    return validateCardImport(cleaned, existing);
+  }, [jsonRawInput, jsonKind, activeWorkspace.questions, activeWorkspace.frqPrompts, activeWorkspace.cards]);
+
+  const handleJsonFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setImportText(reader.result);
-        setImportErrors([]);
-        setImportDuplicates([]);
-      }
-    };
-    reader.readAsText(file);
     e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setJsonRawInput(text);
+      setJsonUploadRevealed(true);
+    } catch {
+      pushToast('Could not read that JSON file.', 'error');
+    }
+  };
+
+  const handleImportValidatedJson = () => {
+    if (!jsonValidation || jsonValidation.items.length === 0) return;
+    const dupSet = new Set(jsonValidation.duplicateIds);
+    const freshItems = jsonValidation.items.filter((it) => !dupSet.has(it.id));
+    const importedCount = freshItems.length;
+
+    if (importedCount === 0) {
+      pushToast('All items in this JSON already exist in your workspace.', 'warning');
+      return;
+    }
+
+    if (jsonKind === 'mcq') {
+      const toAdd = (freshItems as Question[]).map((q) => ({ ...q, origin: 'import' as const }));
+      mutateActiveWorkspace((ws) => ({ ...ws, questions: [...ws.questions, ...toAdd] }));
+      setTab('mcq');
+    } else if (jsonKind === 'frq') {
+      const toAdd = freshItems as FrqPrompt[];
+      mutateActiveWorkspace((ws) => ({
+        ...ws,
+        frqPrompts: [...(ws.frqPrompts || []), ...toAdd],
+      }));
+      setTab('frq');
+    } else {
+      const toAdd = freshItems as KeyPointCard[];
+      mutateActiveWorkspace((ws) => ({
+        ...ws,
+        cards: [...(ws.cards || []), ...toAdd],
+      }));
+      setTab('cards');
+    }
+
+    pushToast(
+      `Imported ${importedCount} ${jsonKind === 'mcq' ? 'MCQ' : jsonKind === 'frq' ? 'FRQ' : 'card'}${importedCount === 1 ? '' : 's'}${dupSet.size > 0 ? ` (${dupSet.size} duplicate skipped)` : ''}.`,
+      'success'
+    );
+    window.dispatchEvent(
+      new CustomEvent('osmosis:manual-event', {
+        detail: { type: 'json-imported', kind: jsonKind, count: importedCount },
+      })
+    );
+    setJsonRawInput('');
+    setManualOpen(false);
   };
 
   const openEditor = (q: Question | null) => {
@@ -613,55 +682,7 @@ export function LibraryView() {
   };
 
   const exportActiveJson = () => {
-    const slug = activeWorkspace.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    if (tab === 'cards') {
-      const payload = {
-        formatVersion: 1,
-        exportedAt: new Date().toISOString(),
-        workspaceName: activeWorkspace.name,
-        cards: allCards,
-      };
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `osmosis-cards-${slug}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      pushToast(`Exported ${allCards.length} card${allCards.length === 1 ? '' : 's'}.`, 'success');
-      return;
-    }
-    if (tab === 'frq') {
-      const payload = {
-        formatVersion: 1,
-        exportedAt: new Date().toISOString(),
-        workspaceName: activeWorkspace.name,
-        frqPrompts: allFrqs,
-      };
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `osmosis-frqs-${slug}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      pushToast(`Exported ${allFrqs.length} FRQ prompt${allFrqs.length === 1 ? '' : 's'}.`, 'success');
-      return;
-    }
-    const payload = {
-      formatVersion: 2,
-      exportedAt: new Date().toISOString(),
-      workspaceName: activeWorkspace.name,
-      questions: activeWorkspace.questions.map(({ progress: _p, ...rest }) => rest),
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `osmosis-questions-${slug}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    pushToast(`Exported ${activeWorkspace.questions.length} questions.`, 'success');
+    setExportOpen(true);
   };
 
   const toggleSelectId = (id: string) => {
@@ -792,119 +813,7 @@ export function LibraryView() {
     pushToast(`Exported ${rows.length} rows to CSV.`, 'success');
   };
 
-  const commitQuestionImport = (items: Question[], strategy: DuplicateStrategy) => {
-    mutateActiveWorkspace((ws) => {
-      if (strategy === 'replace') {
-        return { ...ws, questions: items, activeDraft: null };
-      }
-      const map = new Map(ws.questions.map((q) => [q.id, q]));
-      for (const q of items) {
-        if (map.has(q.id)) {
-          if (strategy === 'skip') continue;
-          const existing = map.get(q.id)!;
-          map.set(q.id, { ...q, progress: existing.progress });
-        } else {
-          map.set(q.id, q);
-        }
-      }
-      return { ...ws, questions: Array.from(map.values()) };
-    });
-    setTab('mcq');
-    setAddOpen(false);
-    setImportText('');
-    setImportErrors([]);
-    setImportDuplicates([]);
-    pushToast(`Imported ${items.length} question${items.length === 1 ? '' : 's'}`, 'success');
-  };
 
-  const commitFrqImport = (items: FrqPrompt[], strategy: DuplicateStrategy) => {
-    mutateActiveWorkspace((ws) => {
-      const current = ws.frqPrompts || [];
-      if (strategy === 'replace') {
-        return { ...ws, frqPrompts: items };
-      }
-      const map = new Map(current.map((f) => [f.id, f]));
-      for (const f of items) {
-        if (map.has(f.id)) {
-          if (strategy === 'skip') continue;
-          const existing = map.get(f.id)!;
-          map.set(f.id, { ...f, attempts: existing.attempts });
-        } else {
-          map.set(f.id, f);
-        }
-      }
-      return { ...ws, frqPrompts: Array.from(map.values()) };
-    });
-    setTab('frq');
-    setAddOpen(false);
-    setImportText('');
-    setImportErrors([]);
-    setImportDuplicates([]);
-    pushToast(`Imported ${items.length} FRQ prompt${items.length === 1 ? '' : 's'}`, 'success');
-  };
-
-  const commitCardImport = (items: KeyPointCard[], strategy: DuplicateStrategy) => {
-    mutateActiveWorkspace((ws) => {
-      if (strategy === 'replace') return { ...ws, cards: items };
-      const map = new Map(ws.cards.map((c) => [c.id, c]));
-      for (const c of items) {
-        if (map.has(c.id)) {
-          if (strategy === 'skip') continue;
-          const existing = map.get(c.id)!;
-          map.set(c.id, { ...c, reviewedAt: existing.reviewedAt });
-        } else {
-          map.set(c.id, c);
-        }
-      }
-      return { ...ws, cards: Array.from(map.values()) };
-    });
-    setTab('cards');
-    setAddOpen(false);
-    setImportText('');
-    setImportErrors([]);
-    setImportDuplicates([]);
-    pushToast(`Imported ${items.length} key-point card${items.length === 1 ? '' : 's'}`, 'success');
-  };
-
-  const handleValidateImport = () => {
-    if (addKind === 'cards') {
-      const existingIds = new Set(allCards.map((c) => c.id));
-      const res = validateCardImport(importText, existingIds);
-      setImportErrors(res.errors);
-      setImportDuplicates(res.duplicateIds);
-      if (res.errors.length > 0 || res.items.length === 0) return;
-      if (importStrategy === 'replace') {
-        setPendingReplaceCards(res.items);
-        return;
-      }
-      commitCardImport(res.items, importStrategy);
-      return;
-    }
-    if (addKind === 'frq') {
-      const existingIds = new Set(allFrqs.map((f) => f.id));
-      const res = validateFrqImport(importText, existingIds);
-      setImportErrors(res.errors);
-      setImportDuplicates(res.duplicateIds);
-      if (res.errors.length > 0 || res.items.length === 0) return;
-      if (importStrategy === 'replace') {
-        setPendingReplaceFrqs(res.items);
-        return;
-      }
-      commitFrqImport(res.items, importStrategy);
-      return;
-    }
-
-    const existingIds = new Set(activeWorkspace.questions.map((q) => q.id));
-    const res = validateQuestionImport(importText, existingIds);
-    setImportErrors(res.errors);
-    setImportDuplicates(res.duplicateIds);
-    if (res.errors.length > 0 || res.items.length === 0) return;
-    if (importStrategy === 'replace') {
-      setPendingReplaceMcqs(res.items);
-      return;
-    }
-    commitQuestionImport(res.items, importStrategy);
-  };
 
   const editorOpen = isNew || Boolean(editing);
 
@@ -928,27 +837,36 @@ export function LibraryView() {
           <button
             type="button"
             onClick={exportActiveJson}
-            className="btn-glass inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[var(--text-secondary)]"
+            className="btn-glass inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)]"
           >
             <Download className="h-3.5 w-3.5" />
-            Export JSON
+            Export
           </button>
           <button
             type="button"
             onClick={openShareModal}
-            className="btn-glass inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[var(--text-secondary)]"
+            className="btn-glass inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)]"
           >
             <Share2 className="h-3.5 w-3.5" />
             Share
           </button>
           <button
             type="button"
+            data-tour="library-free-json"
+            onClick={() => setManualOpen(true)}
+            className="btn-glass inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium text-[var(--text-primary)]"
+          >
+            <FileJson className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+            Free JSON
+          </button>
+          <button
+            type="button"
             data-tour="library-add"
-            onClick={() => openAddModal(tab)}
-            className="btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium"
+            onClick={openAddFlow}
+            className="btn-primary inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium"
           >
             <Plus className="h-3.5 w-3.5" />
-            Add
+            Process PDF
           </button>
         </div>
       </div>
@@ -1231,11 +1149,11 @@ export function LibraryView() {
             {activeWorkspace.questions.length === 0 && (
               <button
                 type="button"
-                onClick={() => openAddModal('mcq')}
-                className="btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium"
+                onClick={openAddFlow}
+                className="btn-primary inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium"
               >
                 <Plus className="h-3.5 w-3.5" />
-                Add questions
+                Process PDF
               </button>
             )}
           </div>
@@ -1366,16 +1284,16 @@ export function LibraryView() {
           <div className="glass-panel rounded-2xl p-10 text-center space-y-3">
             <p className="text-sm text-[var(--text-muted)]">
               {allFrqs.length === 0
-                ? 'No FRQ prompts yet. Add them via JSON with our free prompt guide, process a PDF, or create one manually.'
+                ? 'No FRQ prompts yet. Upload a PDF to generate MCQs, FRQs, and key-point cards together.'
                 : 'No FRQ prompts match your search.'}
             </p>
             <button
               type="button"
-              onClick={() => openAddModal('frq')}
-              className="btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium"
+              onClick={openAddFlow}
+              className="btn-primary inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium"
             >
               <Plus className="h-3.5 w-3.5" />
-              Add FRQ prompts
+              Process PDF
             </button>
           </div>
         ) : (
@@ -1488,16 +1406,16 @@ export function LibraryView() {
           <div className="glass-panel rounded-2xl p-10 text-center space-y-3">
             <p className="text-sm text-[var(--text-muted)]">
               {allCards.length === 0
-                ? 'No key-point cards yet. Add one manually or import JSON.'
+                ? 'No key-point cards yet. Upload a PDF to generate MCQs, FRQs, and key-point cards together.'
                 : 'No key-point cards match your search.'}
             </p>
             <button
               type="button"
-              onClick={() => openAddModal('cards')}
-              className="btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium"
+              onClick={openAddFlow}
+              className="btn-primary inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium"
             >
               <Plus className="h-3.5 w-3.5" />
-              Add key-point cards
+              Process PDF
             </button>
           </div>
         ) : (
@@ -1574,339 +1492,176 @@ export function LibraryView() {
           </div>
         ))}
 
-      {/* Unified Add Modal (Free JSON + Prompt Guides / Process PDF Credits / Manual) */}
+      {/* Free JSON Upload Modal (Prompt Guides + JSON Upload Fields) */}
       <Modal
-        open={addOpen}
-        onClose={() => setAddOpen(false)}
-        title={
-          addStep === 'choose'
-            ? 'Add to Question Bank'
-            : `Import ${addKind === 'mcq' ? 'MCQs' : addKind === 'frq' ? 'Free Response prompts' : 'Key-Point Cards'} (JSON · Free)`
-        }
-        description={
-          addStep === 'choose'
-            ? 'Choose how you want to add multiple-choice questions, free-response prompts, or key-point cards.'
-            : 'Paste JSON or load a .json file.'
-        }
-        size="lg"
-        footer={
-          addStep === 'json' ? (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  setAddStep('choose');
-                  setImportErrors([]);
-                  setImportDuplicates([]);
-                }}
-                className="btn-glass px-3.5 py-2 text-sm font-medium text-[var(--text-secondary)]"
-              >
-                Back
-              </button>
-              <button
-                type="button"
-                disabled={!importText.trim()}
-                onClick={handleValidateImport}
-                className="btn-primary px-4 py-2 text-sm disabled:opacity-50"
-              >
-                Validate &amp; import
-              </button>
-            </>
-          ) : undefined
-        }
+        open={manualOpen}
+        onClose={() => setManualOpen(false)}
+        title="Free JSON upload"
+        description="Copy a prompt guide for any AI tool, then upload or paste the JSON it produces."
+        size="md"
       >
-        {addStep === 'choose' ? (
-          <div className="space-y-4">
-            {/* Target content type toggle */}
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--glass-line)] bg-[var(--bg-subtle)]/35 px-3.5 py-2.5">
-              <span className="text-xs font-medium text-[var(--text-secondary)]">
-                What are you adding?
-              </span>
-              <div className="inline-flex rounded-lg border border-[var(--glass-line)] bg-[var(--bg-canvas)]/60 p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setAddKind('mcq')}
-                  className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
-                    addKind === 'mcq'
-                      ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  MCQs
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAddKind('frq')}
-                  className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
-                    addKind === 'frq'
-                      ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  Free Response
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAddKind('cards')}
-                  className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
-                    addKind === 'cards'
-                      ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  Cards
-                </button>
-              </div>
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs leading-relaxed text-[var(--text-secondary)]">
+            Consumer LLMs sometimes miss formatting or distractor rules — review imported items if anything looks off.
+          </div>
+
+          {/* Step 1: Copy prompt guides (MCQ, FRQ, Card) */}
+          <div data-tour="manual-guide-copy" className="space-y-2">
+            <div className="text-xs font-semibold text-[var(--text-primary)]">
+              1. Copy a prompt guide
             </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <button
-                type="button"
-                onClick={() => setAddStep('json')}
-                className="group flex flex-col items-start gap-2 rounded-2xl border border-[var(--glass-line)] bg-[var(--bg-subtle)]/40 p-4 text-left transition-colors hover:border-[var(--accent-border)] hover:bg-[var(--bg-hover)]/60"
-              >
-                <div className="flex w-full items-center justify-between">
-                  <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--glass-line)] bg-[var(--bg-elevated)] text-[var(--stripe-accent)]">
-                    <FileJson className="h-4 w-4" />
-                  </div>
-                  <span className="font-mono text-[11px] font-medium text-[var(--state-mastered)]">
-                    Free
-                  </span>
-                </div>
-                <div className="space-y-1">
-                  <div className="text-sm font-semibold text-[var(--text-primary)]">
-                    Upload JSON
-                  </div>
-                  <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-                    Import {addKind === 'mcq' ? 'MCQs' : addKind === 'frq' ? 'Free Response prompts' : 'key-point cards'} from a JSON file or pasted text.
-                  </p>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setAddOpen(false);
-                  openPdfUpload();
-                }}
-                className="group flex flex-col items-start gap-2 rounded-2xl border border-[var(--glass-line)] bg-[var(--bg-subtle)]/40 p-4 text-left transition-colors hover:border-[var(--accent-border)] hover:bg-[var(--bg-hover)]/60"
-              >
-                <div className="flex w-full items-center justify-between">
-                  <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--glass-line)] bg-[var(--bg-elevated)] text-[var(--stripe-accent)]">
-                    <FileText className="h-4 w-4" />
-                  </div>
-                  <span className="font-mono text-[11px] font-medium text-[var(--accent-text)]">
-                    Credits
-                  </span>
-                </div>
-                <div className="space-y-1">
-                  <div className="text-sm font-semibold text-[var(--text-primary)]">
-                    Process PDF
-                  </div>
-                  <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-                    Auto-generates grounded MCQs, key-point cards, and FRQ rubrics straight from your textbook or slides with page citations.
-                  </p>
-                </div>
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--glass-line)] pt-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setAddOpen(false);
-                  if (addKind === 'frq') openFrqEditor(null);
-                  else if (addKind === 'cards') openCardEditor(null);
-                  else openEditor(null);
-                }}
-                className="text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              >
-                + Write a single {addKind === 'mcq' ? 'MCQ' : addKind === 'frq' ? 'prompt' : 'card'} manually
-              </button>
-              {addKind !== 'cards' && (
-                <button
-                  type="button"
-                  onClick={() => void handleCopyPromptGuide(addKind)}
-                  className="btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)]"
-                >
-                  {copiedGuide === addKind ? (
-                    <Check className="h-3.5 w-3.5 text-[var(--state-mastered)]" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                  {copiedGuide === addKind
-                    ? 'Prompt guide copied'
-                    : `Copy ${addKind === 'mcq' ? 'MCQ' : 'Free Response'} prompt guide`}
-                </button>
-              )}
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {(
+                [
+                  { id: 'mcq', label: 'MCQ guide', hint: 'Multiple choice' },
+                  { id: 'frq', label: 'FRQ guide', hint: 'Free response' },
+                  { id: 'cards', label: 'Card guide', hint: 'Key-point cards' },
+                ] as Array<{ id: BankTab; label: string; hint: string }>
+              ).map((g) => {
+                const isCopied = copiedGuide === g.id;
+                const isSelected = jsonUploadRevealed && jsonKind === g.id;
+                return (
+                  <button
+                    key={g.id}
+                    type="button"
+                    onClick={() => void handleCopyPromptGuide(g.id)}
+                    className={`flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-left transition-colors ${
+                      isSelected
+                        ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                        : 'border-[var(--glass-line)] bg-[var(--bg-surface)]/55 text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:bg-[var(--bg-subtle)]/60'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-semibold">{g.label}</div>
+                      <div className="truncate text-[11px] text-[var(--text-muted)]">{g.hint}</div>
+                    </div>
+                    {isCopied ? (
+                      <Check className="h-4 w-4 shrink-0 text-[var(--state-mastered)]" />
+                    ) : (
+                      <Copy className="h-4 w-4 shrink-0 text-[var(--accent-text)]" />
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
-        ) : (
-          <div className="space-y-4">
-            {/* Switch between MCQ & FRQ import + copy prompt guide */}
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--glass-line)] bg-[var(--bg-subtle)]/40 px-3.5 py-2.5">
-              <div className="flex items-center gap-2 text-xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAddKind('mcq');
-                    setImportErrors([]);
-                    setImportDuplicates([]);
-                  }}
-                  className={`rounded-md px-2.5 py-1 font-medium ${
-                    addKind === 'mcq'
-                      ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  MCQs
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAddKind('frq');
-                    setImportErrors([]);
-                    setImportDuplicates([]);
-                  }}
-                  className={`rounded-md px-2.5 py-1 font-medium ${
-                    addKind === 'frq'
-                      ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  Free Response
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAddKind('cards');
-                    setImportErrors([]);
-                    setImportDuplicates([]);
-                  }}
-                  className={`rounded-md px-2.5 py-1 font-medium ${
-                    addKind === 'cards'
-                      ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  Cards
-                </button>
+
+          {!jsonUploadRevealed ? (
+            <div className="flex items-center justify-between rounded-2xl border border-dashed border-[var(--glass-line-strong)] bg-[var(--bg-canvas)]/40 px-4 py-3 text-xs text-[var(--text-muted)]">
+              <span>Copy a guide above to open the JSON upload fields.</span>
+              <button
+                type="button"
+                onClick={() => setJsonUploadRevealed(true)}
+                className="shrink-0 font-medium text-[var(--accent-text)] hover:underline"
+              >
+                Already have JSON?
+              </button>
+            </div>
+          ) : (
+            <div
+              data-tour="manual-json-fields"
+              className="space-y-3 rounded-2xl border border-[var(--glass-line)] bg-[var(--bg-canvas)]/45 p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--text-primary)]">
+                  2. Upload or paste JSON
+                </span>
+                <LiquidSegmented<BankTab>
+                  ariaLabel="JSON item type"
+                  size="sm"
+                  tone="accent"
+                  value={jsonKind}
+                  onChange={(next) => setJsonKind(next)}
+                  options={[
+                    { value: 'mcq', label: 'MCQs' },
+                    { value: 'frq', label: 'FRQs' },
+                    { value: 'cards', label: 'Cards' },
+                  ]}
+                />
               </div>
+
               <div className="flex flex-wrap items-center gap-2">
-                {addKind !== 'cards' && (
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyPromptGuide(addKind)}
-                    className="btn-glass inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[var(--accent-text)]"
-                  >
-                    {copiedGuide === addKind ? (
-                      <Check className="h-3.5 w-3.5 text-[var(--state-mastered)]" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                    {copiedGuide === addKind ? 'Copied!' : 'Copy Markdown prompt'}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="btn-glass inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)]"
-                >
-                  <Upload className="h-3.5 w-3.5" />
-                  Load .json file
-                </button>
                 <input
-                  ref={fileInputRef}
+                  ref={jsonFileInputRef}
                   type="file"
                   accept="application/json,.json"
-                  onChange={handleJsonFilePick}
+                  onChange={(e) => void handleJsonFilePick(e)}
                   className="hidden"
                 />
+                <button
+                  type="button"
+                  onClick={() => jsonFileInputRef.current?.click()}
+                  className="btn-glass inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium text-[var(--text-primary)]"
+                >
+                  <Upload className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+                  Upload .json file
+                </button>
+                {jsonRawInput && (
+                  <button
+                    type="button"
+                    onClick={() => setJsonRawInput('')}
+                    className="text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+
+              <textarea
+                rows={6}
+                value={jsonRawInput}
+                onChange={(e) => setJsonRawInput(e.target.value)}
+                placeholder={
+                  jsonKind === 'mcq'
+                    ? 'Paste your MCQ JSON here: { "questions": [ ... ] }'
+                    : jsonKind === 'frq'
+                    ? 'Paste your FRQ JSON here: { "frqPrompts": [ ... ] }'
+                    : 'Paste your Card JSON here: { "cards": [ ... ] }'
+                }
+                aria-label="JSON payload"
+                className="glass-input w-full rounded-xl px-3 py-2 font-mono text-xs"
+              />
+
+              {jsonValidation && (
+                <div className="space-y-1.5 text-xs">
+                  {jsonValidation.items.length > 0 && (
+                    <div className="font-medium text-[var(--state-mastered)] tabular-nums">
+                      {jsonValidation.items.length} valid{' '}
+                      {jsonKind === 'mcq' ? 'MCQ' : jsonKind === 'frq' ? 'FRQ' : 'card'}
+                      {jsonValidation.items.length === 1 ? '' : 's'} ready
+                      {jsonValidation.duplicateIds.length > 0
+                        ? ` (${jsonValidation.duplicateIds.length} duplicate ID${jsonValidation.duplicateIds.length === 1 ? '' : 's'} will be skipped)`
+                        : ''}
+                    </div>
+                  )}
+                  {jsonValidation.errors.length > 0 && (
+                    <div className="max-h-24 overflow-y-auto rounded-xl border border-rose-500/35 bg-rose-500/10 p-2.5 text-[11px] text-rose-500 space-y-0.5">
+                      {jsonValidation.errors.slice(0, 5).map((err, i) => (
+                        <div key={i}>{err}</div>
+                      ))}
+                      {jsonValidation.errors.length > 5 && (
+                        <div>+{jsonValidation.errors.length - 5} more issues</div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  disabled={!jsonValidation || jsonValidation.items.length === 0}
+                  onClick={handleImportValidatedJson}
+                  className="btn-primary inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-xs font-semibold disabled:opacity-45"
+                >
+                  <FileJson className="h-3.5 w-3.5" />
+                  Import {jsonValidation?.items.length ? jsonValidation.items.length : ''}{' '}
+                  {jsonKind === 'mcq' ? 'MCQs' : jsonKind === 'frq' ? 'FRQs' : 'Cards'}
+                </button>
               </div>
             </div>
-
-            <div className="flex flex-wrap items-center gap-4 text-xs text-[var(--text-secondary)]">
-              <label className="inline-flex items-center gap-2">
-                <input
-                  type="radio"
-                  name="bank-imp-strat"
-                  checked={importStrategy === 'skip'}
-                  onChange={() => setImportStrategy('skip')}
-                  className="accent-[var(--stripe-accent)]"
-                />
-                Skip duplicate IDs
-              </label>
-              <label className="inline-flex items-center gap-2">
-                <input
-                  type="radio"
-                  name="bank-imp-strat"
-                  checked={importStrategy === 'update'}
-                  onChange={() => setImportStrategy('update')}
-                  className="accent-[var(--stripe-accent)]"
-                />
-                Update content (keep progress)
-              </label>
-              <label className="inline-flex items-center gap-2">
-                <input
-                  type="radio"
-                  name="bank-imp-strat"
-                  checked={importStrategy === 'replace'}
-                  onChange={() => setImportStrategy('replace')}
-                  className="accent-[var(--stripe-accent)]"
-                />
-                Replace entire {addKind === 'mcq' ? 'MCQ' : addKind === 'frq' ? 'Free Response' : 'cards'} bank
-              </label>
-            </div>
-
-            <textarea
-              rows={9}
-              value={importText}
-              onChange={(e) => setImportText(e.target.value)}
-              placeholder={
-                addKind === 'mcq'
-                  ? JSON.stringify(QUESTION_AUTHORING_SCHEMA, null, 2)
-                  : addKind === 'cards'
-                  ? JSON.stringify(FLASHCARD_AUTHORING_SCHEMA, null, 2)
-                  : JSON.stringify(
-                      {
-                        frqPrompts: [
-                          {
-                            id: 'frq-ch1-example',
-                            chapter: 'Chapter 1',
-                            topic: 'Topic Name',
-                            conceptId: 'chapter-1:topic-name',
-                            prompt: 'Explain how X drives Y and what happens if X is inhibited.',
-                            rubricClaims: [
-                              { id: 'c1', label: 'Identifies role of X.', weight: 1 },
-                              { id: 'c2', label: 'Connects X to Y causally.', weight: 1 },
-                            ],
-                            sampleAnswer: 'Concise model answer.',
-                          },
-                        ],
-                      },
-                      null,
-                      2
-                    )
-              }
-              className="glass-input w-full p-3 font-mono text-xs"
-            />
-
-            {importDuplicates.length > 0 && importErrors.length === 0 && (
-              <div className="rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] p-3 text-xs text-[var(--accent-text)]">
-                Detected {importDuplicates.length} duplicate ID(s):{' '}
-                {importDuplicates.slice(0, 6).join(', ')}
-              </div>
-            )}
-
-            {importErrors.length > 0 && (
-              <div className="max-h-40 space-y-1 overflow-y-auto rounded-lg border border-[var(--state-due)]/35 bg-[var(--state-due-soft)] p-3 text-xs text-[var(--state-due)]">
-                {importErrors.map((err, i) => (
-                  <div key={i}>• {err}</div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+          )}
+        </div>
       </Modal>
 
       {/* Add / Edit MCQ Modal */}
@@ -2363,32 +2118,6 @@ export function LibraryView() {
       />
 
       <ConfirmDialog
-        open={Boolean(pendingReplaceMcqs)}
-        title="Replace entire MCQ bank"
-        message={`Replace all ${activeWorkspace.questions.length} existing questions with ${pendingReplaceMcqs?.length || 0} imported question(s)? This cannot be undone.`}
-        confirmLabel="Replace bank"
-        destructive
-        onConfirm={() => {
-          if (pendingReplaceMcqs) commitQuestionImport(pendingReplaceMcqs, 'replace');
-          setPendingReplaceMcqs(null);
-        }}
-        onCancel={() => setPendingReplaceMcqs(null)}
-      />
-
-      <ConfirmDialog
-        open={Boolean(pendingReplaceFrqs)}
-        title="Replace entire FRQ bank"
-        message={`Replace all ${allFrqs.length} existing FRQ prompts with ${pendingReplaceFrqs?.length || 0} imported prompt(s)? This cannot be undone.`}
-        confirmLabel="Replace FRQs"
-        destructive
-        onConfirm={() => {
-          if (pendingReplaceFrqs) commitFrqImport(pendingReplaceFrqs, 'replace');
-          setPendingReplaceFrqs(null);
-        }}
-        onCancel={() => setPendingReplaceFrqs(null)}
-      />
-
-      <ConfirmDialog
         open={bulkDeleteOpen}
         title="Delete selected questions"
         message={`Delete ${selectedIds.size} selected question(s) and their review history?`}
@@ -2488,17 +2217,10 @@ export function LibraryView() {
         onCancel={() => setCardDeleteTarget(null)}
       />
 
-      <ConfirmDialog
-        open={Boolean(pendingReplaceCards)}
-        title="Replace all key-point cards"
-        message={`Replace all ${allCards.length} existing cards with ${pendingReplaceCards?.length || 0} imported card(s)? This cannot be undone.`}
-        confirmLabel="Replace cards"
-        destructive
-        onConfirm={() => {
-          if (pendingReplaceCards) commitCardImport(pendingReplaceCards, 'replace');
-          setPendingReplaceCards(null);
-        }}
-        onCancel={() => setPendingReplaceCards(null)}
+      <ExportWorkspaceModal
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        workspace={activeWorkspace}
       />
     </div>
   );

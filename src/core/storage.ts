@@ -134,10 +134,10 @@ export async function loadGuestData(): Promise<{
     // Ignore parse error and create starter
   }
 
-  const starter = createStarterWorkspace();
+  const blank = createBlankWorkspace('My Workspace');
   return {
-    workspaces: [starter],
-    activeWorkspaceId: starter.id,
+    workspaces: [blank],
+    activeWorkspaceId: blank.id,
     storageEngine: typeof indexedDB !== 'undefined' ? 'indexeddb' : 'localstorage',
   };
 }
@@ -302,6 +302,10 @@ export function setAuthToken(token: string | null): void {
   memoryToken = token;
 }
 
+export function getAuthToken(): string | null {
+  return memoryToken;
+}
+
 async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     'X-Requested-With': 'Osmosis',
@@ -418,8 +422,11 @@ export const api = {
     title: string;
     description: string;
     includeFigureCrops?: boolean;
+    includeProgress?: boolean;
     questions: Workspace['questions'];
     cards: Workspace['cards'];
+    frqPrompts?: Workspace['frqPrompts'];
+    workspaceMeta?: import('./types').SharedWorkspaceMeta;
   }) =>
     apiFetch<{ share: ShareLinkInfo }>('/api/v1/shares', {
       method: 'POST',
@@ -545,6 +552,10 @@ export const api = {
     payload: {
       entries: import('./types').ManualTocEntry[];
       pageOffset: number;
+      pagesPerSheet?: 1 | 2;
+      anchorPdfPage?: number | null;
+      anchorPrintedPage?: number | null;
+      anchorSide?: 'left' | 'right';
       mcqDensity?: number;
     }
   ) =>
@@ -553,6 +564,10 @@ export const api = {
       tocSource: string;
       tocConfirmed?: boolean;
       pageOffset: number;
+      pagesPerSheet?: 1 | 2;
+      anchorPdfPage?: number | null;
+      anchorPrintedPage?: number | null;
+      anchorSide?: 'left' | 'right';
       offsetVerification?: import('./types').OffsetVerificationSummary;
       chapters: Array<{
         index: number;
@@ -607,8 +622,9 @@ export const api = {
     documentId: string;
     mcqDensity?: number;
     generationConfig?: import('./types').GenerationConfig;
-    bypassPhrase: string;
+    bypassPhrase?: string;
     useTrial?: boolean;
+    useFreeCredits?: boolean;
     onlyChapter1?: boolean;
   }) =>
     apiFetch<{
@@ -700,6 +716,53 @@ export const api = {
     }>(`/api/v1/questions/${encodeURIComponent(questionId)}/ai-explain`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+  getRewardStatus: () =>
+    apiFetch<import('./rewards').RewardStatus>('/api/v1/rewards/status'),
+  rollReward: (payload: {
+    trigger: 'perfect_run' | 'chapter_complete';
+    claimKey: string;
+    scorePct?: number;
+    questionCount?: number;
+    totalItems?: number;
+  }) =>
+    apiFetch<{
+      alreadyClaimed: boolean;
+      prize: import('./rewards').RewardPrize;
+      status: import('./rewards').RewardStatus;
+    }>('/api/v1/rewards/roll', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  listLibrarySets: () =>
+    apiFetch<{ sets: import('./rewards').SharedLibrarySetSummary[] }>('/api/v1/library'),
+  claimLibrarySet: (id: string, useFreeUnlock = false) =>
+    apiFetch<{
+      paymentMethod: 'free' | 'free_token' | 'credits';
+      snapshot: import('./types').SharedBankSnapshot;
+      rewardStatus: import('./rewards').RewardStatus | null;
+    }>(`/api/v1/library/${encodeURIComponent(id)}/claim`, {
+      method: 'POST',
+      body: JSON.stringify({ useFreeUnlock }),
+    }),
+  publishLibrarySet: (payload: {
+    title: string;
+    description: string;
+    subject: string;
+    creditPrice: number;
+    questions: unknown[];
+    cards: unknown[];
+    frqPrompts: unknown[];
+    settings?: unknown;
+    topicMeta?: unknown;
+  }) =>
+    apiFetch<{ set: import('./rewards').SharedLibrarySetSummary }>('/api/v1/library', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteLibrarySet: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/v1/library/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
     }),
 };
 

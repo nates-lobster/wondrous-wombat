@@ -281,7 +281,11 @@ export function validateCardImport(
       return;
     }
     const c = entry as Record<string, unknown>;
-    const point = String(c.point ?? c.keyPoint ?? c.content ?? '').trim();
+    const bullets = Array.isArray(c.bullets)
+      ? c.bullets.map((b) => String(b ?? '').trim()).filter(Boolean).slice(0, 8)
+      : undefined;
+    const rawPoint = String(c.point ?? c.keyPoint ?? c.content ?? '').trim();
+    const point = rawPoint || (bullets && bullets.length > 0 ? bullets.join(' · ') : '');
     if (!point) {
       errors.push(`${label}: requires non-empty "point" (or alias "keyPoint" / "content").`);
       return;
@@ -299,6 +303,8 @@ export function validateCardImport(
       chapter: String(c.chapter ?? 'Unsorted').trim() || 'Unsorted',
       topic: String(c.topic ?? 'General').trim() || 'General',
       point,
+      cardKind: c.cardKind === 'gist' ? 'gist' : 'keypoint',
+      ...(bullets && bullets.length > 0 ? { bullets } : {}),
       reviewedAt: null,
       updatedAt: ts,
     });

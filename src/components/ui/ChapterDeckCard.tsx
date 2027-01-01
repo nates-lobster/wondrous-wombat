@@ -1,4 +1,5 @@
-import React, { useId } from 'react';
+import React, { useId, useRef } from 'react';
+import { hapticHold } from '../../core/haptics';
 
 export interface RingSegment {
   key: string;
@@ -578,6 +579,7 @@ interface ChapterDeckCardProps {
   dimmed?: boolean;
   selected?: boolean;
   onClick: () => void;
+  onEditChapter?: () => void;
   ariaLabel?: string;
   className?: string;
 }
@@ -597,15 +599,72 @@ export function ChapterDeckCard({
   dimmed = false,
   selected = false,
   onClick,
+  onEditChapter,
   ariaLabel,
   className = '',
 }: ChapterDeckCardProps) {
+  const holdTimerRef = useRef<number | null>(null);
+  const startPosRef = useRef<{ x: number; y: number } | null>(null);
+  const longPressedRef = useRef(false);
+
+  const clearHold = () => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    startPosRef.current = null;
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!onEditChapter) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    longPressedRef.current = false;
+    clearHold();
+    startPosRef.current = { x: e.clientX, y: e.clientY };
+    holdTimerRef.current = window.setTimeout(() => {
+      longPressedRef.current = true;
+      hapticHold();
+      onEditChapter();
+    }, 480);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!startPosRef.current) return;
+    const dx = Math.abs(e.clientX - startPosRef.current.x);
+    const dy = Math.abs(e.clientY - startPosRef.current.y);
+    if (dx > 10 || dy > 10) {
+      clearHold();
+    }
+  };
+
+  const handleClick = () => {
+    if (longPressedRef.current) {
+      longPressedRef.current = false;
+      return;
+    }
+    onClick();
+  };
+
+  const handleContextMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (!onEditChapter) return;
+    e.preventDefault();
+    clearHold();
+    onEditChapter();
+  };
+
   return (
     <button
       type="button"
-      onClick={onClick}
+      onClick={handleClick}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={clearHold}
+      onPointerLeave={clearHold}
+      onPointerCancel={clearHold}
+      onContextMenu={handleContextMenu}
       aria-pressed={selected}
       aria-label={ariaLabel || `Open ${title} (${percent}% ${ringLabel})`}
+      title={onEditChapter ? 'Tap to open · Right-click or hold to edit' : undefined}
       className={`group relative block w-full pt-2 pr-2 pb-2 text-center outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-canvas)] rounded-2xl ${
         dimmed ? 'opacity-60 hover:opacity-85 transition-opacity' : ''
       } ${className}`}

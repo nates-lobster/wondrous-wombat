@@ -907,15 +907,42 @@ export function buildChapterSpansFromStarts(
   return spans;
 }
 
+export interface PdfSheetLayoutOptions {
+  pagesPerSheet?: 1 | 2;
+  anchorPdfPage?: number | null;
+  anchorPrintedPage?: number | null;
+  anchorSide?: 'left' | 'right';
+}
+
+export function computePdfSheetFromBookPage(
+  printedPage: number,
+  pageOffset: number,
+  layout?: PdfSheetLayoutOptions
+): number {
+  const pagesPerSheet = layout?.pagesPerSheet === 2 ? 2 : 1;
+  if (
+    pagesPerSheet === 2 &&
+    Number.isFinite(Number(layout?.anchorPdfPage)) &&
+    Number.isFinite(Number(layout?.anchorPrintedPage))
+  ) {
+    const anchorSheet = Math.floor(Number(layout!.anchorPdfPage));
+    const anchorBook = Math.floor(Number(layout!.anchorPrintedPage));
+    const leftBookOnAnchor = layout?.anchorSide === 'right' ? anchorBook - 1 : anchorBook;
+    return anchorSheet + Math.floor((printedPage - leftBookOnAnchor) / 2);
+  }
+  const offset = Number.isFinite(Number(pageOffset)) ? Math.floor(Number(pageOffset)) : 0;
+  return printedPage + offset;
+}
+
 /**
  * Converts confirmed/editable chapter rows into deterministic 1-indexed PDF chapter spans.
- * Respects `included` checkboxes and computes `endPage` from the next included ordered chapter
- * (or explicit end page / document end).
+ * Supports both standard 1-up PDFs and 2-up spreads (2 printed book pages per PDF sheet).
  */
 export function buildConfirmedChapterSpans(
   entries: ManualTocEntry[],
   pageOffset: number,
-  pageCount: number
+  pageCount: number,
+  layout?: PdfSheetLayoutOptions
 ): ParsedChapterSpan[] {
   const offset = Number.isFinite(Number(pageOffset)) ? Math.floor(Number(pageOffset)) : 0;
   const converted: ChapterStartInput[] = [];
@@ -935,10 +962,10 @@ export function buildConfirmedChapterSpans(
       const tocStart = Math.floor(Number(raw.tocStart));
       if (!Number.isFinite(tocStart)) continue;
       printedPage = tocStart;
-      pdfStart = tocStart + offset;
+      pdfStart = computePdfSheetFromBookPage(tocStart, offset, layout);
       if (pdfStart < 1 || pdfStart > pageCount) {
         throw new Error(
-          `Chapter "${chLabelRaw || '?'}" start page ${tocStart} (PDF page ${pdfStart}) is outside 1–${pageCount}. Adjust the PDF page offset or start page.`
+          `Chapter "${chLabelRaw || '?'}" start page ${tocStart} (PDF page ${pdfStart}) is outside 1–${pageCount}. Adjust the PDF page sync or start page.`
         );
       }
     } else if (hasDirectStart) {
@@ -967,7 +994,7 @@ export function buildConfirmedChapterSpans(
           `Chapter "${chLabelRaw || '?'}" end page (${tocEnd}) cannot be before start page (${printedPage}).`
         );
       }
-      pdfEnd = Math.min(pageCount, tocEnd + offset);
+      pdfEnd = Math.min(pageCount, computePdfSheetFromBookPage(tocEnd, offset, layout));
       if (pdfEnd < pdfStart) {
         throw new Error(`Chapter "${chLabelRaw || '?'}" computed end page cannot be before start page.`);
       }

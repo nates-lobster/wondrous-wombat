@@ -56,6 +56,7 @@ import { useToast } from './ui/ToastProvider';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { ReviewConfigGuideModal } from './ReviewConfigGuideModal';
 import { ColorSwatchRow, StudyModeChecklist } from './ui/WorkspaceFormModal';
+import { ExportWorkspaceModal } from './ui/ExportWorkspaceModal';
 import { LiquidSegmented, LiquidSlider, LiquidSwitch } from './ui/LiquidControls';
 
 export function SettingsView() {
@@ -153,24 +154,13 @@ export function SettingsView() {
 
   const [revokeTarget, setRevokeTarget] = useState<string | null>(null);
   const [pendingBackup, setPendingBackup] = useState<Workspace | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
 
   const settings = activeWorkspace.settings;
   const effectiveConfig = resolveEffectiveConfig(settings);
 
-  const downloadJson = (data: unknown, filename: string) => {
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
   const handleExportBackup = () => {
-    const slug = activeWorkspace.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    downloadJson({ schemaVersion: 2, workspace: activeWorkspace }, `osmosis-backup-${slug}.json`);
-    pushToast('Workspace backup exported', 'success');
+    setExportOpen(true);
   };
 
   const handleImportBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1237,6 +1227,11 @@ export function SettingsView() {
           updateWorkspaceSettings(patch);
           pushToast('Review settings updated from guided setup', 'success');
         }}
+      />
+      <ExportWorkspaceModal
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        workspace={activeWorkspace}
       />
     </div>
   );

@@ -1,861 +1,456 @@
-import React, { useMemo, useState } from 'react';
-import { LiquidSegmented, LiquidSwitch } from './ui/LiquidControls';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Check,
+  BookOpen,
   Coins,
-  Copy,
+  Download,
+  Gift,
   Globe,
-  Link2,
-  Lock,
   Plus,
   Search,
-  Server,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import { useOsmosis } from '../context/OsmosisContext';
-import { useToast } from './ui/ToastProvider';
+import { api } from '../core/storage';
+import type { RewardStatus, SharedLibrarySetSummary } from '../core/rewards';
+import { Modal } from './ui/Modal';
 import { ConfirmDialog } from './ui/ConfirmDialog';
-
-type LibraryTab = 'publish' | 'drafts' | 'browse';
-type VisibilityMode = 'public_draft' | 'private';
-type PricingMode = 'free' | 'tokens';
-
-interface SharedLibraryDraft {
-  id: string;
-  workspaceId: string;
-  workspaceName: string;
-  title: string;
-  description: string;
-  visibility: VisibilityMode;
-  includeMcqs: boolean;
-  includeCards: boolean;
-  includeFrqs: boolean;
-  includeFigures: boolean;
-  includedChapters: string[];
-  heldBackChapters: string[];
-  mcqCount: number;
-  cardCount: number;
-  frqCount: number;
-  pricingMode: PricingMode;
-  tokenPrice: number;
-  creationCostCredits: number;
-  paybackMultiplier: 1.5 | 2;
-  postPaybackCreatorPct: number;
-  createdAt: string;
-  updatedAt: string;
-}
-
-const STORAGE_KEY = 'osmosis-shared-library-drafts-v1';
-
-function readDrafts(): SharedLibraryDraft[] {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as SharedLibraryDraft[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeDrafts(drafts: SharedLibraryDraft[]): void {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(drafts));
-  } catch {
-    // ignore storage quota errors
-  }
-}
+import { useToast } from './ui/ToastProvider';
 
 export function CommunityLibraryView() {
-  const { activeWorkspace, openShareModal, user, shares } = useOsmosis();
+  const { user, activeWorkspace, cloneSharedWorkspace, openAuthModal } = useOsmosis();
   const { pushToast } = useToast();
 
-  const [tab, setTab] = useState<LibraryTab>('publish');
-  const [drafts, setDrafts] = useState<SharedLibraryDraft[]>(() => readDrafts());
-  const [browseQuery, setBrowseQuery] = useState('');
-  const [deleteTarget, setDeleteTarget] = useState<SharedLibraryDraft | null>(null);
+  const [sets, setSets] = useState<SharedLibrarySetSummary[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const [selectedSubject, setSelectedSubject] = useState('All');
+  const [claimingId, setClaimingId] = useState<string | null>(null);
+  const [rewardStatus, setRewardStatus] = useState<RewardStatus | null>(null);
 
-  // Publish form state (scoped to active workspace)
-  const allChapters = useMemo(() => {
-    const set = new Set<string>();
-    for (const q of activeWorkspace.questions) set.add(q.chapter || 'Unsorted');
-    for (const c of activeWorkspace.cards) set.add(c.chapter || 'Unsorted');
-    for (const f of activeWorkspace.frqPrompts || []) set.add(f.chapter || 'Unsorted');
-    return Array.from(set).sort();
-  }, [activeWorkspace]);
+  // Admin-only publishing modal state
+  const [publishOpen, setPublishOpen] = useState(false);
+  const [publishTitle, setPublishTitle] = useState('');
+  const [publishDesc, setPublishDesc] = useState('');
+  const [publishSubject, setPublishSubject] = useState('General');
+  const [publishPrice, setPublishPrice] = useState(0);
+  const [publishBusy, setPublishBusy] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<SharedLibrarySetSummary | null>(null);
 
-  const [title, setTitle] = useState(activeWorkspace.name);
-  const [description, setDescription] = useState('');
-  const [visibility, setVisibility] = useState<VisibilityMode>('public_draft');
-  const [includeMcqs, setIncludeMcqs] = useState(true);
-  const [includeCards, setIncludeCards] = useState(true);
-  const [includeFrqs, setIncludeFrqs] = useState(true);
-  const [includeFigures, setIncludeFigures] = useState(false);
-  const [selectedChapters, setSelectedChapters] = useState<Set<string>>(() => new Set(allChapters));
-
-  // Pricing & creator compensation draft model
-  const [pricingMode, setPricingMode] = useState<PricingMode>('tokens');
-  const [creationCostCredits, setCreationCostCredits] = useState<number>(20);
-  const [paybackMultiplier, setPaybackMultiplier] = useState<1.5 | 2>(1.5);
-  const [tokenPrice, setTokenPrice] = useState<number>(10);
-  const [postPaybackCreatorPct, setPostPaybackCreatorPct] = useState<number>(70);
-
-  // Keep default selection synced when workspace chapters change if empty
-  const effectiveSelectedChapters = useMemo(() => {
-    if (selectedChapters.size === 0 && allChapters.length > 0) return new Set<string>();
-    const valid = new Set<string>();
-    for (const ch of allChapters) {
-      if (selectedChapters.has(ch)) valid.add(ch);
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await api.listLibrarySets();
+      setSets(Array.isArray(res.sets) ? res.sets : []);
+    } catch (err) {
+      setError((err as Error).message || 'Could not load the Shared Library.');
+    } finally {
+      setLoading(false);
     }
-    return valid;
-  }, [allChapters, selectedChapters]);
 
-  const chapterStats = useMemo(() => {
-    const map = new Map<string, { mcqs: number; cards: number; frqs: number }>();
-    for (const ch of allChapters) map.set(ch, { mcqs: 0, cards: 0, frqs: 0 });
-    for (const q of activeWorkspace.questions) {
-      const ch = q.chapter || 'Unsorted';
-      const entry = map.get(ch);
-      if (entry) entry.mcqs += 1;
+    if (user) {
+      api
+        .getRewardStatus()
+        .then((s) => setRewardStatus(s))
+        .catch(() => setRewardStatus(null));
+    } else {
+      setRewardStatus(null);
     }
-    for (const c of activeWorkspace.cards) {
-      const ch = c.chapter || 'Unsorted';
-      const entry = map.get(ch);
-      if (entry) entry.cards += 1;
-    }
-    for (const f of activeWorkspace.frqPrompts || []) {
-      const ch = f.chapter || 'Unsorted';
-      const entry = map.get(ch);
-      if (entry) entry.frqs += 1;
-    }
-    return map;
-  }, [allChapters, activeWorkspace]);
+  }, [user]);
 
-  const includedCounts = useMemo(() => {
-    let mcqs = 0;
-    let cards = 0;
-    let frqs = 0;
-    for (const ch of effectiveSelectedChapters) {
-      const s = chapterStats.get(ch);
-      if (!s) continue;
-      if (includeMcqs) mcqs += s.mcqs;
-      if (includeCards) cards += s.cards;
-      if (includeFrqs) frqs += s.frqs;
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const subjects = useMemo(() => {
+    const uniq = new Set<string>();
+    for (const s of sets) {
+      if (s.subject) uniq.add(s.subject);
     }
-    return { mcqs, cards, frqs, total: mcqs + cards + frqs };
-  }, [effectiveSelectedChapters, chapterStats, includeMcqs, includeCards, includeFrqs]);
+    return ['All', ...Array.from(uniq).sort((a, b) => a.localeCompare(b))];
+  }, [sets]);
 
-  // Creator compensation math
-  const economics = useMemo(() => {
-    const safeCost = Math.max(0, creationCostCredits);
-    const safePrice = Math.max(1, tokenPrice);
-    const paybackTarget = Math.round(safeCost * paybackMultiplier);
-    const creatorSharePerUnlock = Math.max(0, Math.round(safePrice * (postPaybackCreatorPct / 100)));
-    const platformSharePerUnlock = Math.max(0, safePrice - creatorSharePerUnlock);
-    // During payback phase, creator receives 90% (10% processing reserve) until 150%-200% target is met
-    const paybackCreatorPerUnlock = Math.max(1, Math.round(safePrice * 0.9));
-    const unlocksToPayback =
-      paybackTarget === 0 ? 0 : Math.ceil(paybackTarget / paybackCreatorPerUnlock);
-    return {
-      paybackTarget,
-      paybackCreatorPerUnlock,
-      creatorSharePerUnlock,
-      platformSharePerUnlock,
-      unlocksToPayback,
-    };
-  }, [creationCostCredits, paybackMultiplier, tokenPrice, postPaybackCreatorPct]);
-
-  const toggleChapter = (ch: string) => {
-    setSelectedChapters((prev) => {
-      const next = new Set(prev);
-      if (next.has(ch)) next.delete(ch);
-      else next.add(ch);
-      return next;
+  const filteredSets = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return sets.filter((s) => {
+      if (selectedSubject !== 'All' && s.subject !== selectedSubject) return false;
+      if (!q) return true;
+      return `${s.title} ${s.description} ${s.subject}`.toLowerCase().includes(q);
     });
-  };
+  }, [sets, query, selectedSubject]);
 
-  const handleSaveDraft = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (includedCounts.total === 0) {
-      pushToast('Select at least one chapter and resource type to share.', 'warning');
+  const handleClaim = async (item: SharedLibrarySetSummary, useFreeUnlock = false) => {
+    if (item.creditPrice > 0 && !user) {
+      openAuthModal('login');
       return;
     }
-    const now = new Date().toISOString();
-    const includedChapters = allChapters.filter((ch) => effectiveSelectedChapters.has(ch));
-    const heldBackChapters = allChapters.filter((ch) => !effectiveSelectedChapters.has(ch));
-    const entry: SharedLibraryDraft = {
-      id: `lib-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
-      workspaceId: activeWorkspace.id,
-      workspaceName: activeWorkspace.name,
-      title: title.trim() || activeWorkspace.name,
-      description: description.trim(),
-      visibility,
-      includeMcqs,
-      includeCards,
-      includeFrqs,
-      includeFigures,
-      includedChapters,
-      heldBackChapters,
-      mcqCount: includedCounts.mcqs,
-      cardCount: includedCounts.cards,
-      frqCount: includedCounts.frqs,
-      pricingMode,
-      tokenPrice: pricingMode === 'tokens' ? Math.max(1, tokenPrice) : 0,
-      creationCostCredits: Math.max(0, creationCostCredits),
-      paybackMultiplier,
-      postPaybackCreatorPct,
-      createdAt: now,
-      updatedAt: now,
-    };
-    const next = [entry, ...drafts];
-    setDrafts(next);
-    writeDrafts(next);
-    setDescription('');
-    setTab('drafts');
-    pushToast(
-      visibility === 'private'
-        ? 'Saved private sharing draft.'
-        : 'Saved public Shared Library draft.',
-      'success'
-    );
+    setClaimingId(item.id);
+    try {
+      const res = await api.claimLibrarySet(item.id, useFreeUnlock);
+      if (res.rewardStatus) setRewardStatus(res.rewardStatus);
+      cloneSharedWorkspace(res.snapshot);
+      if (res.paymentMethod === 'free_token') {
+        pushToast(`Redeemed "${item.title}" using your free set reward.`, 'success');
+      } else if (res.paymentMethod === 'credits') {
+        pushToast(`Unlocked "${item.title}" for ${item.creditPrice} credits.`, 'success');
+      } else {
+        pushToast(`Added "${item.title}" to your workspaces.`, 'success');
+      }
+    } catch (err) {
+      pushToast((err as Error).message || 'Could not add this library set.', 'error');
+    } finally {
+      setClaimingId(null);
+    }
   };
 
-  const handleDeleteDraft = (item: SharedLibraryDraft) => {
-    const next = drafts.filter((d) => d.id !== item.id);
-    setDrafts(next);
-    writeDrafts(next);
-    pushToast('Removed draft listing', 'info');
+  const handlePublish = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user?.isAdmin) return;
+    if (!publishTitle.trim()) return;
+    setPublishBusy(true);
+    try {
+      const res = await api.publishLibrarySet({
+        title: publishTitle.trim(),
+        description: publishDesc.trim(),
+        subject: publishSubject.trim() || 'General',
+        creditPrice: Math.max(0, Math.floor(Number(publishPrice) || 0)),
+        questions: activeWorkspace.questions,
+        cards: activeWorkspace.cards,
+        frqPrompts: activeWorkspace.frqPrompts || [],
+        settings: {
+          enabledModes: activeWorkspace.settings.enabledModes,
+          accentColor: activeWorkspace.settings.accentColor,
+        },
+        topicMeta: activeWorkspace.topicMeta || {},
+      });
+      setSets((prev) => [res.set, ...prev]);
+      setPublishOpen(false);
+      setPublishTitle('');
+      setPublishDesc('');
+      setPublishPrice(0);
+      pushToast(`Published "${res.set.title}" to Shared Library.`, 'success');
+    } catch (err) {
+      pushToast((err as Error).message || 'Could not publish set.', 'error');
+    } finally {
+      setPublishBusy(false);
+    }
   };
 
-  const handleCopySummary = (item: SharedLibraryDraft) => {
-    const lines = [
-      `${item.title} (${item.visibility === 'private' ? 'Private' : 'Public Library Draft'})`,
-      `Resources: ${item.mcqCount} MCQs · ${item.cardCount} Cards · ${item.frqCount} FRQs`,
-      `Chapters included: ${item.includedChapters.join(', ') || 'None'}`,
-      item.heldBackChapters.length > 0 ? `Held back: ${item.heldBackChapters.join(', ')}` : '',
-      item.pricingMode === 'free'
-        ? 'Pricing: Free'
-        : `Pricing draft: ${item.tokenPrice} tokens · ${Math.round(item.paybackMultiplier * 100)}% payback (${Math.round(item.creationCostCredits * item.paybackMultiplier)} tokens) · ${item.postPaybackCreatorPct}/${100 - item.postPaybackCreatorPct} commission after`,
-    ].filter(Boolean);
-    void navigator.clipboard.writeText(lines.join('\n')).catch(() => {});
-    pushToast('Draft summary copied', 'success');
+  const handleDelete = async () => {
+    if (!deleteTarget || !user?.isAdmin) return;
+    try {
+      await api.deleteLibrarySet(deleteTarget.id);
+      setSets((prev) => prev.filter((s) => s.id !== deleteTarget.id));
+      pushToast(`Removed "${deleteTarget.title}" from Shared Library.`, 'info');
+    } catch (err) {
+      pushToast((err as Error).message || 'Could not remove set.', 'error');
+    } finally {
+      setDeleteTarget(null);
+    }
   };
 
-  const publicDrafts = useMemo(() => {
-    const q = browseQuery.trim().toLowerCase();
-    return drafts.filter((d) => {
-      if (d.visibility !== 'public_draft') return false;
-      if (!q) return true;
-      return (
-        d.title.toLowerCase().includes(q) ||
-        d.description.toLowerCase().includes(q) ||
-        d.includedChapters.some((ch) => ch.toLowerCase().includes(q))
-      );
-    });
-  }, [drafts, browseQuery]);
+  const freeUnlocks = rewardStatus?.freeLibraryUnlocks || 0;
 
   return (
-    <div className="animate-osmosis-in mx-auto max-w-5xl space-y-6 p-4 sm:p-6 lg:p-8">
+    <div className="mx-auto max-w-5xl space-y-6 p-4 sm:p-6 lg:p-8">
       {/* Header */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="font-display text-xl font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-              Shared Library
-            </h2>
-            <span className="tag-rect text-[var(--state-learning)] border-[var(--state-learning)]/45 bg-[var(--state-learning-soft)]">
-              Draft
-            </span>
-          </div>
-          <p className="max-w-2xl text-xs leading-relaxed text-[var(--text-muted)]">
-            Package workspaces selectively—choosing which chapters, MCQs, key-point cards, and FRQs to share or hold back—either as a private link or as a draft listing for the future public marketplace.
+          <h1 className="font-display text-2xl font-semibold tracking-[-0.025em] text-[var(--text-primary)] sm:text-3xl">
+            Shared Library
+          </h1>
+          <p className="text-sm text-[var(--text-secondary)]">
+            Curated study sets ready to add straight to your workspaces.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={openShareModal}
-          className="btn-glass inline-flex items-center gap-2 self-start px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] whitespace-nowrap"
-        >
-          <Link2 className="h-3.5 w-3.5 text-[var(--accent-text)]" />
-          Quick private link
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {freeUnlocks > 0 && (
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/50 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-300 tabular-nums">
+              <Gift className="h-3.5 w-3.5" />
+              {freeUnlocks} free set{freeUnlocks === 1 ? '' : 's'}
+            </div>
+          )}
+          {rewardStatus && rewardStatus.streakFreezes > 0 && (
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/40 bg-sky-500/12 px-3 py-1.5 text-xs font-medium text-sky-300 tabular-nums">
+              <ShieldCheck className="h-3.5 w-3.5" />
+              {rewardStatus.streakFreezes} freeze{rewardStatus.streakFreezes === 1 ? '' : 's'}
+            </div>
+          )}
+          {user?.isAdmin && (
+            <button
+              type="button"
+              onClick={() => {
+                setPublishTitle(activeWorkspace.name);
+                setPublishDesc('');
+                setPublishSubject('General');
+                setPublishPrice(0);
+                setPublishOpen(true);
+              }}
+              className="btn-primary inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Publish set
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Tabs */}
-      <LiquidSegmented<LibraryTab>
-        ariaLabel="Community library sections"
-        size="md"
-        tone="accent"
-        value={tab}
-        onChange={setTab}
-        className="w-full sm:w-auto"
-        fullWidth={false}
-        options={[
-          { value: 'publish', label: 'Prepare & share' },
-          { value: 'drafts', label: `My drafts (${drafts.length})` },
-          { value: 'browse', label: 'Browse library' },
-        ]}
-      />
+      {/* Search & Subject Filter */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+        <div className="relative flex-1">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search curated sets..."
+            className="glass-input w-full rounded-full py-2.5 pl-10 pr-4 text-sm"
+          />
+        </div>
+        {subjects.length > 2 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
+            {subjects.map((subj) => {
+              const active = selectedSubject === subj;
+              return (
+                <button
+                  key={subj}
+                  type="button"
+                  onClick={() => setSelectedSubject(subj)}
+                  className={`rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                    active
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] border border-[var(--accent-border)]'
+                      : 'btn-glass text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {subj}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
-      {/* TAB 1: PREPARE & SHARE */}
-      {tab === 'publish' && (
-        <form onSubmit={handleSaveDraft} className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <div className="space-y-5 lg:col-span-7">
-            {/* Listing info & visibility */}
-            <section className="glass-panel p-5 space-y-4">
-              <div className="space-y-1">
-                <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                  Listing details
-                </h3>
-                <p className="text-[11px] text-[var(--text-muted)]">
-                  Source workspace: <span className="font-medium text-[var(--text-secondary)]">{activeWorkspace.name}</span>. Your personal progress, history, and email are never included.
-                </p>
-              </div>
+      {/* Catalog Grid */}
+      {loading ? (
+        <div className="glass-panel rounded-2xl p-10 text-center text-sm text-[var(--text-muted)]">
+          Loading Shared Library...
+        </div>
+      ) : error ? (
+        <div className="glass-panel rounded-2xl p-8 text-center space-y-3">
+          <p className="text-sm text-[var(--state-due)]">{error}</p>
+          <button
+            type="button"
+            onClick={() => void loadData()}
+            className="btn-glass rounded-full px-4 py-2 text-xs font-medium"
+          >
+            Try again
+          </button>
+        </div>
+      ) : filteredSets.length === 0 ? (
+        <div className="glass-panel rounded-2xl p-12 text-center space-y-2">
+          <Globe className="mx-auto h-7 w-7 text-[var(--accent-text)] opacity-80" />
+          <h2 className="font-display text-lg font-semibold text-[var(--text-primary)]">
+            {sets.length === 0 ? 'Library is warming up' : 'No matching sets'}
+          </h2>
+          <p className="mx-auto max-w-sm text-sm text-[var(--text-muted)]">
+            {sets.length === 0
+              ? user?.isAdmin
+                ? 'Publish your active workspace above to share it with learners.'
+                : 'Curated study packs will appear here as soon as they are released.'
+              : 'Try a different search term or subject.'}
+          </p>
+        </div>
+      ) : (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {filteredSets.map((item) => {
+            const isFree = item.creditPrice <= 0;
+            const busy = claimingId === item.id;
+            const counts: string[] = [];
+            if (item.questionCount > 0) counts.push(`${item.questionCount} Q`);
+            if (item.cardCount > 0) counts.push(`${item.cardCount} cards`);
+            if (item.frqCount > 0) counts.push(`${item.frqCount} FRQ`);
+            if (item.chapterCount > 0) counts.push(`${item.chapterCount} ch`);
 
-              <LiquidSegmented<'public_draft' | 'private'>
-                ariaLabel="Listing visibility"
-                fullWidth
-                size="md"
-                tone="accent"
-                value={visibility}
-                onChange={setVisibility}
-                options={[
-                  {
-                    value: 'public_draft',
-                    label: (
-                      <span className="inline-flex items-center gap-1.5">
-                        <Globe className="h-3.5 w-3.5" />
-                        Public Library (draft)
+            return (
+              <div
+                key={item.id}
+                className="glass-panel flex flex-col justify-between gap-4 rounded-2xl p-5"
+              >
+                <div className="space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="text-[11px] font-medium text-[var(--accent-text)]">
+                      {item.subject}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`inline-flex items-center gap-1 font-mono text-[11px] font-semibold tabular-nums ${
+                          isFree ? 'text-[var(--state-mastered)]' : 'text-amber-300'
+                        }`}
+                      >
+                        {isFree ? (
+                          'Free'
+                        ) : (
+                          <>
+                            <Coins className="h-3 w-3" />
+                            {item.creditPrice}
+                          </>
+                        )}
                       </span>
-                    ),
-                  },
-                  {
-                    value: 'private',
-                    label: (
-                      <span className="inline-flex items-center gap-1.5">
-                        <Lock className="h-3.5 w-3.5" />
-                        Private share
-                      </span>
-                    ),
-                  },
-                ]}
-              />
-
-              <label className="block text-xs font-medium text-[var(--text-secondary)]">
-                Title
-                <input
-                  type="text"
-                  required
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  maxLength={100}
-                  className="glass-input mt-1 w-full px-3 py-2 text-sm"
-                />
-              </label>
-
-              <label className="block text-xs font-medium text-[var(--text-secondary)]">
-                Description
-                <textarea
-                  rows={2}
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  maxLength={320}
-                  placeholder="What course, textbook, or exam does this cover?"
-                  className="glass-input mt-1 w-full resize-none px-3 py-2 text-xs leading-relaxed"
-                />
-              </label>
-            </section>
-
-            {/* Selective resource & chapter picker */}
-            <section className="glass-panel p-5 space-y-4">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                    Choose what to share
-                  </h3>
-                  <p className="text-[11px] text-[var(--text-muted)]">
-                    Uncheck any resource types or chapters you want to hold back privately.
-                  </p>
-                </div>
-                <span className="font-mono text-[11px] tabular-nums text-[var(--accent-text)]">
-                  {includedCounts.mcqs} Q · {includedCounts.cards} cards · {includedCounts.frqs} FRQ
-                </span>
-              </div>
-
-              {/* Resource type switches */}
-              <div className="divide-y divide-[var(--border-hairline)] border border-[var(--border-base)] bg-[var(--bg-canvas)]/35">
-                {[
-                  {
-                    label: 'Multiple-choice questions',
-                    count: activeWorkspace.questions.length,
-                    value: includeMcqs,
-                    set: setIncludeMcqs,
-                  },
-                  {
-                    label: 'Key-point cards',
-                    count: activeWorkspace.cards.length,
-                    value: includeCards,
-                    set: setIncludeCards,
-                  },
-                  {
-                    label: 'FRQ prompts & rubrics',
-                    count: (activeWorkspace.frqPrompts || []).length,
-                    value: includeFrqs,
-                    set: setIncludeFrqs,
-                  },
-                  {
-                    label: 'Diagram / figure crops',
-                    count: null,
-                    value: includeFigures,
-                    set: setIncludeFigures,
-                  },
-                ].map((r) => (
-                  <div
-                    key={r.label}
-                    className="flex items-center justify-between gap-3 px-3.5 py-2.5"
-                  >
-                    <div className="text-xs text-[var(--text-primary)]">
-                      {r.label}
-                      {r.count !== null && (
-                        <span className="ml-2 font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
-                          ({r.count})
-                        </span>
+                      {user?.isAdmin && (
+                        <button
+                          type="button"
+                          aria-label={`Delete ${item.title}`}
+                          onClick={() => setDeleteTarget(item)}
+                          className="rounded-full p-1 text-[var(--text-muted)] hover:bg-red-500/15 hover:text-[var(--state-due)]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
                       )}
                     </div>
-                    <div className="inline-flex items-center gap-2.5 shrink-0">
-                      <span className="text-[11px] text-[var(--text-muted)]">
-                        {r.value ? 'Include' : 'Hold back'}
-                      </span>
-                      <LiquidSwitch
-                        checked={r.value}
-                        onChange={r.set}
-                        ariaLabel={r.label}
-                        size="sm"
-                      />
-                    </div>
                   </div>
-                ))}
-              </div>
-
-              {/* Chapter checkboxes */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-[var(--text-secondary)]">
-                    Chapters ({effectiveSelectedChapters.size} / {allChapters.length})
-                  </span>
-                  <div className="flex items-center gap-2 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedChapters(new Set(allChapters))}
-                      className="text-[var(--accent-text)] hover:underline"
-                    >
-                      Select all
-                    </button>
-                    <span className="text-[var(--text-muted)]">·</span>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedChapters(new Set())}
-                      className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                    >
-                      None
-                    </button>
-                  </div>
-                </div>
-
-                {allChapters.length === 0 ? (
-                  <p className="border border-dashed border-[var(--border-base)] p-4 text-center text-xs text-[var(--text-muted)]">
-                    This workspace is empty. Add questions, cards, or FRQs first.
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                    {allChapters.map((ch) => {
-                      const checked = effectiveSelectedChapters.has(ch);
-                      const stats = chapterStats.get(ch) || { mcqs: 0, cards: 0, frqs: 0 };
-                      return (
-                        <button
-                          key={ch}
-                          type="button"
-                          onClick={() => toggleChapter(ch)}
-                          className={`flex items-center justify-between gap-2 border px-3 py-2 text-left text-xs transition-colors ${
-                            checked
-                              ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]'
-                              : 'border-[var(--border-base)] bg-[var(--bg-canvas)]/45 hover:bg-[var(--bg-subtle)]'
-                          }`}
-                        >
-                          <span className="flex min-w-0 items-center gap-2">
-                            <span
-                              className={`flex h-4 w-4 shrink-0 items-center justify-center border ${
-                                checked
-                                  ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--cta-fg)]'
-                                  : 'border-[var(--border-strong)] bg-[var(--bg-surface)]'
-                              }`}
-                            >
-                              {checked && <Check className="h-3 w-3" />}
-                            </span>
-                            <span className="truncate font-medium text-[var(--text-primary)]">
-                              {ch}
-                            </span>
-                          </span>
-                          <span className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
-                            {stats.mcqs}Q·{stats.cards}C·{stats.frqs}F
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </section>
-          </div>
-
-          {/* Right column: Token compensation draft model & save */}
-          <div className="space-y-5 lg:col-span-5">
-            <section className="glass-panel p-5 space-y-4">
-              <div className="flex items-start gap-2.5">
-                <Coins className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent-text)]" />
-                <div>
-                  <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                    Creator compensation (draft)
+                  <h3 className="font-display text-base font-semibold leading-snug text-[var(--text-primary)]">
+                    {item.title}
                   </h3>
-                  <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-muted)]">
-                    Model how creators recoup credits spent building decks before switching to an ongoing commission split. No real tokens are charged in this draft.
-                  </p>
-                </div>
-              </div>
-
-              <LiquidSegmented<'free' | 'tokens'>
-                ariaLabel="Pricing mode"
-                fullWidth
-                size="md"
-                tone="accent"
-                value={pricingMode}
-                onChange={setPricingMode}
-                options={[
-                  { value: 'free', label: 'Free to scholars' },
-                  { value: 'tokens', label: 'Token-priced' },
-                ]}
-              />
-
-              {pricingMode === 'tokens' ? (
-                <div className="space-y-3.5 text-xs">
-                  <div className="grid grid-cols-2 gap-3">
-                    <label className="block text-[var(--text-secondary)]">
-                      Credits spent creating
-                      <input
-                        type="number"
-                        min={0}
-                        max={10000}
-                        value={creationCostCredits}
-                        onChange={(e) => setCreationCostCredits(Math.max(0, Number(e.target.value) || 0))}
-                        className="glass-input mt-1 w-full px-2.5 py-1.5 font-mono text-xs tabular-nums"
-                      />
-                    </label>
-                    <label className="block text-[var(--text-secondary)]">
-                      Price per unlock (tokens)
-                      <input
-                        type="number"
-                        min={1}
-                        max={1000}
-                        value={tokenPrice}
-                        onChange={(e) => setTokenPrice(Math.max(1, Number(e.target.value) || 1))}
-                        className="glass-input mt-1 w-full px-2.5 py-1.5 font-mono text-xs tabular-nums"
-                      />
-                    </label>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <span className="text-[var(--text-secondary)]">Creator payback target</span>
-                    <LiquidSegmented<1.5 | 2>
-                      ariaLabel="Creator payback target"
-                      fullWidth
-                      size="sm"
-                      tone="accent"
-                      value={paybackMultiplier}
-                      onChange={setPaybackMultiplier}
-                      options={([1.5, 2] as Array<1.5 | 2>).map((mult) => ({
-                        value: mult,
-                        label: <span className="font-mono tabular-nums">{Math.round(mult * 100)}% of cost</span>,
-                      }))}
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-[var(--text-secondary)]">
-                      <span>Commission split after payback</span>
-                      <span className="font-mono text-[11px] tabular-nums text-[var(--text-primary)]">
-                        {postPaybackCreatorPct}% creator / {100 - postPaybackCreatorPct}% platform
-                      </span>
-                    </div>
-                    <LiquidSegmented<number>
-                      ariaLabel="Commission split after payback"
-                      fullWidth
-                      size="sm"
-                      tone="accent"
-                      value={postPaybackCreatorPct}
-                      onChange={setPostPaybackCreatorPct}
-                      options={[60, 70, 80].map((pct) => ({
-                        value: pct,
-                        label: <span className="font-mono tabular-nums">{pct} / {100 - pct}</span>,
-                      }))}
-                    />
-                  </div>
-
-                  <div className="border border-[var(--border-base)] bg-[var(--bg-elevated)] p-3.5 space-y-2 text-[11.5px]">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[var(--text-muted)]">Payback target</span>
-                      <span className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
-                        {economics.paybackTarget} tokens
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-[var(--text-muted)]">Unlocks to reach payback</span>
-                      <span className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
-                        {economics.unlocksToPayback} unlock{economics.unlocksToPayback === 1 ? '' : 's'}
-                      </span>
-                    </div>
-                    <div className="border-t border-[var(--border-hairline)] pt-2 flex items-center justify-between">
-                      <span className="text-[var(--text-muted)]">During payback</span>
-                      <span className="font-mono tabular-nums text-[var(--state-mastered)]">
-                        +{economics.paybackCreatorPerUnlock} creator / +{tokenPrice - economics.paybackCreatorPerUnlock} reserve
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-[var(--text-muted)]">After payback</span>
-                      <span className="font-mono tabular-nums text-[var(--text-secondary)]">
-                        +{economics.creatorSharePerUnlock} creator / +{economics.platformSharePerUnlock} platform
-                      </span>
-                    </div>
+                  {item.description && (
+                    <p className="line-clamp-3 text-xs leading-relaxed text-[var(--text-secondary)]">
+                      {item.description}
+                    </p>
+                  )}
+                  <div className="pt-1 font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+                    {counts.join(' · ') || 'Empty set'}
                   </div>
                 </div>
-              ) : (
-                <p className="border border-[var(--border-base)] bg-[var(--bg-canvas)]/45 p-3.5 text-xs leading-relaxed text-[var(--text-muted)]">
-                  Anyone in the Shared Library would be able to clone this snapshot into their workspace for free once public listings go live.
-                </p>
-              )}
 
-              <button
-                type="submit"
-                disabled={includedCounts.total === 0}
-                className="btn-primary inline-flex w-full items-center justify-center gap-2 py-2.5 text-xs font-medium disabled:opacity-45"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Save draft listing ({includedCounts.total} items)
-              </button>
-
-              {visibility === 'private' && (
-                <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-                  Need a working revocable URL right now?{' '}
+                <div className="space-y-2 pt-2 border-t border-[var(--glass-line)]">
+                  {!isFree && freeUnlocks > 0 && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleClaim(item, true)}
+                      className="btn-primary flex w-full items-center justify-center gap-1.5 rounded-full py-2 text-xs font-semibold disabled:opacity-50"
+                    >
+                      <Gift className="h-3.5 w-3.5" />
+                      {busy ? 'Redeeming...' : 'Redeem free reward'}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={openShareModal}
-                    className="font-medium text-[var(--accent-text)] hover:underline"
+                    disabled={busy}
+                    onClick={() => void handleClaim(item, false)}
+                    className={`${
+                      isFree || freeUnlocks === 0 ? 'btn-primary' : 'btn-glass'
+                    } flex w-full items-center justify-center gap-1.5 rounded-full py-2 text-xs font-semibold disabled:opacity-50`}
                   >
-                    Create a private snapshot link →
+                    {isFree ? (
+                      <>
+                        <Download className="h-3.5 w-3.5" />
+                        {busy ? 'Adding...' : 'Add to workspace'}
+                      </>
+                    ) : (
+                      <>
+                        <BookOpen className="h-3.5 w-3.5" />
+                        {busy ? 'Unlocking...' : `Unlock · ${item.creditPrice} cr`}
+                      </>
+                    )}
                   </button>
-                </p>
-              )}
-            </section>
-
-            {/* Honest server-side readiness note */}
-            <section className="border border-[var(--border-base)] bg-[var(--bg-surface)] p-4 space-y-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
-                <Server className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                Server-side requirements (planned)
+                </div>
               </div>
-              <ul className="space-y-1 pl-4 text-[11px] leading-relaxed text-[var(--text-muted)] list-disc">
-                <li>Public catalog index and search endpoint for published snapshots</li>
-                <li>Server-authoritative token ledger tracking creator payback (150%–200%)</li>
-                <li>Automated commission split payouts and reporting/moderation queue</li>
-              </ul>
-            </section>
-          </div>
-        </form>
+            );
+          })}
+        </div>
       )}
 
-      {/* TAB 2: MY DRAFTS & EXISTING SHARE LINKS */}
-      {tab === 'drafts' && (
-        <div className="space-y-5">
-          {drafts.length === 0 ? (
-            <div className="glass-panel p-10 text-center space-y-3">
-              <p className="text-sm font-medium text-[var(--text-primary)]">No library drafts yet</p>
-              <p className="text-xs text-[var(--text-muted)]">
-                Pick chapters and resources in Prepare &amp; share to save your first listing draft.
-              </p>
+      {/* Admin-only Publish Modal */}
+      {user?.isAdmin && (
+        <Modal
+          open={publishOpen}
+          onClose={() => setPublishOpen(false)}
+          title="Publish to Shared Library"
+          description={`Publishes a clean snapshot of "${activeWorkspace.name}" without private PDFs or personal study progress.`}
+          size="sm"
+        >
+          <form onSubmit={(e) => void handlePublish(e)} className="space-y-4">
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-[var(--text-secondary)]">Title</span>
+              <input
+                type="text"
+                required
+                maxLength={100}
+                value={publishTitle}
+                onChange={(e) => setPublishTitle(e.target.value)}
+                className="glass-input w-full rounded-xl px-3.5 py-2 text-sm"
+                data-autofocus
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-[var(--text-secondary)]">Subject</span>
+              <input
+                type="text"
+                maxLength={60}
+                value={publishSubject}
+                onChange={(e) => setPublishSubject(e.target.value)}
+                placeholder="e.g. Biology, Calculus, History"
+                className="glass-input w-full rounded-xl px-3.5 py-2 text-sm"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-[var(--text-secondary)]">Description</span>
+              <textarea
+                rows={3}
+                maxLength={500}
+                value={publishDesc}
+                onChange={(e) => setPublishDesc(e.target.value)}
+                placeholder="What learners will master in this set..."
+                className="glass-input w-full rounded-xl px-3.5 py-2 text-sm resize-none"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-[var(--text-secondary)]">
+                Credit price (0 = Free)
+              </span>
+              <input
+                type="number"
+                min={0}
+                max={5000}
+                value={publishPrice}
+                onChange={(e) => setPublishPrice(Number(e.target.value))}
+                className="glass-input w-full rounded-xl px-3.5 py-2 text-sm font-mono tabular-nums"
+              />
+            </label>
+            <div className="rounded-xl border border-[var(--glass-line)] bg-[var(--bg-elevated)]/60 px-3.5 py-2 text-[11.5px] text-[var(--text-muted)] tabular-nums">
+              Snapshot: {activeWorkspace.questions.length} MCQ · {activeWorkspace.cards.length} cards ·{' '}
+              {(activeWorkspace.frqPrompts || []).length} FRQ
+            </div>
+            <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setTab('publish')}
-                className="btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium"
+                onClick={() => setPublishOpen(false)}
+                className="btn-glass rounded-full px-4 py-2 text-xs font-medium"
               >
-                <Plus className="h-3.5 w-3.5" />
-                Create draft
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={publishBusy || !publishTitle.trim()}
+                className="btn-primary rounded-full px-5 py-2 text-xs font-semibold disabled:opacity-40"
+              >
+                {publishBusy ? 'Publishing...' : 'Publish set'}
               </button>
             </div>
-          ) : (
-            <div className="space-y-3">
-              {drafts.map((item) => (
-                <article
-                  key={item.id}
-                  className="glass-panel p-5 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"
-                >
-                  <div className="min-w-0 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                        {item.title}
-                      </h3>
-                      <span className="tag-rect text-[var(--text-secondary)]">
-                        {item.visibility === 'private' ? 'Private' : 'Public draft'}
-                      </span>
-                      <span className="tag-rect text-[var(--accent-text)]">
-                        {item.pricingMode === 'free'
-                          ? 'Free'
-                          : `${item.tokenPrice} tokens · ${Math.round(item.paybackMultiplier * 100)}% payback`}
-                      </span>
-                    </div>
-                    {item.description && (
-                      <p className="text-xs text-[var(--text-secondary)]">{item.description}</p>
-                    )}
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums text-[var(--text-muted)]">
-                      <span>{item.mcqCount} Q</span>
-                      <span>{item.cardCount} cards</span>
-                      <span>{item.frqCount} FRQ</span>
-                      <span>·</span>
-                      <span>
-                        {item.includedChapters.length} chapter
-                        {item.includedChapters.length === 1 ? '' : 's'} shared
-                        {item.heldBackChapters.length > 0
-                          ? ` (${item.heldBackChapters.length} held back)`
-                          : ''}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => handleCopySummary(item)}
-                      className="btn-glass inline-flex h-8 items-center gap-1.5 px-2.5 text-xs"
-                    >
-                      <Copy className="h-3.5 w-3.5" />
-                      Copy spec
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDeleteTarget(item)}
-                      aria-label={`Delete draft ${item.title}`}
-                      className="btn-glass inline-flex h-8 w-8 items-center justify-center text-[var(--text-muted)] hover:text-[var(--wrong)]"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </article>
-              ))}
-            </div>
-          )}
-
-          {user && shares.length > 0 && (
-            <section className="glass-panel p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold text-[var(--text-secondary)]">
-                  Active private snapshot links ({shares.length})
-                </h3>
-                <button
-                  type="button"
-                  onClick={openShareModal}
-                  className="text-xs font-medium text-[var(--accent-text)] hover:underline"
-                >
-                  Manage links →
-                </button>
-              </div>
-              <div className="divide-y divide-[var(--border-hairline)] text-xs">
-                {shares.map((s) => (
-                  <div key={s.token} className="flex items-center justify-between gap-2 py-2">
-                    <span className={s.revokedAt ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text-primary)]'}>
-                      {s.title}
-                    </span>
-                    <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-                      {s.questionCount} Q · {s.cardCount} cards · {s.revokedAt ? 'Revoked' : 'Live'}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-        </div>
-      )}
-
-      {/* TAB 3: BROWSE LIBRARY */}
-      {tab === 'browse' && (
-        <div className="space-y-4">
-          <div className="relative max-w-md">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
-            <input
-              type="search"
-              value={browseQuery}
-              onChange={(e) => setBrowseQuery(e.target.value)}
-              placeholder="Search your draft listings…"
-              className="glass-input h-10 w-full pl-9 pr-3 text-sm"
-            />
-          </div>
-
-          {publicDrafts.length === 0 ? (
-            <div className="glass-panel p-10 text-center space-y-2.5">
-              <Globe className="mx-auto h-6 w-6 text-[var(--text-muted)]" />
-              <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                Public Shared Library isn&apos;t connected to a server yet
-              </h3>
-              <p className="mx-auto max-w-md text-xs leading-relaxed text-[var(--text-muted)]">
-                Once backend publishing and token accounting are turned on, shared workspaces from other scholars will appear here. Any public drafts you create right now appear privately in this preview.
-              </p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              {publicDrafts.map((item) => (
-                <article key={item.id} className="glass-panel p-5 flex flex-col justify-between gap-4">
-                  <div className="space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <h3 className="font-display text-base font-semibold text-[var(--text-primary)]">
-                        {item.title}
-                      </h3>
-                      <span className="tag-rect shrink-0 text-[var(--state-learning)]">
-                        Your draft
-                      </span>
-                    </div>
-                    {item.description && (
-                      <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                        {item.description}
-                      </p>
-                    )}
-                    <div className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-                      {item.mcqCount} MCQs · {item.cardCount} cards · {item.frqCount} FRQs
-                    </div>
-                  </div>
-                  <div className="flex items-center justify-between border-t border-[var(--border-hairline)] pt-3 text-xs">
-                    <span className="font-mono font-semibold tabular-nums text-[var(--accent-text)]">
-                      {item.pricingMode === 'free' ? 'Free' : `${item.tokenPrice} tokens`}
-                    </span>
-                    <span className="text-[11px] text-[var(--text-muted)]">
-                      {item.pricingMode === 'free'
-                        ? 'Open snapshot'
-                        : `${Math.round(item.paybackMultiplier * 100)}% payback · ${item.postPaybackCreatorPct}/${100 - item.postPaybackCreatorPct} split`}
-                    </span>
-                  </div>
-                </article>
-              ))}
-            </div>
-          )}
-        </div>
+          </form>
+        </Modal>
       )}
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        title="Delete draft listing"
-        message={`Remove "${deleteTarget?.title || ''}" from your local Shared Library drafts? Your workspace content will not be affected.`}
-        confirmLabel="Delete draft"
+        title="Remove library set"
+        message={`Remove "${deleteTarget?.title || ''}" from the Shared Library? Learners who already cloned it keep their copy.`}
+        confirmLabel="Remove"
         destructive
-        onConfirm={() => {
-          if (deleteTarget) handleDeleteDraft(deleteTarget);
-          setDeleteTarget(null);
-        }}
+        onConfirm={() => void handleDelete()}
         onCancel={() => setDeleteTarget(null)}
       />
     </div>

@@ -295,7 +295,8 @@ export class BillingService {
       | 'frq_refund'
       | 'mcq_explain_refund'
       | 'signup_bonus'
-      | 'edu_bonus';
+      | 'edu_bonus'
+      | 'reward_bonus';
     refType?: string;
     refId?: string;
     idempotencyKey: string;
@@ -354,7 +355,7 @@ export class BillingService {
   reserveCredits(params: {
     userId: string;
     costMicros: number;
-    reason: 'pdf_reserve' | 'frq_grade' | 'mcq_explain' | 'variant_pack';
+    reason: 'pdf_reserve' | 'frq_grade' | 'mcq_explain' | 'variant_pack' | 'library_unlock';
     refType: string;
     refId: string;
     idempotencyKey: string;

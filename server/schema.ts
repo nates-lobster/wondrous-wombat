@@ -401,6 +401,52 @@ export function initSchemaAndMigrate(db: DatabaseSync): void {
       created_at_utc TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_llm_telemetry_doc ON llm_telemetry(document_id, created_at_utc DESC);
+
+    CREATE TABLE IF NOT EXISTS reward_state (
+      user_id TEXT PRIMARY KEY,
+      streak_freezes INTEGER NOT NULL DEFAULT 0,
+      free_library_unlocks INTEGER NOT NULL DEFAULT 0,
+      unlocked_themes_json TEXT NOT NULL DEFAULT '[]',
+      collectibles_json TEXT NOT NULL DEFAULT '[]',
+      updated_at_utc TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS reward_events (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      month_key TEXT NOT NULL,
+      trigger_type TEXT NOT NULL,
+      claim_key TEXT NOT NULL UNIQUE,
+      prize_kind TEXT NOT NULL,
+      credit_amount INTEGER NOT NULL DEFAULT 0,
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      created_at_utc TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_reward_events_user_month ON reward_events(user_id, month_key);
+
+    CREATE TABLE IF NOT EXISTS library_sets (
+      id TEXT PRIMARY KEY,
+      slug TEXT NOT NULL UNIQUE,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      subject TEXT NOT NULL DEFAULT 'General',
+      credit_price INTEGER NOT NULL DEFAULT 0,
+      questions_json TEXT NOT NULL DEFAULT '[]',
+      cards_json TEXT NOT NULL DEFAULT '[]',
+      frq_prompts_json TEXT NOT NULL DEFAULT '[]',
+      workspace_meta_json TEXT NOT NULL DEFAULT '{}',
+      question_count INTEGER NOT NULL DEFAULT 0,
+      card_count INTEGER NOT NULL DEFAULT 0,
+      frq_count INTEGER NOT NULL DEFAULT 0,
+      chapter_count INTEGER NOT NULL DEFAULT 0,
+      published_by_user_id TEXT,
+      created_at_utc TEXT NOT NULL,
+      updated_at_utc TEXT NOT NULL,
+      FOREIGN KEY (published_by_user_id) REFERENCES users(id) ON DELETE SET NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_library_sets_created ON library_sets(created_at_utc DESC);
   `);
 
   // Safe additive migrations for pre-existing databases
@@ -417,6 +463,10 @@ export function initSchemaAndMigrate(db: DatabaseSync): void {
   addColumnIfMissing(db, 'cards', 'bullets_json', "TEXT NOT NULL DEFAULT '[]'");
   addColumnIfMissing(db, 'cards', 'citation_json', 'TEXT');
   addColumnIfMissing(db, 'shared_banks', 'include_figure_crops', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'shared_banks', 'include_progress', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'shared_banks', 'frq_prompts_json', "TEXT NOT NULL DEFAULT '[]'");
+  addColumnIfMissing(db, 'shared_banks', 'frq_count', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'shared_banks', 'workspace_meta_json', "TEXT NOT NULL DEFAULT '{}'");
   addColumnIfMissing(db, 'beta_feedback', 'status', "TEXT NOT NULL DEFAULT 'new'");
   addColumnIfMissing(db, 'beta_feedback', 'admin_note', "TEXT NOT NULL DEFAULT ''");
   addColumnIfMissing(db, 'beta_feedback', 'asset_id', 'TEXT');
@@ -432,6 +482,10 @@ export function initSchemaAndMigrate(db: DatabaseSync): void {
   addColumnIfMissing(db, 'source_documents', 'offset_verification_json', 'TEXT');
   addColumnIfMissing(db, 'source_documents', 'toc_pages_json', "TEXT NOT NULL DEFAULT '[]'");
   addColumnIfMissing(db, 'source_documents', 'toc_confirmed', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'source_documents', 'pages_per_sheet', 'INTEGER NOT NULL DEFAULT 1');
+  addColumnIfMissing(db, 'source_documents', 'anchor_pdf_page', 'INTEGER');
+  addColumnIfMissing(db, 'source_documents', 'anchor_printed_page', 'INTEGER');
+  addColumnIfMissing(db, 'source_documents', 'anchor_side', "TEXT NOT NULL DEFAULT 'left'");
 
   addColumnIfMissing(db, 'ingestion_jobs', 'chapter_id', 'TEXT');
   addColumnIfMissing(db, 'ingestion_jobs', 'topic_manifest_json', "TEXT NOT NULL DEFAULT '[]'");

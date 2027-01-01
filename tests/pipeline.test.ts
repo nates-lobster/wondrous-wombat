@@ -18,6 +18,7 @@ import {
   buildChapterSpansFromStarts,
   buildConfirmedChapterSpans,
   buildManualTocChapters,
+  computePdfSheetFromBookPage,
   extractDraftTocEntries,
   inspectPdfBuffer,
   renderChapterPagesFromPdf,
@@ -1534,5 +1535,212 @@ describe('Textbook Ingestion Pipeline v2', () => {
     });
     assert.ok(q.creditsRequired >= 250 && q.creditsRequired <= 360, `Expected ~300 credits, got ${q.creditsRequired}`);
     assert.ok(q.billedUsd >= 2.5 && q.billedUsd <= 3.6, `Expected ~$3.00, got $${q.billedUsd}`);
+  });
+
+  it('maps printed book pages to 2-up PDF sheets for both left and right anchors', () => {
+    // Anchor: PDF sheet 5 shows printed page 1 on the left (pages 1–2 on sheet 5, 3–4 on sheet 6, 5–6 on sheet 7)
+    const leftLayout = {
+      pagesPerSheet: 2 as const,
+      anchorPdfPage: 5,
+      anchorPrintedPage: 1,
+      anchorSide: 'left' as const,
+    };
+    assert.equal(computePdfSheetFromBookPage(1, 0, leftLayout), 5);
+    assert.equal(computePdfSheetFromBookPage(2, 0, leftLayout), 5);
+    assert.equal(computePdfSheetFromBookPage(3, 0, leftLayout), 6);
+    assert.equal(computePdfSheetFromBookPage(4, 0, leftLayout), 6);
+    assert.equal(computePdfSheetFromBookPage(10, 0, leftLayout), 9);
+
+    const spans = buildConfirmedChapterSpans(
+      [
+        { title: 'Chapter 1', tocStart: 1, included: true },
+        { title: 'Chapter 2', tocStart: 5, included: true },
+      ],
+      0,
+      20,
+      leftLayout
+    );
+    assert.equal(spans[0].pageStart, 5);
+    assert.equal(spans[0].pageEnd, 6);
+    assert.equal(spans[1].pageStart, 7);
+    assert.equal(spans[1].pageEnd, 20);
+
+    // Anchor: PDF sheet 5 shows printed page 1 on the RIGHT (so sheet 5 is [0,1], sheet 6 is [2,3], sheet 7 is [4,5])
+    const rightLayout = {
+      pagesPerSheet: 2 as const,
+      anchorPdfPage: 5,
+      anchorPrintedPage: 1,
+      anchorSide: 'right' as const,
+    };
+    assert.equal(computePdfSheetFromBookPage(1, 0, rightLayout), 5);
+    assert.equal(computePdfSheetFromBookPage(2, 0, rightLayout), 6);
+    assert.equal(computePdfSheetFromBookPage(3, 0, rightLayout), 6);
+    assert.equal(computePdfSheetFromBookPage(4, 0, rightLayout), 7);
+  });
+
+  it('tops up short MCQ/card batches and retries missing foils to hit exact target counts', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'osmosis-pipe-topup-'));
+    tempDirs.push(tmpDir);
+    const seenBatches: Array<{ stage: string; batchIdx: string }> = [];
+
+    const fakeLlmCaller: PipelineLlmCaller = async ({ request, telemetry }) => {
+      seenBatches.push({ stage: telemetry.stage, batchIdx: telemetry.batchIdx || '' });
+      const base: Omit<LlmCallResult, 'text' | 'finishReason'> = {
+        promptTokens: 60,
+        completionTokens: 40,
+        reasoningTokens: 0,
+        imageCount: 0,
+        estimatedCostUsd: 0.0004,
+        latencyMs: 3,
+        httpStatus: 200,
+        provider: 'openrouter',
+        modelId: request.model,
+      };
+      if (telemetry.stage === 'topic_lock') {
+        return { ...base, finishReason: 'stop', text: '{"topic":"Neurobiology"}' };
+      }
+      if (telemetry.stage === 'pass1_qa') {
+        if ((telemetry.batchIdx || '').startsWith('qa-topup-')) {
+          return {
+            ...base,
+            finishReason: 'stop',
+            text: [
+              '{"id":"t1","topic":"Neurobiology","q":"Which ion drives repolarization?","a":"Potassium","why":"K+ efflux restores resting potential.","ref":"Potassium exits","page_hint":1}',
+              '{"id":"t2","topic":"Neurobiology","q":"What insulates axons?","a":"Myelin","why":"Myelin speeds saltatory conduction.","ref":"Myelin sheath","page_hint":1}',
+            ].join('\n'),
+          };
+        }
+        // Intentionally under-deliver only 3 of 5 requested MCQs on initial pass
+        return {
+          ...base,
+          finishReason: 'stop',
+          text: [
+            '{"id":"q1","topic":"Neurobiology","q":"Which ion triggers depolarization?","a":"Sodium","why":"Na+ influx depolarizes the membrane.","ref":"Sodium influx","page_hint":1}',
+            '{"id":"q2","topic":"Neurobiology","q":"Where are neurotransmitters stored?","a":"Synaptic vesicles","why":"Vesicles fuse at the axon terminal.","ref":"Synaptic vesicles","page_hint":1}',
+            '{"id":"q3","topic":"Neurobiology","q":"What is the gap between neurons?","a":"Synaptic cleft","why":"Neurotransmitters diffuse across the cleft.","ref":"Synaptic cleft","page_hint":1}',
+          ].join('\n'),
+        };
+      }
+      if (telemetry.stage === 'pass1_cards') {
+        if ((telemetry.batchIdx || '').startsWith('card-topup-')) {
+          return {
+            ...base,
+            finishReason: 'stop',
+            text: '{"topic":"Neurobiology","point":"Myelin increases conduction velocity via nodes of Ranvier."}',
+          };
+        }
+        // Intentionally under-deliver 2 of 3 requested cards
+        return {
+          ...base,
+          finishReason: 'stop',
+          text: [
+            '{"topic":"Neurobiology","point":"Sodium influx drives the rising phase of the action potential."}',
+            '{"topic":"Neurobiology","point":"Potassium efflux repolarizes the neuronal membrane."}',
+          ].join('\n'),
+        };
+      }
+      if (telemetry.stage === 'pass2_foils') {
+        if ((telemetry.batchIdx || '').startsWith('f-retry-')) {
+          return {
+            ...base,
+            finishReason: 'stop',
+            text: '{"id":"q3","distractors":["Axon hillock","Soma","Dendrite spine"]}',
+          };
+        }
+        // Intentionally omit q3 from initial foil pass to force foil retry loop
+        return {
+          ...base,
+          finishReason: 'stop',
+          text: [
+            '{"id":"q1","distractors":["Calcium","Chloride","Magnesium"]}',
+            '{"id":"q2","distractors":["Nucleolus","Ribosomes","Peroxisomes"]}',
+            '{"id":"t1","distractors":["Sodium","Chloride","Calcium"]}',
+            '{"id":"t2","distractors":["Collagen","Keratin","Elastin"]}',
+          ].join('\n'),
+        };
+      }
+      return { ...base, finishReason: 'stop', text: '' };
+    };
+
+    const ctx = createOsmosisServer({
+      dataDir: tmpDir,
+      startWorker: false,
+      geminiAdapters: { llmCaller: fakeLlmCaller },
+    });
+    const server = ctx.app.listen(0);
+    const addr = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const regRes = await fetch(`${baseUrl}/api/v1/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'topup@example.com', password: 'password123', displayName: 'Topup' }),
+      });
+      const regJson = (await regRes.json()) as { token: string; user: { id: string } };
+      const token = regJson.token;
+      const wsId = 'ws-topup-1';
+      await fetch(`${baseUrl}/api/v1/sync/workspace/${wsId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ id: wsId, name: 'Topup WS', settings: {}, questions: [], cards: [], sessions: [], checkpoints: [] }),
+      });
+
+      const pdf = await PDFDocument.create();
+      pdf.addPage([612, 792]).drawText('Sodium influx Potassium exits Myelin sheath Synaptic vesicles Synaptic cleft', { x: 40, y: 700, size: 11 });
+      const pdfBytes = Buffer.from(await pdf.save());
+
+      const quoteRes = await fetch(`${baseUrl}/api/v1/ingest/quote?workspaceId=${wsId}&title=Neuro`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/pdf', Authorization: `Bearer ${token}` },
+        body: pdfBytes,
+      });
+      assert.equal(quoteRes.status, 201);
+      const quote = (await quoteRes.json()) as { documentId: string };
+
+      // Verify onboarding single-chapter flow can use free signup credits without a bypass phrase
+      const balanceBefore = ctx.billing.ensureBalanceRow(regJson.user.id).balanceMicros;
+      const startRes = await fetch(`${baseUrl}/api/v1/ingest/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          documentId: quote.documentId,
+          onlyChapter1: true,
+          useFreeCredits: true,
+          generationConfig: {
+            includeMcq: true,
+            mcqCount: 5,
+            includeFrq: false,
+            frqCount: 0,
+            includeCards: true,
+            cardCount: 3,
+          },
+        }),
+      });
+      assert.equal(startRes.status, 202);
+      const startJson = (await startRes.json()) as { creditsReserved: number; creditsBypassed: boolean };
+      assert.equal(startJson.creditsBypassed, false);
+      assert.ok(startJson.creditsReserved >= 1);
+      assert.ok(ctx.billing.ensureBalanceRow(regJson.user.id).balanceMicros < balanceBefore);
+
+      const jobRow = ctx.db
+        .prepare('SELECT * FROM ingestion_jobs WHERE document_id = ? LIMIT 1')
+        .get(quote.documentId) as Record<string, unknown>;
+      await ctx.ingestWorker.runJob(jobRow);
+
+      assert.ok(seenBatches.some((b) => b.stage === 'pass1_qa' && b.batchIdx.startsWith('qa-topup-')), 'Should trigger QA top-up');
+      assert.ok(seenBatches.some((b) => b.stage === 'pass1_cards' && b.batchIdx.startsWith('card-topup-')), 'Should trigger card top-up');
+      assert.ok(seenBatches.some((b) => b.stage === 'pass2_foils' && b.batchIdx.startsWith('f-retry-')), 'Should retry dropped foil item');
+
+      const done = ctx.db
+        .prepare('SELECT stage, questions_created, cards_created FROM ingestion_jobs WHERE id = ?')
+        .get(String(jobRow.id)) as { stage: string; questions_created: number; cards_created: number };
+      assert.equal(done.stage, 'done');
+      assert.equal(done.questions_created, 5, 'Must deliver exact 5 MCQs after top-up and foil retry');
+      assert.equal(done.cards_created, 3, 'Must deliver exact 3 cards after top-up');
+    } finally {
+      server.close();
+      ctx.close();
+    }
   });
 });

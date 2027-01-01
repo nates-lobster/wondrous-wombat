@@ -959,89 +959,70 @@
       inset 0 -1px 0 rgba(28, 22, 14, 0.06);
   }
 
-  /* Floating iOS Liquid Glass bottom dock (mobile) */
+  /* Floating translucent glass bottom dock (phone & tablet) — single crisp layer */
   .liquid-dock {
-    background-color: color-mix(in srgb, var(--bg-surface) 76%, rgba(8, 10, 14, 0.45));
+    background-color: color-mix(in srgb, var(--bg-surface) 58%, rgba(8, 10, 14, 0.28));
     background-image: linear-gradient(
       180deg,
-      rgba(255, 255, 255, 0.14) 0%,
-      rgba(255, 255, 255, 0.03) 36%,
-      rgba(0, 0, 0, 0.12) 100%
+      rgba(255, 255, 255, 0.08) 0%,
+      rgba(255, 255, 255, 0.01) 50%,
+      rgba(0, 0, 0, 0.08) 100%
     );
-    backdrop-filter: blur(26px) saturate(155%);
-    -webkit-backdrop-filter: blur(26px) saturate(155%);
-    border: var(--border-w) solid rgba(255, 255, 255, 0.16);
-    border-top-color: rgba(255, 255, 255, 0.34);
+    backdrop-filter: blur(22px) saturate(165%);
+    -webkit-backdrop-filter: blur(22px) saturate(165%);
+    border: var(--border-w) solid rgba(255, 255, 255, 0.14);
+    border-top-color: rgba(255, 255, 255, 0.26);
     box-shadow:
-      0 14px 34px -8px rgba(0, 0, 0, 0.65),
-      0 2px 8px rgba(0, 0, 0, 0.35),
-      inset 0 1px 0 rgba(255, 255, 255, 0.28),
-      inset 0 -1px 0 rgba(255, 255, 255, 0.07);
+      0 12px 30px -10px rgba(0, 0, 0, 0.58),
+      inset 0 1px 0 rgba(255, 255, 255, 0.2);
   }
   [data-theme="light"] .liquid-dock,
   :root:not(.dark):not([data-theme="dark"]) .liquid-dock {
-    background-color: rgba(250, 246, 239, 0.8);
+    background-color: rgba(250, 246, 239, 0.66);
     background-image: linear-gradient(
       180deg,
-      rgba(255, 255, 255, 0.92) 0%,
-      rgba(255, 255, 255, 0.56) 55%,
-      rgba(235, 228, 215, 0.72) 100%
+      rgba(255, 255, 255, 0.72) 0%,
+      rgba(255, 255, 255, 0.34) 100%
     );
-    border-color: rgba(42, 36, 28, 0.12);
-    border-top-color: rgba(255, 255, 255, 0.98);
+    border-color: rgba(42, 36, 28, 0.11);
+    border-top-color: rgba(255, 255, 255, 0.92);
     box-shadow:
-      0 14px 32px -10px rgba(32, 26, 18, 0.24),
-      0 3px 10px rgba(32, 26, 18, 0.1),
-      inset 0 1px 0 #FFFFFF,
-      inset 0 -1px 0 rgba(42, 36, 28, 0.06);
+      0 12px 28px -10px rgba(32, 26, 18, 0.18),
+      inset 0 1px 0 rgba(255, 255, 255, 0.92);
   }
 
   .liquid-dock-tab-active {
-    background-color: rgba(255, 255, 255, 0.13);
-    background-image: linear-gradient(
-      170deg,
-      rgba(255, 255, 255, 0.24) 0%,
-      rgba(255, 255, 255, 0.05) 55%,
-      rgba(255, 255, 255, 0.1) 100%
-    );
-    border: var(--border-w) solid rgba(255, 255, 255, 0.22);
-    border-top-color: rgba(255, 255, 255, 0.42);
-    box-shadow:
-      0 2px 6px rgba(0, 0, 0, 0.26),
-      inset 0 1px 0 rgba(255, 255, 255, 0.36);
+    background-color: rgba(255, 255, 255, 0.11);
+    border: var(--border-w) solid rgba(255, 255, 255, 0.14);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
   }
   [data-theme="light"] .liquid-dock-tab-active,
   :root:not(.dark):not([data-theme="dark"]) .liquid-dock-tab-active {
-    background-color: rgba(255, 255, 255, 0.92);
-    background-image: linear-gradient(
-      170deg,
-      #FFFFFF 0%,
-      rgba(246, 241, 233, 0.9) 100%
-    );
-    border-color: rgba(42, 36, 28, 0.09);
+    background-color: rgba(255, 255, 255, 0.72);
+    border-color: rgba(42, 36, 28, 0.08);
     box-shadow:
-      0 2px 8px rgba(32, 26, 18, 0.11),
-      inset 0 1px 0 #FFFFFF;
+      0 1px 3px rgba(32, 26, 18, 0.08),
+      inset 0 1px 0 rgba(255, 255, 255, 0.95);
   }
 
   .liquid-dock-orb {
     background-color: var(--cta-bg);
     background-image:
-      radial-gradient(circle at 32% 24%, rgba(255, 255, 255, 0.38) 0%, rgba(255, 255, 255, 0.08) 38%, transparent 66%),
+      radial-gradient(circle at 34% 24%, rgba(255, 255, 255, 0.32) 0%, rgba(255, 255, 255, 0.04) 45%, transparent 72%),
       linear-gradient(
         180deg,
-        color-mix(in srgb, white 22%, var(--cta-bg)) 0%,
-        var(--cta-bg) 52%,
-        color-mix(in srgb, black 18%, var(--cta-bg)) 100%
+        color-mix(in srgb, white 18%, var(--cta-bg)) 0%,
+        var(--cta-bg) 55%,
+        color-mix(in srgb, black 16%, var(--cta-bg)) 100%
       );
     color: var(--cta-fg);
-    border: var(--border-w) solid color-mix(in srgb, white 34%, var(--cta-bg));
-    border-top-color: rgba(255, 255, 255, 0.62);
+    border: var(--border-w) solid color-mix(in srgb, white 26%, var(--cta-bg));
+    border-top-color: rgba(255, 255, 255, 0.5);
     box-shadow:
-      0 10px 22px -6px rgba(0, 0, 0, 0.58),
-      0 2px 6px rgba(0, 0, 0, 0.35),
-      inset 0 1.5px 0 rgba(255, 255, 255, 0.58),
-      inset 0 -2px 4px rgba(0, 0, 0, 0.24);
+      0 10px 22px -6px rgba(0, 0, 0, 0.5),
+      0 2px 6px rgba(0, 0, 0, 0.28),
+      inset 0 1px 0 rgba(255, 255, 255, 0.48),
+      inset 0 -1.5px 3px rgba(0, 0, 0, 0.2);
   }
 
   .liquid-dock-orb-pulse {
@@ -1379,7 +1360,7 @@
 
 .onboarding-glow-ring {
   animation: osmosis-ring-pulse 1.8s ease-in-out infinite;
-  border-radius: var(--radius);
+  border-radius: 18px;
   pointer-events: none;
   will-change: transform, opacity;
 }
@@ -1393,6 +1374,58 @@
   scroll-behavior: smooth;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
+}
+
+@keyframes osmosis-streak-pop {
+  0% {
+    transform: scale(0.55) rotate(-8deg);
+    opacity: 0;
+  }
+  65% {
+    transform: scale(1.08) rotate(3deg);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+    opacity: 1;
+  }
+}
+
+@keyframes osmosis-chest-shake {
+  0%, 100% { transform: scale(1) rotate(0deg); }
+  12% { transform: scale(1.06) rotate(-7deg); }
+  25% { transform: scale(1.08) rotate(7deg); }
+  38% { transform: scale(1.1) rotate(-8deg); }
+  52% { transform: scale(1.13) rotate(8deg); }
+  68% { transform: scale(1.16) rotate(-6deg); }
+  82% { transform: scale(1.2) rotate(5deg); }
+  94% { transform: scale(1.26) rotate(0deg); }
+}
+
+.osmosis-streak-pop {
+  animation: osmosis-streak-pop 460ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.osmosis-chest-shake {
+  animation: osmosis-chest-shake 1100ms cubic-bezier(0.36, 0.07, 0.19, 0.97) forwards;
+}
+
+@keyframes osmosis-reward-rays {
+  from { transform: rotate(0deg) scale(1.1); }
+  to { transform: rotate(360deg) scale(1.1); }
+}
+
+@keyframes osmosis-reward-glow {
+  0%, 100% { opacity: 0.45; transform: scale(0.96); }
+  50% { opacity: 0.85; transform: scale(1.06); }
+}
+
+.osmosis-reward-rays {
+  animation: osmosis-reward-rays 18s linear infinite;
+}
+
+.osmosis-reward-glow {
+  animation: osmosis-reward-glow 2.2s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

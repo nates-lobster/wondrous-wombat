@@ -9,6 +9,7 @@ import {
   Eye,
   FileText,
   FolderPlus,
+  Globe,
   Inbox,
   Layers,
   LayoutDashboard,
@@ -104,6 +105,7 @@ export function MobileDock() {
     activeWorkspace,
     switchWorkspace,
     createWorkspace,
+    importWorkspace,
     renameWorkspace,
     deleteWorkspace,
     themeMode,
@@ -395,6 +397,7 @@ export function MobileDock() {
     disabled = false,
     tone = 'default',
     variant = 'phone',
+    dataTour,
     onClick,
   }: {
     id: string;
@@ -404,6 +407,7 @@ export function MobileDock() {
     disabled?: boolean;
     tone?: 'default' | 'accent';
     variant?: 'phone' | 'tablet';
+    dataTour?: string;
     onClick: () => void;
   }) => {
     const isTablet = variant === 'tablet';
@@ -411,6 +415,7 @@ export function MobileDock() {
       <button
         key={id}
         type="button"
+        data-tour={dataTour}
         disabled={disabled}
         onClick={onClick}
         aria-current={active ? 'page' : undefined}
@@ -585,6 +590,7 @@ export function MobileDock() {
           Icon: LayoutDashboard,
           active: view === 'dashboard',
           variant: 'tablet',
+          dataTour: 'nav-dashboard',
           onClick: () => setView('dashboard'),
         }),
         renderDockButton({
@@ -593,6 +599,7 @@ export function MobileDock() {
           Icon: BookOpen,
           active: view === 'library',
           variant: 'tablet',
+          dataTour: 'nav-library',
           onClick: () => setView('library'),
         }),
         ...(cardsEnabled
@@ -603,6 +610,7 @@ export function MobileDock() {
                 Icon: Layers,
                 active: view === 'flashcards',
                 variant: 'tablet',
+                dataTour: 'nav-flashcards',
                 onClick: () => setView('flashcards'),
               }),
             ]
@@ -615,6 +623,7 @@ export function MobileDock() {
                 Icon: FileText,
                 active: view === 'frq',
                 variant: 'tablet',
+                dataTour: 'nav-frq',
                 onClick: () => setView('frq'),
               }),
             ]
@@ -661,8 +670,9 @@ export function MobileDock() {
           {studyMenuOpen && (
             <div
               role="menu"
-              className="liquid-dock animate-osmosis-in md:hidden absolute bottom-[calc(100%+12px)] right-14 min-w-[200px] rounded-[22px] p-1.5 space-y-0.5"
+              className="liquid-dock animate-osmosis-in md:hidden absolute bottom-[calc(100%+12px)] right-14 min-w-[200px] overflow-hidden rounded-[22px] p-1.5"
             >
+              <div className="relative z-10 space-y-0.5">
               {cardsEnabled && (
                 <button
                   type="button"
@@ -699,14 +709,16 @@ export function MobileDock() {
                   <span>Free Response</span>
                 </button>
               )}
+              </div>
             </div>
           )}
 
           {/* Phone Liquid Glass Capsule Island (< md) */}
           <nav
             aria-label="Mobile navigation"
-            className="liquid-dock flex items-center justify-between gap-1 rounded-full px-2 py-1.5 md:hidden"
+            className="liquid-dock relative flex items-center justify-between gap-1 rounded-full px-2 py-1.5 md:hidden"
           >
+            <div className="relative z-10 flex w-full items-center justify-between gap-1">
             {studyWrongMode ? (
               <>
                 {renderDockButton({
@@ -731,6 +743,7 @@ export function MobileDock() {
                   label: 'Home',
                   Icon: LayoutDashboard,
                   active: view === 'dashboard',
+                  dataTour: 'nav-dashboard',
                   onClick: () => {
                     setStudyMenuOpen(false);
                     setView('dashboard');
@@ -741,6 +754,7 @@ export function MobileDock() {
                   label: 'Bank',
                   Icon: BookOpen,
                   active: view === 'library',
+                  dataTour: 'nav-library',
                   onClick: () => {
                     setStudyMenuOpen(false);
                     setView('library');
@@ -811,13 +825,15 @@ export function MobileDock() {
                 })}
               </>
             )}
+            </div>
           </nav>
 
           {/* Tablet Liquid Glass Capsule Island (md to < xl) with more options + Left / Center / Right action orb */}
           <nav
             aria-label="Tablet navigation"
-            className="liquid-dock hidden items-center justify-center gap-1 rounded-full px-2.5 py-1.5 md:flex"
+            className="liquid-dock relative hidden items-center justify-center gap-1 rounded-full px-2.5 py-1.5 md:flex"
           >
+            <div className="relative z-10 flex items-center justify-center gap-1">
             {tabletDockPosition === 'left' && (
               <>
                 {renderActionOrb('left')}
@@ -837,6 +853,7 @@ export function MobileDock() {
                 {renderActionOrb('right')}
               </>
             )}
+            </div>
           </nav>
         </div>
       </div>
@@ -943,8 +960,23 @@ export function MobileDock() {
             </div>
           </div>
 
-          {/* Views & Settings (phone quick links; on tablet Stats & Settings live directly on the dock) */}
-          <div className={`grid grid-cols-2 gap-2 ${user?.isAdmin ? '' : 'md:hidden'}`}>
+          {/* Views & Settings (phone quick links; Shared Library accessible on both phone & tablet) */}
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setMoreSheetOpen(false);
+                setView('marketplace');
+              }}
+              className={`col-span-2 flex items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-sm font-medium transition-colors ${
+                view === 'marketplace'
+                  ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                  : 'border-[var(--glass-line)] bg-[var(--bg-elevated)]/60 text-[var(--text-secondary)]'
+              }`}
+            >
+              <Globe className="h-4 w-4 text-[var(--accent-text)]" />
+              <span>Shared Library</span>
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -1074,6 +1106,10 @@ export function MobileDock() {
         onClose={() => setCreateOpen(false)}
         onCreate={(name, patch) => {
           createWorkspace(name, patch);
+          setCreateOpen(false);
+        }}
+        onImport={(ws, opts) => {
+          importWorkspace(ws, opts);
           setCreateOpen(false);
         }}
       />

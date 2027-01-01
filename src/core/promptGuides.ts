@@ -1,5 +1,5 @@
 /**
- * Copyable Markdown prompt guides for generating Osmosis-compatible MCQ and FRQ JSON
+ * Copyable Markdown prompt guides for generating Osmosis-compatible MCQ, FRQ, and Key-Point Card JSON
  * externally in any AI agent (100% free BYO workflow — no server credits required).
  */
 
@@ -105,3 +105,41 @@ Read the source notes/chapter I paste below and output **only valid JSON** match
 ## Source Material
 [Paste your notes, lecture slides, or textbook excerpt here]
 `;
+
+export const CARD_PROMPT_GUIDE_MD = `# Osmosis Key-Point Card Generator Prompt
+
+You are creating crisp Key-Point Cards for rapid concept review in Osmosis.
+Read the source notes/chapter I paste below and output **only valid JSON** matching the schema.
+
+## Topic Grouping Rules (Important)
+- Keep \`topic\` labels **broad**, matching the same broad groupings as MCQs/FRQs so cards link cleanly to study topics.
+- Reuse the **exact same** \`topic\` spelling and capitalization across related cards.
+- If a chapter does not have broad sub-topics, set \`topic\` to the same label as the chapter (or \`"General"\`).
+
+## Quality Rules
+- Each card should capture **one high-yield takeaway** (\`point\`) plus optional 2–3 concise \`bullets\` (under 15 words each).
+- Focus on core mechanisms, cause-and-effect relationships, contrasts, and exam traps rather than bloated paragraphs.
+- Do not include Markdown fences or commentary outside the JSON object.
+
+## Output JSON Schema
+\`\`\`json
+{
+  "cards": [
+    {
+      "id": "card-ch1-concept-1",
+      "chapter": "Chapter 1: Foundations",
+      "topic": "Broad Topic Name",
+      "point": "One crisp takeaway summarizing the core mechanism or distinction.",
+      "bullets": [
+        "Key step or cause-and-effect link.",
+        "Common pitfall or contrast to watch for."
+      ]
+    }
+  ]
+}
+\`\`\`
+
+## Source Material
+[Paste your notes, lecture slides, or textbook excerpt here]
+`;
+

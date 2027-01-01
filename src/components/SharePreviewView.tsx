@@ -71,25 +71,25 @@ export function SharePreviewView({ token }: { token: string }) {
           <div className="glass-panel space-y-5 rounded-2xl p-6 sm:p-7">
             <div>
               <p className="text-xs font-medium uppercase tracking-wider text-[var(--text-muted)]">
-                Shared Osmosis snapshot · Read-only
+                Shared Osmosis workspace · {snapshot.includeProgress ? 'Includes progress' : 'Clean copy'}
               </p>
               <h1 className="mt-1.5 text-2xl font-semibold tracking-tight">{snapshot.title}</h1>
               {snapshot.description && (
                 <p className="mt-1 text-sm text-[var(--text-secondary)]">{snapshot.description}</p>
               )}
               <p className="mt-2 text-xs text-[var(--text-muted)] tabular-nums">
-                {snapshot.questionCount} questions · {snapshot.cardCount} key-point cards ·{' '}
+                {snapshot.questionCount} questions · {snapshot.frqCount || 0} FRQs · {snapshot.cardCount} key-point cards ·{' '}
                 {snapshot.chapterCount} chapter(s) · Published {new Date(snapshot.createdAt).toLocaleDateString()}
               </p>
             </div>
 
             <button
               type="button"
-              onClick={() => cloneSharedWorkspace(snapshot.title, snapshot.questions, snapshot.cards)}
-              className="btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-sm"
+              onClick={() => cloneSharedWorkspace(snapshot)}
+              className="btn-primary inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm"
             >
               <CopyPlus className="h-4 w-4" />
-              Clone to my workspace
+              Clone workspace
             </button>
 
             <div className="border-t border-[var(--border-hairline)] pt-4">

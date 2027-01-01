@@ -283,6 +283,59 @@ function sanitizeCardsForStorage(raw: unknown): Array<Record<string, unknown>> {
   return out;
 }
 
+function sanitizeFrqPromptsForStorage(raw: unknown, includeProgress: boolean): Array<Record<string, unknown>> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<Record<string, unknown>> = [];
+  const seenIds = new Set<string>();
+  for (const item of raw.slice(0, 1000)) {
+    if (!item || typeof item !== 'object') continue;
+    const f = item as Record<string, unknown>;
+    const id = clampString(f.id, 128);
+    const prompt = clampString(f.prompt, 4000);
+    if (!id || !prompt || seenIds.has(id)) continue;
+    seenIds.add(id);
+    const claims = Array.isArray(f.rubricClaims)
+      ? f.rubricClaims
+          .slice(0, 20)
+          .map((cl, idx) => {
+            if (!cl || typeof cl !== 'object') return null;
+            const cr = cl as Record<string, unknown>;
+            const label = clampString(cr.label, 1000);
+            if (!label) return null;
+            return {
+              id: clampString(cr.id, 64, `c${idx + 1}`),
+              label,
+              weight: Math.max(0.5, Math.min(10, Number(cr.weight) || 1)),
+              conceptId: clampString(cr.conceptId, 240),
+            };
+          })
+          .filter(Boolean)
+      : [];
+    let safeCitation: Record<string, unknown> | undefined;
+    if (f.citation && typeof f.citation === 'object') {
+      const cit = f.citation as Record<string, unknown>;
+      safeCitation = {
+        pageNum: typeof cit.pageNum === 'number' ? cit.pageNum : undefined,
+        figureId: typeof cit.figureId === 'string' ? cit.figureId : undefined,
+        excerpt: typeof cit.excerpt === 'string' ? cit.excerpt.slice(0, 600) : undefined,
+      };
+    }
+    out.push({
+      id,
+      conceptId: clampString(f.conceptId, 240),
+      chapter: clampString(f.chapter, 200, 'Unsorted') || 'Unsorted',
+      topic: clampString(f.topic, 200, 'Synthesis') || 'Synthesis',
+      prompt,
+      rubricClaims: claims,
+      sampleAnswer: clampString(f.sampleAnswer, 6000),
+      citation: safeCitation,
+      attempts: includeProgress && Array.isArray(f.attempts) ? f.attempts.slice(-50) : [],
+      updatedAt: clampString(f.updatedAt, 64, nowIso()),
+    });
+  }
+  return out;
+}
+
 export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
   const dataDir = path.resolve(options.dataDir || process.env.DATA_DIR || './data');
   const dbPath = path.join(dataDir, 'osmosis.db');
@@ -1702,12 +1755,15 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
   // --- Revocable Snapshot-on-Share Routes (Strips Private PDFs!) ---
 
   app.post('/api/v1/shares', requireAuth, (req: AuthedRequest, res: Response) => {
-    const title = clampString(req.body?.title, 120, 'Shared question bank') || 'Shared question bank';
+    const title = clampString(req.body?.title, 120, 'Shared workspace') || 'Shared workspace';
     const description = clampString(req.body?.description, 500);
     const includeFigureCrops = Boolean(req.body?.includeFigureCrops);
+    const includeProgress = Boolean(req.body?.includeProgress);
     const rawQuestions = sanitizeQuestionsForStorage(req.body?.questions);
-    if (!rawQuestions.length) {
-      res.status(400).json({ error: 'Cannot share an empty question bank.' });
+    const cleanCardsRaw = sanitizeCardsForStorage(req.body?.cards);
+    const cleanFrqs = sanitizeFrqPromptsForStorage(req.body?.frqPrompts, includeProgress);
+    if (!rawQuestions.length && !cleanCardsRaw.length && !cleanFrqs.length) {
+      res.status(400).json({ error: 'Cannot share an empty workspace.' });
       return;
     }
 
@@ -1738,7 +1794,7 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
           assetId: allowedAssetId,
         };
       }
-      return {
+      const base: Record<string, unknown> = {
         id: q.id,
         conceptId: q.conceptId,
         chapter: q.chapter,
@@ -1751,33 +1807,66 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
         citation: safeCitation,
         variants: q.variants,
       };
+      if (includeProgress && q.progress && typeof q.progress === 'object') {
+        base.progress = q.progress;
+      }
+      return base;
     });
 
-    const cleanCards = sanitizeCardsForStorage(req.body?.cards).map((c) => ({
-      id: c.id,
-      chapter: c.chapter,
-      topic: c.topic,
-      point: c.point,
-      cardKind: c.cardKind,
-      bullets: c.bullets,
-    }));
-    const chapterCount = new Set(cleanQuestions.map((q) => String(q.chapter))).size;
+    const cleanCards = cleanCardsRaw.map((c) => {
+      const base: Record<string, unknown> = {
+        id: c.id,
+        chapter: c.chapter,
+        topic: c.topic,
+        point: c.point,
+        cardKind: c.cardKind,
+        bullets: c.bullets,
+      };
+      if (includeProgress && c.reviewedAt) {
+        base.reviewedAt = c.reviewedAt;
+      }
+      return base;
+    });
+
+    const rawMeta =
+      req.body?.workspaceMeta && typeof req.body.workspaceMeta === 'object'
+        ? (req.body.workspaceMeta as Record<string, unknown>)
+        : {};
+    const workspaceMeta: Record<string, unknown> = {
+      settings: rawMeta.settings && typeof rawMeta.settings === 'object' ? rawMeta.settings : undefined,
+      topicMeta: rawMeta.topicMeta && typeof rawMeta.topicMeta === 'object' ? rawMeta.topicMeta : undefined,
+    };
+    if (includeProgress) {
+      if (Array.isArray(rawMeta.sessions)) workspaceMeta.sessions = rawMeta.sessions.slice(-1000);
+      if (Array.isArray(rawMeta.checkpoints)) workspaceMeta.checkpoints = rawMeta.checkpoints.slice(-200);
+      if (Array.isArray(rawMeta.achievements)) workspaceMeta.achievements = rawMeta.achievements.slice(-100);
+    }
+
+    const chapterSet = new Set<string>();
+    for (const q of cleanQuestions) chapterSet.add(String(q.chapter));
+    for (const f of cleanFrqs) chapterSet.add(String(f.chapter));
+    for (const c of cleanCards) chapterSet.add(String(c.chapter));
+    const chapterCount = chapterSet.size;
 
     db.exec('BEGIN IMMEDIATE');
     try {
       db.prepare(
-        `INSERT INTO shared_banks (token, owner_user_id, title, description, schema_version, include_figure_crops, questions_json, cards_json, question_count, card_count, chapter_count, created_at_utc, revoked_at_utc)
-         VALUES (?, ?, ?, ?, 3, ?, ?, ?, ?, ?, ?, ?, NULL)`
+        `INSERT INTO shared_banks (token, owner_user_id, title, description, schema_version, include_figure_crops, include_progress, questions_json, cards_json, frq_prompts_json, workspace_meta_json, question_count, card_count, frq_count, chapter_count, created_at_utc, revoked_at_utc)
+         VALUES (?, ?, ?, ?, 4, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
       ).run(
         token,
         req.user!.id,
         title,
         description,
         includeFigureCrops ? 1 : 0,
+        includeProgress ? 1 : 0,
         JSON.stringify(cleanQuestions),
         JSON.stringify(cleanCards),
+        JSON.stringify(cleanFrqs),
+        JSON.stringify(workspaceMeta),
         cleanQuestions.length,
         cleanCards.length,
+        cleanFrqs.length,
         chapterCount,
         createdAt
       );
@@ -1799,9 +1888,11 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
         title,
         description,
         questionCount: cleanQuestions.length,
+        frqCount: cleanFrqs.length,
         cardCount: cleanCards.length,
         chapterCount,
         includeFigureCrops,
+        includeProgress,
         createdAt,
         revokedAt: null,
       },
@@ -1811,7 +1902,7 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
   app.get('/api/v1/shares', requireAuth, (req: AuthedRequest, res: Response) => {
     const rows = db
       .prepare(
-        `SELECT token, title, description, question_count, card_count, chapter_count, include_figure_crops, created_at_utc, revoked_at_utc
+        `SELECT token, title, description, question_count, frq_count, card_count, chapter_count, include_figure_crops, include_progress, created_at_utc, revoked_at_utc
          FROM shared_banks WHERE owner_user_id = ? ORDER BY created_at_utc DESC LIMIT 100`
       )
       .all(req.user!.id) as Array<Record<string, unknown>>;
@@ -1821,9 +1912,11 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
         title: String(r.title),
         description: String(r.description || ''),
         questionCount: Number(r.question_count),
+        frqCount: Number(r.frq_count || 0),
         cardCount: Number(r.card_count),
         chapterCount: Number(r.chapter_count),
         includeFigureCrops: Number(r.include_figure_crops) === 1,
+        includeProgress: Number(r.include_progress) === 1,
         createdAt: String(r.created_at_utc),
         revokedAt: r.revoked_at_utc ? String(r.revoked_at_utc) : null,
       })),
@@ -1844,7 +1937,7 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
     db.exec('BEGIN IMMEDIATE');
     try {
       db.prepare(
-        `UPDATE shared_banks SET revoked_at_utc = ?, questions_json = '[]', cards_json = '[]', include_figure_crops = 0 WHERE token = ?`
+        `UPDATE shared_banks SET revoked_at_utc = ?, questions_json = '[]', cards_json = '[]', frq_prompts_json = '[]', workspace_meta_json = '{}', include_figure_crops = 0, include_progress = 0 WHERE token = ?`
       ).run(nowIso(), token);
       db.prepare('DELETE FROM share_asset_grants WHERE share_token = ?').run(token);
       db.exec('COMMIT');
@@ -1873,12 +1966,16 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
         description: String(row.description || ''),
         schemaVersion: Number(row.schema_version),
         includeFigureCrops: Number(row.include_figure_crops) === 1,
+        includeProgress: Number(row.include_progress) === 1,
         questionCount: Number(row.question_count),
+        frqCount: Number(row.frq_count || 0),
         cardCount: Number(row.card_count),
         chapterCount: Number(row.chapter_count),
         createdAt: String(row.created_at_utc),
         questions: safeJsonParse(row.questions_json as string, []),
         cards: safeJsonParse(row.cards_json as string, []),
+        frqPrompts: safeJsonParse(row.frq_prompts_json as string, []),
+        workspaceMeta: safeJsonParse(row.workspace_meta_json as string, {}),
       },
     });
   });
@@ -2302,6 +2399,12 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
 
       res.status(201).json({
         documentId: docId,
+        assetId,
+        pdfUrl: `/api/v1/assets/${encodeURIComponent(assetId)}`,
+        pagesPerSheet: 1,
+        anchorPdfPage: 1,
+        anchorPrintedPage: Math.max(1, 1 - detectedPageOffset),
+        anchorSide: 'left',
         title,
         pageCount: inspected.pageCount,
         billablePages,
@@ -2398,8 +2501,25 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
           included: obj.included === false ? false : true,
         };
       });
-      const pageOffset = Number.isFinite(Number(req.body?.pageOffset)) ? Math.floor(Number(req.body.pageOffset)) : 0;
-      const chapters = buildConfirmedChapterSpans(sanitizedEntries, pageOffset, Number(doc.page_count));
+      const pagesPerSheet: 1 | 2 = Number(req.body?.pagesPerSheet) === 2 ? 2 : 1;
+      const anchorPdfPage = Number.isFinite(Number(req.body?.anchorPdfPage))
+        ? Math.max(1, Math.min(Number(doc.page_count), Math.floor(Number(req.body.anchorPdfPage))))
+        : null;
+      const anchorPrintedPage = Number.isFinite(Number(req.body?.anchorPrintedPage))
+        ? Math.floor(Number(req.body.anchorPrintedPage))
+        : null;
+      const anchorSide: 'left' | 'right' = req.body?.anchorSide === 'right' ? 'right' : 'left';
+      const pageOffset = Number.isFinite(Number(req.body?.pageOffset))
+        ? Math.floor(Number(req.body.pageOffset))
+        : anchorPdfPage !== null && anchorPrintedPage !== null
+        ? anchorPdfPage - anchorPrintedPage
+        : 0;
+      const chapters = buildConfirmedChapterSpans(sanitizedEntries, pageOffset, Number(doc.page_count), {
+        pagesPerSheet,
+        anchorPdfPage,
+        anchorPrintedPage,
+        anchorSide,
+      });
       const cfg = getPipelineConfig();
       const mcqDensity = normalizeMcqDensity(req.body?.mcqDensity ?? doc.mcq_density);
       const billablePages = Math.max(
@@ -2440,15 +2560,30 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       db.prepare(
         `UPDATE source_documents
          SET toc_json = ?, toc_source = 'manual', detected_page_offset = ?,
+             pages_per_sheet = ?, anchor_pdf_page = ?, anchor_printed_page = ?, anchor_side = ?,
              offset_verification_json = ?, toc_confirmed = 1, updated_at_utc = ?
          WHERE id = ?`
-      ).run(JSON.stringify(chapters), pageOffset, JSON.stringify(offsetVerification), nowIso(), documentId);
+      ).run(
+        JSON.stringify(chapters),
+        pageOffset,
+        pagesPerSheet,
+        anchorPdfPage,
+        anchorPrintedPage,
+        anchorSide,
+        JSON.stringify(offsetVerification),
+        nowIso(),
+        documentId
+      );
 
       res.json({
         documentId,
         tocSource: 'manual',
         tocConfirmed: true,
         pageOffset,
+        pagesPerSheet,
+        anchorPdfPage,
+        anchorPrintedPage,
+        anchorSide,
         offsetVerification,
         chapters,
         billablePages,
@@ -2798,7 +2933,7 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
     const user = req.user!;
     const documentId = clampString(req.body?.documentId, 100);
     const cfg = getPipelineConfig();
-    const onlyChapter1 = Boolean(req.body?.onlyChapter1) && cfg.enableCh1Trial;
+    const onlyChapter1 = Boolean(req.body?.onlyChapter1) && (cfg.enableCh1Trial || Boolean(req.body?.useFreeCredits));
     const mcqDensity = normalizeMcqDensity(req.body?.mcqDensity);
 
     const doc = db
@@ -2838,21 +2973,66 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       return;
     }
 
-    // Strict testing gate: require valid security phrase before proceeding, bypassing credits entirely.
-    const bypassCheck = verifyIngestBypassPhrase(req.body?.bypassPhrase);
-    if (!bypassCheck.ok) {
-      res.status(403).json({ error: bypassCheck.error || 'Security phrase is required to proceed.' });
-      return;
+    const useFreeCreditsCh1 = Boolean(req.body?.useFreeCredits) && Boolean(req.body?.onlyChapter1);
+    const hasBypassInput = Boolean(String(req.body?.bypassPhrase || '').trim());
+    let creditsBypassed = false;
+    let creditsReservedTotal = 0;
+
+    if (useFreeCreditsCh1 && !hasBypassInput) {
+      // Allow onboarding/first-chapter generation directly against user's free credit balance.
+      const ch1 = targetChapters[0];
+      const ch1Pages = Math.max(1, ch1.pageEnd - ch1.pageStart + 1);
+      const tokenPricing = getTokenPricingParams();
+      const ch1Quote = computeItemizedQuoteCredits({
+        pageCount: ch1Pages,
+        chapterCount: 1,
+        config: generationConfig,
+        pricing: tokenPricing,
+      });
+      // Reserve what is required up to the user's available free-credit cap for onboarding Ch1
+      const bal = billing.ensureBalanceRow(user.id);
+      const availCredits = Math.floor(bal.balanceMicros / MICROS_PER_CREDIT);
+      const ch1CostCredits = Math.max(1, Math.min(ch1Quote.creditsRequired, Math.max(1, availCredits)));
+      if (availCredits < 1) {
+        res.status(402).json({
+          error: 'Insufficient credits to start Chapter 1. Verify a student email or add credits to continue.',
+        });
+        return;
+      }
+      try {
+        billing.reserveCredits({
+          userId: user.id,
+          costMicros: ch1CostCredits * MICROS_PER_CREDIT,
+          reason: 'pdf_reserve',
+          refType: 'document',
+          refId: documentId,
+          idempotencyKey: `pdf_reserve_ch1:${documentId}`,
+        });
+      } catch (err) {
+        const status = err instanceof BillingError ? err.status : 402;
+        res.status(status).json({ error: (err as Error).message });
+        return;
+      }
+      creditsReservedTotal = ch1CostCredits;
+      creditsBypassed = false;
+    } else {
+      // Strict testing gate: require valid security phrase before proceeding, bypassing credits entirely.
+      const bypassCheck = verifyIngestBypassPhrase(req.body?.bypassPhrase);
+      if (!bypassCheck.ok) {
+        res.status(403).json({ error: bypassCheck.error || 'Security phrase is required to proceed.' });
+        return;
+      }
+      creditsBypassed = true;
     }
 
     const trialGrantedPages = 0;
     try {
       const quote = {
-        creditsRequired: 0,
+        creditsRequired: creditsReservedTotal,
         densityMultiplier: cfg.densityMultipliers[mcqDensity],
         baseRateCreditsPerPage: cfg.baseRateCreditsPerPage,
       };
-      const chapterCredits = targetChapters.map(() => 0);
+      const chapterCredits = targetChapters.map((_, idx) => (idx === 0 ? creditsReservedTotal : 0));
 
       const ts = nowIso();
       db.exec('BEGIN IMMEDIATE');
@@ -2914,8 +3094,8 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
         documentId,
         mcqDensity: generationConfig.mcqCount,
         generationConfig,
-        creditsReserved: 0,
-        creditsBypassed: true,
+        creditsReserved: creditsReservedTotal,
+        creditsBypassed,
         trialGrantedPages,
         queuedChapters: targetChapters.length,
       });
@@ -3008,6 +3188,8 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
         });
         return {
           id: String(d.id),
+          assetId: String(d.asset_id || ''),
+          pdfUrl: d.asset_id ? `/api/v1/assets/${encodeURIComponent(String(d.asset_id))}` : null,
           workspaceId: String(d.workspace_id),
           title: String(d.title),
           pageCount: Number(d.page_count),
@@ -3017,6 +3199,10 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
           tocSource: String(d.toc_source || 'bookmarks'),
           tocConfirmed: Number(d.toc_confirmed || 0) === 1,
           detectedPageOffset: Number(d.detected_page_offset || 0),
+          pagesPerSheet: Number(d.pages_per_sheet || 1) === 2 ? 2 : 1,
+          anchorPdfPage: d.anchor_pdf_page != null ? Number(d.anchor_pdf_page) : null,
+          anchorPrintedPage: d.anchor_printed_page != null ? Number(d.anchor_printed_page) : null,
+          anchorSide: String(d.anchor_side || 'left') === 'right' ? 'right' : 'left',
           offsetVerification: d.offset_verification_json
             ? safeJsonParse(String(d.offset_verification_json), null)
             : null,
@@ -3181,10 +3367,31 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       }
       const st = String(run.stage);
       if (st === 'topic_lock') bucket.topics.push(...parsedItems);
-      else if (st === 'pass1_qa') bucket.baseQa.push(...parsedItems);
-      else if (st === 'pass1_cards') bucket.keypointCards.push(...parsedItems);
-      else if (st === 'pass1_frq') bucket.frqs.push(...parsedItems);
-      else if (st === 'pass2_foils') bucket.foils.push(...parsedItems);
+      else if (st === 'pass1_qa') {
+        const seen = new Set(bucket.baseQa.map((x) => String(x.q || '').trim().toLowerCase()));
+        for (const item of parsedItems) {
+          const key = String(item.q || '').trim().toLowerCase();
+          if (key && seen.has(key)) continue;
+          if (key) seen.add(key);
+          bucket.baseQa.push(item);
+        }
+      } else if (st === 'pass1_cards') {
+        const seen = new Set(bucket.keypointCards.map((x) => String(x.point || '').trim().toLowerCase()));
+        for (const item of parsedItems) {
+          const key = String(item.point || '').trim().toLowerCase();
+          if (key && seen.has(key)) continue;
+          if (key) seen.add(key);
+          bucket.keypointCards.push(item);
+        }
+      } else if (st === 'pass1_frq') {
+        const seen = new Set(bucket.frqs.map((x) => String(x.prompt || '').trim().toLowerCase()));
+        for (const item of parsedItems) {
+          const key = String(item.prompt || '').trim().toLowerCase();
+          if (key && seen.has(key)) continue;
+          if (key) seen.add(key);
+          bucket.frqs.push(item);
+        }
+      } else if (st === 'pass2_foils') bucket.foils.push(...parsedItems);
     }
 
     const safeTitle = String(doc.title || 'textbook')
@@ -3866,6 +4073,616 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       });
       res.status(502).json({ error: `Variant generation failed and credits were refunded: ${(err as Error).message}` });
     }
+  });
+
+  // --- Skinner Variable Rewards (Server-Enforced Caps: <=5/run, <=10/chapter, <=200/month) ---
+
+  const MONTHLY_BONUS_CREDIT_CAP = 200;
+  const PERFECT_RUN_MAX_CREDITS = 5;
+  const CHAPTER_COMPLETE_MAX_CREDITS = 10;
+
+  const REWARD_THEME_POOL = [
+    { id: 'aurora', label: 'Aurora Violet', swatch: '#9d6edb' },
+    { id: 'emerald', label: 'Sage Emerald', swatch: '#2fb87e' },
+    { id: 'amber', label: 'Solar Amber', swatch: '#dda03e' },
+    { id: 'cobalt', label: 'Deep Cobalt', swatch: '#4ea0d8' },
+    { id: 'rose', label: 'Velvet Rose', swatch: '#d96b88' },
+    { id: 'coral', label: 'Warm Coral', swatch: '#e07a5f' },
+  ];
+
+  const REWARD_COLLECTIBLE_POOL = [
+    { id: 'spark-prism', label: 'Focus Prism', rarity: 'common', desc: 'A tiny shard of unbroken focus.' },
+    { id: 'quiet-compass', label: 'Recall Compass', rarity: 'common', desc: 'Points straight at your weakest link.' },
+    { id: 'amber-hourglass', label: 'Steady Hourglass', rarity: 'uncommon', desc: 'Earned by holding steady under pressure.' },
+    { id: 'silver-quill', label: 'Silver Quill', rarity: 'uncommon', desc: 'Clean precision across the whole set.' },
+    { id: 'obsidian-crest', label: 'Mastery Crest', rarity: 'rare', desc: 'Awarded to finishers who go the distance.' },
+    { id: 'celestial-key', label: 'Vault Key', rarity: 'rare', desc: 'A collector emblem from the chapter vault.' },
+  ];
+
+  function currentMonthKey(): string {
+    return new Date().toISOString().slice(0, 7); // YYYY-MM UTC
+  }
+
+  function ensureRewardStateRow(userId: string): void {
+    db.prepare(
+      `INSERT OR IGNORE INTO reward_state (user_id, streak_freezes, free_library_unlocks, unlocked_themes_json, collectibles_json, updated_at_utc)
+       VALUES (?, 0, 0, '[]', '[]', ?)`
+    ).run(userId, nowIso());
+  }
+
+  function getRewardStatusPayload(userId: string) {
+    ensureRewardStateRow(userId);
+    const monthKey = currentMonthKey();
+    const state = db
+      .prepare(
+        'SELECT streak_freezes, free_library_unlocks, unlocked_themes_json, collectibles_json FROM reward_state WHERE user_id = ?'
+      )
+      .get(userId) as Record<string, unknown> | undefined;
+    const sumRow = db
+      .prepare('SELECT COALESCE(SUM(credit_amount), 0) AS earned FROM reward_events WHERE user_id = ? AND month_key = ?')
+      .get(userId, monthKey) as { earned: number } | undefined;
+    const monthlyEarned = Math.max(0, Number(sumRow?.earned || 0));
+    let unlockedThemes: string[] = [];
+    let collectibles: string[] = [];
+    try {
+      const parsed = JSON.parse(String(state?.unlocked_themes_json || '[]'));
+      if (Array.isArray(parsed)) unlockedThemes = parsed.filter((x) => typeof x === 'string');
+    } catch {
+      unlockedThemes = [];
+    }
+    try {
+      const parsed = JSON.parse(String(state?.collectibles_json || '[]'));
+      if (Array.isArray(parsed)) collectibles = parsed.filter((x) => typeof x === 'string');
+    } catch {
+      collectibles = [];
+    }
+    const bal = billing.ensureBalanceRow(userId);
+    return {
+      monthKey,
+      monthlyCreditsEarned: monthlyEarned,
+      monthlyCreditsCap: MONTHLY_BONUS_CREDIT_CAP,
+      monthlyCreditsRemaining: Math.max(0, MONTHLY_BONUS_CREDIT_CAP - monthlyEarned),
+      streakFreezes: Math.max(0, Number(state?.streak_freezes || 0)),
+      freeLibraryUnlocks: Math.max(0, Number(state?.free_library_unlocks || 0)),
+      unlockedThemes,
+      collectibles,
+      balanceCredits: bal.balanceMicros / MICROS_PER_CREDIT,
+    };
+  }
+
+  app.get('/api/v1/rewards/status', requireAuth, (req: AuthedRequest, res: Response) => {
+    res.json(getRewardStatusPayload(req.user!.id));
+  });
+
+  app.post('/api/v1/rewards/roll', requireAuth, (req: AuthedRequest, res: Response) => {
+    const user = req.user!;
+    if (!billing.checkRateLimit(`rewards_roll:${user.id}`, 20, 60 * 60 * 1000, true)) {
+      res.status(429).json({ error: 'Too many reward rolls. Please wait a bit.' });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const trigger = body.trigger === 'chapter_complete' ? 'chapter_complete' : body.trigger === 'perfect_run' ? 'perfect_run' : null;
+    if (!trigger) {
+      res.status(400).json({ error: 'Invalid reward trigger.' });
+      return;
+    }
+
+    const claimKeyRaw = clampString(body.claimKey, 160);
+    if (!claimKeyRaw || claimKeyRaw.length < 6) {
+      res.status(400).json({ error: 'Missing valid claim key.' });
+      return;
+    }
+    const scopedClaimKey = `${user.id}:${trigger}:${claimKeyRaw}`;
+
+    if (trigger === 'perfect_run') {
+      const scorePct = Number(body.scorePct);
+      const questionCount = Math.floor(Number(body.questionCount));
+      if (!Number.isFinite(scorePct) || scorePct < 100 || !Number.isFinite(questionCount) || questionCount < 10) {
+        res.status(400).json({ error: 'Perfect run rewards require 100% accuracy on at least 10 questions.' });
+        return;
+      }
+    } else {
+      const totalItems = Math.floor(Number(body.totalItems || 0));
+      if (!Number.isFinite(totalItems) || totalItems < 1) {
+        res.status(400).json({ error: 'Chapter completion requires a non-empty chapter.' });
+        return;
+      }
+    }
+
+    ensureRewardStateRow(user.id);
+    billing.ensureBalanceRow(user.id);
+    const monthKey = currentMonthKey();
+    const ts = nowIso();
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = db
+        .prepare('SELECT prize_kind, credit_amount, payload_json FROM reward_events WHERE claim_key = ?')
+        .get(scopedClaimKey) as { prize_kind: string; credit_amount: number; payload_json: string } | undefined;
+      if (existing) {
+        db.exec('COMMIT');
+        res.json({
+          alreadyClaimed: true,
+          prize: JSON.parse(existing.payload_json || '{}'),
+          status: getRewardStatusPayload(user.id),
+        });
+        return;
+      }
+
+      const state = db
+        .prepare(
+          'SELECT streak_freezes, free_library_unlocks, unlocked_themes_json, collectibles_json FROM reward_state WHERE user_id = ?'
+        )
+        .get(user.id) as Record<string, unknown>;
+      const sumRow = db
+        .prepare('SELECT COALESCE(SUM(credit_amount), 0) AS earned FROM reward_events WHERE user_id = ? AND month_key = ?')
+        .get(user.id, monthKey) as { earned: number } | undefined;
+
+      const earnedThisMonth = Math.max(0, Number(sumRow?.earned || 0));
+      const monthlyRemaining = Math.max(0, MONTHLY_BONUS_CREDIT_CAP - earnedThisMonth);
+      let streakFreezes = Math.max(0, Number(state.streak_freezes || 0));
+      let freeLibraryUnlocks = Math.max(0, Number(state.free_library_unlocks || 0));
+      const unlockedThemes: string[] = (() => {
+        try {
+          const p = JSON.parse(String(state.unlocked_themes_json || '[]'));
+          return Array.isArray(p) ? p.filter((x) => typeof x === 'string') : [];
+        } catch {
+          return [];
+        }
+      })();
+      const collectibles: string[] = (() => {
+        try {
+          const p = JSON.parse(String(state.collectibles_json || '[]'));
+          return Array.isArray(p) ? p.filter((x) => typeof x === 'string') : [];
+        } catch {
+          return [];
+        }
+      })();
+
+      const roll = crypto.randomInt(0, 100);
+      let prize: Record<string, unknown>;
+      let creditAmount = 0;
+
+      if (trigger === 'perfect_run') {
+        // Variable-ratio drop: ~62% chance to win a tangible prize, ~38% near-miss energy note
+        if (roll < 38) {
+          prize = {
+            won: false,
+            kind: 'none',
+            rarity: 'common',
+            title: 'Vault stayed locked',
+            description: 'Clean 100% run! The next perfect set might crack it open.',
+            credits: 0,
+          };
+        } else if (roll < 64 && monthlyRemaining >= 1) {
+          const tiers = [1, 2, 2, 3, 5];
+          const picked = tiers[crypto.randomInt(0, tiers.length)];
+          creditAmount = Math.min(picked, PERFECT_RUN_MAX_CREDITS, monthlyRemaining);
+          prize = {
+            won: true,
+            kind: 'credits',
+            rarity: creditAmount >= 5 ? 'rare' : creditAmount >= 3 ? 'uncommon' : 'common',
+            title: `+${creditAmount} bonus credit${creditAmount === 1 ? '' : 's'}`,
+            description: 'Added straight to your Osmosis balance.',
+            credits: creditAmount,
+          };
+        } else if (roll < 78) {
+          streakFreezes += 1;
+          prize = {
+            won: true,
+            kind: 'streak_freeze',
+            rarity: 'uncommon',
+            title: 'Streak Freeze',
+            description: 'Protects your daily streak if life interrupts a day.',
+            credits: 0,
+          };
+        } else if (roll < 90) {
+          const locked = REWARD_COLLECTIBLE_POOL.filter((c) => !collectibles.includes(c.id));
+          const item = (locked.length ? locked : REWARD_COLLECTIBLE_POOL)[
+            crypto.randomInt(0, locked.length ? locked.length : REWARD_COLLECTIBLE_POOL.length)
+          ];
+          if (!collectibles.includes(item.id)) collectibles.push(item.id);
+          prize = {
+            won: true,
+            kind: 'collectible',
+            rarity: item.rarity,
+            title: item.label,
+            description: item.desc,
+            itemId: item.id,
+            credits: 0,
+          };
+        } else {
+          const locked = REWARD_THEME_POOL.filter((t) => !unlockedThemes.includes(t.id));
+          if (locked.length > 0) {
+            const theme = locked[crypto.randomInt(0, locked.length)];
+            unlockedThemes.push(theme.id);
+            prize = {
+              won: true,
+              kind: 'theme',
+              rarity: 'uncommon',
+              title: `${theme.label} Accent`,
+              description: 'New accent swatch unlocked for your workspaces.',
+              itemId: theme.id,
+              swatch: theme.swatch,
+              credits: 0,
+            };
+          } else if (monthlyRemaining >= 1) {
+            creditAmount = Math.min(3, PERFECT_RUN_MAX_CREDITS, monthlyRemaining);
+            prize = {
+              won: true,
+              kind: 'credits',
+              rarity: 'uncommon',
+              title: `+${creditAmount} bonus credits`,
+              description: 'Converted from a duplicate theme drop.',
+              credits: creditAmount,
+            };
+          } else {
+            streakFreezes += 1;
+            prize = {
+              won: true,
+              kind: 'streak_freeze',
+              rarity: 'uncommon',
+              title: 'Streak Freeze',
+              description: 'Monthly bonus credit cap reached, so we packed a Streak Freeze instead.',
+              credits: 0,
+            };
+          }
+        }
+      } else {
+        // Chapter completion chest (guaranteed drop, rare 6% free Shared Library set!)
+        if (roll < 6) {
+          freeLibraryUnlocks += 1;
+          prize = {
+            won: true,
+            kind: 'free_library_set',
+            rarity: 'mythic',
+            title: '1 Free Library Set',
+            description: 'Ultra-rare drop! Redeem any published set in the Shared Library for free.',
+            credits: 0,
+          };
+        } else if (roll < 52 && monthlyRemaining >= 1) {
+          const tiers = [3, 5, 5, 8, 10];
+          const picked = tiers[crypto.randomInt(0, tiers.length)];
+          creditAmount = Math.min(picked, CHAPTER_COMPLETE_MAX_CREDITS, monthlyRemaining);
+          prize = {
+            won: true,
+            kind: 'credits',
+            rarity: creditAmount >= 8 ? 'rare' : 'uncommon',
+            title: `+${creditAmount} bonus credits`,
+            description: 'Chapter vault bonus added to your balance.',
+            credits: creditAmount,
+          };
+        } else if (roll < 70) {
+          streakFreezes += 1;
+          prize = {
+            won: true,
+            kind: 'streak_freeze',
+            rarity: 'uncommon',
+            title: 'Streak Freeze',
+            description: 'Keep your streak alive on busy days.',
+            credits: 0,
+          };
+        } else if (roll < 86) {
+          const locked = REWARD_COLLECTIBLE_POOL.filter((c) => !collectibles.includes(c.id));
+          const item = (locked.length ? locked : REWARD_COLLECTIBLE_POOL)[
+            crypto.randomInt(0, locked.length ? locked.length : REWARD_COLLECTIBLE_POOL.length)
+          ];
+          if (!collectibles.includes(item.id)) collectibles.push(item.id);
+          prize = {
+            won: true,
+            kind: 'collectible',
+            rarity: 'rare',
+            title: item.label,
+            description: item.desc,
+            itemId: item.id,
+            credits: 0,
+          };
+        } else {
+          const locked = REWARD_THEME_POOL.filter((t) => !unlockedThemes.includes(t.id));
+          if (locked.length > 0) {
+            const theme = locked[crypto.randomInt(0, locked.length)];
+            unlockedThemes.push(theme.id);
+            prize = {
+              won: true,
+              kind: 'theme',
+              rarity: 'uncommon',
+              title: `${theme.label} Accent`,
+              description: 'New accent swatch unlocked for your workspaces.',
+              itemId: theme.id,
+              swatch: theme.swatch,
+              credits: 0,
+            };
+          } else {
+            freeLibraryUnlocks += 1;
+            prize = {
+              won: true,
+              kind: 'free_library_set',
+              rarity: 'mythic',
+              title: '1 Free Library Set',
+              description: 'You unlocked every theme — claim a Shared Library set on us!',
+              credits: 0,
+            };
+          }
+        }
+      }
+
+      db.prepare(
+        `UPDATE reward_state
+         SET streak_freezes = ?, free_library_unlocks = ?, unlocked_themes_json = ?, collectibles_json = ?, updated_at_utc = ?
+         WHERE user_id = ?`
+      ).run(
+        streakFreezes,
+        freeLibraryUnlocks,
+        JSON.stringify(unlockedThemes),
+        JSON.stringify(collectibles),
+        ts,
+        user.id
+      );
+
+      const eventId = crypto.randomUUID();
+      db.prepare(
+        `INSERT INTO reward_events (id, user_id, month_key, trigger_type, claim_key, prize_kind, credit_amount, payload_json, created_at_utc)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        eventId,
+        user.id,
+        monthKey,
+        trigger,
+        scopedClaimKey,
+        String(prize.kind || 'none'),
+        creditAmount,
+        JSON.stringify(prize),
+        ts
+      );
+
+      if (creditAmount > 0) {
+        const deltaMicros = creditAmount * MICROS_PER_CREDIT;
+        db.prepare(
+          'UPDATE credit_balances SET balance_micros = balance_micros + ?, updated_at_utc = ? WHERE user_id = ?'
+        ).run(deltaMicros, ts, user.id);
+        db.prepare(
+          `INSERT INTO credit_ledger (id, user_id, delta_micros, reason, ref_type, ref_id, idempotency_key, created_at_utc)
+           VALUES (?, ?, ?, 'reward_bonus', 'reward_event', ?, ?, ?)`
+        ).run(crypto.randomUUID(), user.id, deltaMicros, eventId, `reward:${eventId}`, ts);
+      }
+
+      db.exec('COMMIT');
+      res.json({
+        alreadyClaimed: false,
+        prize,
+        status: getRewardStatusPayload(user.id),
+      });
+    } catch (err) {
+      db.exec('ROLLBACK');
+      console.error('Reward roll failed:', err);
+      res.status(500).json({ error: 'Could not roll reward.' });
+    }
+  });
+
+  // --- Shared Library (Use-Only for Users; Publishing Strictly Admin-Only via ADMIN_EMAILS) ---
+
+  app.get('/api/v1/library', (_req: AuthedRequest, res: Response) => {
+    const rows = db
+      .prepare(
+        `SELECT id, slug, title, description, subject, credit_price, question_count, card_count, frq_count, chapter_count, created_at_utc, updated_at_utc
+         FROM library_sets
+         ORDER BY created_at_utc DESC
+         LIMIT 200`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    res.json({
+      sets: rows.map((r) => ({
+        id: String(r.id),
+        slug: String(r.slug),
+        title: String(r.title),
+        description: String(r.description || ''),
+        subject: String(r.subject || 'General'),
+        creditPrice: Math.max(0, Number(r.credit_price || 0)),
+        questionCount: Math.max(0, Number(r.question_count || 0)),
+        cardCount: Math.max(0, Number(r.card_count || 0)),
+        frqCount: Math.max(0, Number(r.frq_count || 0)),
+        chapterCount: Math.max(0, Number(r.chapter_count || 0)),
+        createdAt: String(r.created_at_utc),
+        updatedAt: String(r.updated_at_utc),
+      })),
+    });
+  });
+
+  app.post('/api/v1/library', requireAdmin, (req: AuthedRequest, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const title = clampString(body.title, 100);
+    if (!title) {
+      res.status(400).json({ error: 'Set title is required.' });
+      return;
+    }
+    const description = clampString(body.description, 500);
+    const subject = clampString(body.subject, 60, 'General') || 'General';
+    const creditPrice = Math.max(0, Math.min(5000, Math.floor(Number(body.creditPrice) || 0)));
+
+    const cleanQuestions = sanitizeQuestionsForStorage(body.questions).map((q) => ({
+      ...q,
+      citation: undefined,
+      progress: undefined,
+    }));
+    const cleanCards = sanitizeCardsForStorage(body.cards).map((c) => ({
+      ...c,
+      citation: undefined,
+      reviewedAt: null,
+    }));
+    const cleanFrqs = sanitizeFrqPromptsForStorage(body.frqPrompts, false);
+
+    if (cleanQuestions.length === 0 && cleanCards.length === 0 && cleanFrqs.length === 0) {
+      res.status(400).json({ error: 'Published set must include at least one question, card, or prompt.' });
+      return;
+    }
+
+    const chapters = new Set<string>();
+    for (const q of cleanQuestions) chapters.add(String((q as Record<string, unknown>).chapter || 'Unsorted'));
+    for (const c of cleanCards) chapters.add(String((c as Record<string, unknown>).chapter || 'Unsorted'));
+    for (const f of cleanFrqs) chapters.add(String(f.chapter || 'Unsorted'));
+
+    const id = crypto.randomUUID();
+    const baseSlug =
+      title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48) || 'study-set';
+    const slug = `${baseSlug}-${crypto.randomBytes(3).toString('hex')}`;
+    const ts = nowIso();
+
+    const workspaceMeta = {
+      settings: body.settings && typeof body.settings === 'object' ? body.settings : {},
+      topicMeta: body.topicMeta && typeof body.topicMeta === 'object' ? body.topicMeta : {},
+    };
+
+    db.prepare(
+      `INSERT INTO library_sets (
+        id, slug, title, description, subject, credit_price,
+        questions_json, cards_json, frq_prompts_json, workspace_meta_json,
+        question_count, card_count, frq_count, chapter_count,
+        published_by_user_id, created_at_utc, updated_at_utc
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      slug,
+      title,
+      description,
+      subject,
+      creditPrice,
+      JSON.stringify(cleanQuestions),
+      JSON.stringify(cleanCards),
+      JSON.stringify(cleanFrqs),
+      JSON.stringify(workspaceMeta),
+      cleanQuestions.length,
+      cleanCards.length,
+      cleanFrqs.length,
+      chapters.size,
+      req.user!.id,
+      ts,
+      ts
+    );
+
+    res.status(201).json({
+      set: {
+        id,
+        slug,
+        title,
+        description,
+        subject,
+        creditPrice,
+        questionCount: cleanQuestions.length,
+        cardCount: cleanCards.length,
+        frqCount: cleanFrqs.length,
+        chapterCount: chapters.size,
+        createdAt: ts,
+        updatedAt: ts,
+      },
+    });
+  });
+
+  app.post('/api/v1/library/:id/claim', (req: AuthedRequest, res: Response) => {
+    const id = clampString(req.params.id, 100);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid library set id.' });
+      return;
+    }
+    const row = db.prepare('SELECT * FROM library_sets WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    if (!row) {
+      res.status(404).json({ error: 'Library set not found.' });
+      return;
+    }
+
+    const creditPrice = Math.max(0, Number(row.credit_price || 0));
+    const useFreeUnlock = Boolean((req.body as Record<string, unknown> | undefined)?.useFreeUnlock);
+    let paymentMethod: 'free' | 'free_token' | 'credits' = 'free';
+
+    if (creditPrice > 0) {
+      if (!req.user) {
+        res.status(401).json({ error: 'Sign in required to unlock paid library sets.' });
+        return;
+      }
+      const userId = req.user.id;
+      if (useFreeUnlock) {
+        ensureRewardStateRow(userId);
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          const r = db
+            .prepare('SELECT free_library_unlocks FROM reward_state WHERE user_id = ?')
+            .get(userId) as { free_library_unlocks: number } | undefined;
+          const avail = Math.max(0, Number(r?.free_library_unlocks || 0));
+          if (avail < 1) {
+            db.exec('ROLLBACK');
+            res.status(400).json({ error: 'You do not have a free library set unlock available.' });
+            return;
+          }
+          db.prepare(
+            'UPDATE reward_state SET free_library_unlocks = free_library_unlocks - 1, updated_at_utc = ? WHERE user_id = ?'
+          ).run(nowIso(), userId);
+          db.exec('COMMIT');
+          paymentMethod = 'free_token';
+        } catch (err) {
+          db.exec('ROLLBACK');
+          res.status(500).json({ error: 'Could not redeem free unlock.' });
+          return;
+        }
+      } else {
+        try {
+          billing.reserveCredits({
+            userId,
+            costMicros: creditPrice * MICROS_PER_CREDIT,
+            reason: 'library_unlock',
+            refType: 'library_set',
+            refId: id,
+            idempotencyKey: `library_unlock:${userId}:${id}:${crypto.randomUUID()}`,
+          });
+          paymentMethod = 'credits';
+        } catch (err) {
+          const status = (err as { status?: number }).status || 402;
+          res.status(status).json({ error: (err as Error).message || 'Insufficient credits.' });
+          return;
+        }
+      }
+    }
+
+    const questions = JSON.parse(String(row.questions_json || '[]'));
+    const cards = JSON.parse(String(row.cards_json || '[]'));
+    const frqPrompts = JSON.parse(String(row.frq_prompts_json || '[]'));
+    const workspaceMeta = JSON.parse(String(row.workspace_meta_json || '{}'));
+
+    res.json({
+      paymentMethod,
+      snapshot: {
+        token: `lib-${String(row.id)}`,
+        title: String(row.title),
+        description: String(row.description || ''),
+        schemaVersion: 2,
+        includeFigureCrops: false,
+        includeProgress: false,
+        questionCount: Number(row.question_count || 0),
+        cardCount: Number(row.card_count || 0),
+        frqCount: Number(row.frq_count || 0),
+        chapterCount: Number(row.chapter_count || 0),
+        createdAt: String(row.created_at_utc),
+        questions,
+        cards,
+        frqPrompts,
+        workspaceMeta,
+      },
+      rewardStatus: req.user ? getRewardStatusPayload(req.user.id) : null,
+    });
+  });
+
+  app.delete('/api/v1/library/:id', requireAdmin, (req: AuthedRequest, res: Response) => {
+    const id = clampString(req.params.id, 100);
+    const info = db.prepare('DELETE FROM library_sets WHERE id = ?').run(id);
+    if (info.changes === 0) {
+      res.status(404).json({ error: 'Library set not found.' });
+      return;
+    }
+    res.json({ ok: true });
   });
 
   // Unknown API routes return clean JSON 404

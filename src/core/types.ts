@@ -278,6 +278,8 @@ export interface WorkspaceSettings {
   questionFormat?: 'both' | 'mcq' | 'frq'; // default 'both'
   enabledModes?: StudyContentMode[]; // ordered opinionated workspace modes: subset of ['cards', 'mcq', 'frq']
   accentColor?: string | null; // optional per-workspace accent hex
+  chapterOrder?: string[]; // user-defined chapter display order
+  emptyChapters?: string[]; // explicitly created chapters that currently have zero items
 }
 
 export interface ActiveRunItem {
@@ -365,11 +367,21 @@ export interface ShareLinkInfo {
   title: string;
   description: string;
   questionCount: number;
+  frqCount?: number;
   cardCount: number;
   chapterCount: number;
   includeFigureCrops?: boolean;
+  includeProgress?: boolean;
   createdAt: string;
   revokedAt: string | null;
+}
+
+export interface SharedWorkspaceMeta {
+  settings?: Partial<WorkspaceSettings>;
+  topicMeta?: Workspace['topicMeta'];
+  sessions?: Workspace['sessions'];
+  checkpoints?: Workspace['checkpoints'];
+  achievements?: Workspace['achievements'];
 }
 
 export interface SharedBankSnapshot {
@@ -378,12 +390,16 @@ export interface SharedBankSnapshot {
   description: string;
   schemaVersion: number;
   questionCount: number;
+  frqCount?: number;
   cardCount: number;
   chapterCount: number;
   includeFigureCrops?: boolean;
+  includeProgress?: boolean;
   createdAt: string;
-  questions: Array<Omit<Question, 'progress' | 'updatedAt'>>;
-  cards: Array<Pick<KeyPointCard, 'id' | 'chapter' | 'topic' | 'point' | 'cardKind' | 'bullets'>>;
+  questions: Array<Omit<Question, 'progress' | 'updatedAt'> & { progress?: Question['progress'] }>;
+  cards: Array<Pick<KeyPointCard, 'id' | 'chapter' | 'topic' | 'point' | 'cardKind' | 'bullets'> & { reviewedAt?: string | null }>;
+  frqPrompts?: FrqPrompt[];
+  workspaceMeta?: SharedWorkspaceMeta | null;
 }
 
 export interface AchievementDef {
@@ -525,6 +541,8 @@ export interface ItemizedQuoteBreakdown {
 
 export interface SourceDocumentSummary {
   id: string;
+  assetId?: string;
+  pdfUrl?: string | null;
   workspaceId: string;
   title: string;
   pageCount: number;
@@ -534,6 +552,10 @@ export interface SourceDocumentSummary {
   tocSource?: 'bookmarks' | 'llm_composed' | 'llm_fallback' | 'draft_heuristic' | 'chunk_fallback' | 'manual' | string;
   tocConfirmed?: boolean;
   detectedPageOffset?: number;
+  pagesPerSheet?: 1 | 2;
+  anchorPdfPage?: number | null;
+  anchorPrintedPage?: number | null;
+  anchorSide?: 'left' | 'right';
   offsetVerification?: OffsetVerificationSummary | null;
   tocPagesDetected?: number[];
   generationConfig?: GenerationConfig;
@@ -597,6 +619,12 @@ export interface ManualTocEntry {
 
 export interface PdfQuoteResponse {
   documentId: string;
+  assetId?: string;
+  pdfUrl?: string | null;
+  pagesPerSheet?: 1 | 2;
+  anchorPdfPage?: number | null;
+  anchorPrintedPage?: number | null;
+  anchorSide?: 'left' | 'right';
   title: string;
   pageCount: number;
   billablePages?: number;

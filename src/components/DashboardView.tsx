@@ -74,6 +74,8 @@ export function DashboardView() {
     discardDraft,
     openCardsForTopic,
     setScopeImportance,
+    renameChapter,
+    setChapterOrder,
     setView,
   } = useOsmosis();
 
@@ -82,6 +84,9 @@ export function DashboardView() {
   const [selectedChapter, setSelectedChapter] = useState<string | null>(null);
   const [expandedStepDetails, setExpandedStepDetails] = useState<Record<string, boolean>>({});
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
+  const [editingChapter, setEditingChapter] = useState<string | null>(null);
+  const [editChapterName, setEditChapterName] = useState('');
+  const [editChapterPos, setEditChapterPos] = useState(1);
 
   const heroInnerRef = useRef<HTMLDivElement>(null);
   const chaptersSectionRef = useRef<HTMLElement>(null);
@@ -144,8 +149,21 @@ export function DashboardView() {
       for (const p of frqPrompts) names.add(p.chapter || 'Unsorted');
     }
 
+    const customOrder = activeWorkspace.settings.chapterOrder || [];
+    const orderIndex = new Map<string, number>();
+    customOrder.forEach((ch, idx) => {
+      if (!orderIndex.has(ch)) orderIndex.set(ch, idx);
+    });
+
     return Array.from(names)
-      .sort(naturalCompare)
+      .sort((a, b) => {
+        const ia = orderIndex.get(a);
+        const ib = orderIndex.get(b);
+        if (ia !== undefined && ib !== undefined) return ia - ib;
+        if (ia !== undefined) return -1;
+        if (ib !== undefined) return 1;
+        return naturalCompare(a, b);
+      })
       .map((chapter): ChapterBundle | null => {
         const rows = mcqEnabled
           ? topicRows
@@ -217,7 +235,16 @@ export function DashboardView() {
         };
       })
       .filter((x): x is ChapterBundle => x !== null);
-  }, [activeWorkspace.cards, activeWorkspace.topicMeta, cardsEnabled, frqEnabled, frqPrompts, mcqEnabled, topicRows]);
+  }, [
+    activeWorkspace.cards,
+    activeWorkspace.settings.chapterOrder,
+    activeWorkspace.topicMeta,
+    cardsEnabled,
+    frqEnabled,
+    frqPrompts,
+    mcqEnabled,
+    topicRows,
+  ]);
 
   const filteredSheetChapters = useMemo(() => {
     const q = sheetQuery.trim().toLowerCase();
@@ -507,7 +534,7 @@ export function DashboardView() {
   const readinessHeadline = !hasAnyContent
     ? 'Add study material to begin'
     : mcqEnabled && dueCount > 0
-    ? `${dueCount} weak to review`
+    ? `${dueCount} ${dueCount === 1 ? 'question needs' : 'questions need'} review`
     : recommendedBundle && recommendedBundle.doneUnits < recommendedBundle.totalUnits
     ? `Continue ${recommendedBundle.chapter}`
     : 'All caught up';
@@ -571,7 +598,7 @@ export function DashboardView() {
       <section className="raycast-hero-desktop sticky top-0 z-0 -mx-4 -mt-[calc(0.5rem+env(safe-area-inset-top))] bg-[var(--bg-surface)] px-4 pt-[calc(0.85rem+env(safe-area-inset-top))] pb-6 sm:-mx-6 sm:px-6 lg:static lg:mx-0 lg:mt-0 lg:bg-transparent lg:p-0">
         <div
           ref={heroInnerRef}
-          className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.2fr)_minmax(310px,0.9fr)] lg:items-center lg:gap-8 lg:p-7"
+          className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.35fr)_minmax(244px,0.68fr)] lg:items-center lg:gap-6 lg:p-6"
         >
           {/* Multi-layer Concentric Arc + Minimal Flat Status Lines */}
           <div className="flex flex-col items-center text-center">
@@ -722,9 +749,13 @@ export function DashboardView() {
             </div>
           </div>
 
-          {/* Desktop Frosted Calendar (headerless) */}
-          <div className="hidden lg:block rounded-2xl border border-[var(--glass-line)] bg-[var(--bg-canvas)]/35 p-5 shadow-[inset_0_1px_0_var(--glass-specular)] backdrop-blur-lg">
-            <CalendarWidget sessions={activeWorkspace.sessions} compact />
+          {/* Compact Desktop Calendar (browsable to exam date) */}
+          <div className="hidden lg:block rounded-2xl border border-[var(--glass-line)] bg-[var(--bg-canvas)]/28 p-3.5 backdrop-blur-md">
+            <CalendarWidget
+              sessions={activeWorkspace.sessions}
+              examDate={activeWorkspace.settings.targetExamDate || activeWorkspace.settings.examDate || null}
+              compact
+            />
           </div>
         </div>
       </section>
@@ -837,12 +868,18 @@ export function DashboardView() {
                       percent={bundle.progressPct}
                       ringLabel="done"
                       metaLine={metaLine}
-                      footerText={footerParts.join(' · ')}
+                      footerText={footerParts.length > 0 ? footerParts.join(' · ') : 'No items yet'}
                       dimmed={bundle.importance === 'skip'}
                       selected={isSelected}
                       onClick={() =>
                         setSelectedChapter((cur) => (cur === bundle.chapter ? null : bundle.chapter))
                       }
+                      onEditChapter={() => {
+                        const idx = chapterBundles.findIndex((b) => b.chapter === bundle.chapter);
+                        setEditingChapter(bundle.chapter);
+                        setEditChapterName(bundle.chapter);
+                        setEditChapterPos(idx >= 0 ? idx + 1 : 1);
+                      }}
                     />
                   </div>
                 );
@@ -930,8 +967,21 @@ export function DashboardView() {
                     step === 'cards'
                       ? `${selectedBundle.cardsDone} / ${selectedBundle.cardsTotal} reviewed`
                       : step === 'mcq'
-                      ? `${selectedBundle.mcqMastered} / ${selectedBundle.mcqTotal} mastered${selectedBundle.mcqDue > 0 ? ` · ${selectedBundle.mcqDue} weak` : ''}`
-                      : `${selectedBundle.frqAttempted} / ${selectedBundle.frqTotal} attempted`;
+                      ? [
+                          `${selectedBundle.mcqMastered}/${selectedBundle.mcqTotal} mastered`,
+                          selectedBundle.mcqLearning > 0 ? `${selectedBundle.mcqLearning} learning` : '',
+                          selectedBundle.mcqDue > 0 ? `${selectedBundle.mcqDue} weak` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                      : [
+                          `${selectedBundle.frqFullCredit}/${selectedBundle.frqTotal} full credit`,
+                          selectedBundle.frqAttempted - selectedBundle.frqFullCredit > 0
+                            ? `${selectedBundle.frqAttempted - selectedBundle.frqFullCredit} learning`
+                            : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ');
 
                   const hasTopics = step === 'mcq' && selectedBundle.topicRows.length > 0;
                   const hasPrompts = step === 'frq' && selectedBundle.frqs.length > 0;
@@ -1019,27 +1069,60 @@ export function DashboardView() {
                             </div>
                           </div>
 
-                          {/* Step Progress Bar */}
-                          <div className="mt-3.5 flex items-center gap-3">
-                            <div
-                              className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--bg-canvas)]/80"
-                              role="progressbar"
-                              aria-valuenow={stepPct}
-                              aria-valuemin={0}
-                              aria-valuemax={100}
-                              aria-label={`${STUDY_MODE_META[step].label} progress`}
-                            >
-                              <div
-                                className={`progress-gloss h-full rounded-full transition-all duration-200 ${
-                                  done ? 'bg-[var(--state-mastered)]' : 'bg-[var(--accent)]'
-                                }`}
-                                style={{ width: `${stepPct}%` }}
-                              />
-                            </div>
-                            <span className="w-9 text-right font-mono text-[11px] font-medium text-[var(--text-secondary)] tabular-nums">
-                              {stepPct}%
-                            </span>
-                          </div>
+                          {/* Step Multi-State Progress Bar (mastered / learning / weak / unseen) */}
+                          {(() => {
+                            const masteredSeg =
+                              step === 'cards'
+                                ? selectedBundle.cardsDone
+                                : step === 'mcq'
+                                ? selectedBundle.mcqMastered
+                                : selectedBundle.frqFullCredit;
+                            const learningSeg =
+                              step === 'mcq'
+                                ? selectedBundle.mcqLearning
+                                : step === 'frq'
+                                ? Math.max(0, selectedBundle.frqAttempted - selectedBundle.frqFullCredit)
+                                : 0;
+                            const weakSeg = step === 'mcq' ? selectedBundle.mcqDue : 0;
+                            const denom = Math.max(1, stepTotal);
+                            const mPct = (masteredSeg / denom) * 100;
+                            const lPct = (learningSeg / denom) * 100;
+                            const wPct = (weakSeg / denom) * 100;
+                            return (
+                              <div className="mt-3.5 flex items-center gap-3">
+                                <div
+                                  className="flex h-2 flex-1 overflow-hidden rounded-full bg-[var(--bg-canvas)]/80"
+                                  role="progressbar"
+                                  aria-valuenow={stepPct}
+                                  aria-valuemin={0}
+                                  aria-valuemax={100}
+                                  aria-label={`${STUDY_MODE_META[step].label} progress`}
+                                >
+                                  {mPct > 0 && (
+                                    <div
+                                      className="h-full bg-[var(--state-mastered)] transition-all duration-200"
+                                      style={{ width: `${mPct}%` }}
+                                    />
+                                  )}
+                                  {lPct > 0 && (
+                                    <div
+                                      className="h-full bg-[var(--state-learning)] transition-all duration-200"
+                                      style={{ width: `${lPct}%` }}
+                                    />
+                                  )}
+                                  {wPct > 0 && (
+                                    <div
+                                      className="h-full bg-[var(--state-due)] transition-all duration-200"
+                                      style={{ width: `${wPct}%` }}
+                                    />
+                                  )}
+                                </div>
+                                <span className="w-9 text-right font-mono text-[11px] font-medium text-[var(--text-secondary)] tabular-nums">
+                                  {stepPct}%
+                                </span>
+                              </div>
+                            );
+                          })()}
 
                           {/* Expandable Topics / Prompts matching the exact same rounded frosted style */}
                           {canExpand && (
@@ -1134,19 +1217,39 @@ export function DashboardView() {
                                           </div>
                                         </div>
 
-                                        <div className="flex items-center gap-2.5">
-                                          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--bg-canvas)]/80">
-                                            <div
-                                              className={`progress-gloss h-full rounded-full transition-all duration-200 ${
-                                                pct >= 100 ? 'bg-[var(--state-mastered)]' : 'bg-[var(--accent)]'
-                                              }`}
-                                              style={{ width: `${pct}%` }}
-                                            />
-                                          </div>
-                                          <span className="w-8 text-right font-mono text-[10.5px] text-[var(--text-muted)] tabular-nums">
-                                            {pct}%
-                                          </span>
-                                        </div>
+                                        {(() => {
+                                          const denom = Math.max(1, row.total);
+                                          const mPct = (row.mastered / denom) * 100;
+                                          const lPct = ((row.learning + row.consolidating) / denom) * 100;
+                                          const wPct = (row.due / denom) * 100;
+                                          return (
+                                            <div className="flex items-center gap-2.5">
+                                              <div className="flex h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--bg-canvas)]/80">
+                                                {mPct > 0 && (
+                                                  <div
+                                                    className="h-full bg-[var(--state-mastered)] transition-all duration-200"
+                                                    style={{ width: `${mPct}%` }}
+                                                  />
+                                                )}
+                                                {lPct > 0 && (
+                                                  <div
+                                                    className="h-full bg-[var(--state-learning)] transition-all duration-200"
+                                                    style={{ width: `${lPct}%` }}
+                                                  />
+                                                )}
+                                                {wPct > 0 && (
+                                                  <div
+                                                    className="h-full bg-[var(--state-due)] transition-all duration-200"
+                                                    style={{ width: `${wPct}%` }}
+                                                  />
+                                                )}
+                                              </div>
+                                              <span className="w-8 text-right font-mono text-[10.5px] text-[var(--text-muted)] tabular-nums">
+                                                {pct}%
+                                              </span>
+                                            </div>
+                                          );
+                                        })()}
                                       </div>
                                     );
                                   })}
@@ -1283,6 +1386,104 @@ export function DashboardView() {
             </div>
           )}
         </div>
+      </Modal>
+
+      {/* Edit Chapter Modal (long-press or right-click on a chapter card) */}
+      <Modal
+        open={Boolean(editingChapter)}
+        onClose={() => setEditingChapter(null)}
+        title="Edit chapter"
+        description="Rename this chapter or change its position in your study path."
+        size="sm"
+      >
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!editingChapter) return;
+            const trimmed = editChapterName.trim();
+            const currentNames = chapterBundles.map((b) => b.chapter);
+            const fromIdx = currentNames.indexOf(editingChapter);
+            const targetName = trimmed && trimmed !== editingChapter ? trimmed : editingChapter;
+            if (fromIdx >= 0) {
+              const clampedPos = Math.max(1, Math.min(currentNames.length, editChapterPos)) - 1;
+              const reordered = [...currentNames];
+              const [moved] = reordered.splice(fromIdx, 1);
+              reordered.splice(clampedPos, 0, moved);
+              const mapped = reordered.map((c) => (c === editingChapter ? targetName : c));
+              if (targetName !== editingChapter) {
+                renameChapter(editingChapter, targetName);
+                setSelectedChapter((cur) => (cur === editingChapter ? targetName : cur));
+              }
+              setChapterOrder(mapped);
+            } else if (targetName !== editingChapter) {
+              renameChapter(editingChapter, targetName);
+              setSelectedChapter((cur) => (cur === editingChapter ? targetName : cur));
+            }
+            setEditingChapter(null);
+          }}
+        >
+          <label className="block space-y-1.5">
+            <span className="text-xs font-medium text-[var(--text-secondary)]">Chapter name</span>
+            <input
+              type="text"
+              value={editChapterName}
+              onChange={(e) => setEditChapterName(e.target.value)}
+              maxLength={120}
+              data-autofocus
+              className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+              placeholder="Chapter title"
+            />
+          </label>
+          <div className="space-y-1.5">
+            <span className="text-xs font-medium text-[var(--text-secondary)]">Order position</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={editChapterPos <= 1}
+                onClick={() => setEditChapterPos((p) => Math.max(1, p - 1))}
+                className="btn-glass rounded-full px-3.5 py-2 text-xs font-medium disabled:opacity-40"
+              >
+                Earlier
+              </button>
+              <select
+                value={editChapterPos}
+                onChange={(e) => setEditChapterPos(Number(e.target.value))}
+                className="glass-input flex-1 rounded-xl px-3 py-2 text-sm text-center font-mono tabular-nums"
+              >
+                {chapterBundles.map((_, idx) => (
+                  <option key={idx + 1} value={idx + 1}>
+                    Position {idx + 1} of {chapterBundles.length}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={editChapterPos >= chapterBundles.length}
+                onClick={() => setEditChapterPos((p) => Math.min(chapterBundles.length, p + 1))}
+                className="btn-glass rounded-full px-3.5 py-2 text-xs font-medium disabled:opacity-40"
+              >
+                Later
+              </button>
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setEditingChapter(null)}
+              className="btn-glass rounded-full px-4 py-2 text-xs font-medium"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={!editChapterName.trim()}
+              className="btn-primary rounded-full px-5 py-2 text-xs font-semibold disabled:opacity-40"
+            >
+              Save changes
+            </button>
+          </div>
+        </form>
       </Modal>
 
       <ConfirmDialog

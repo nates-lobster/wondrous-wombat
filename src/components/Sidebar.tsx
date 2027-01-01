@@ -9,6 +9,7 @@ import {
   Coins,
   FileText,
   FolderPlus,
+  Globe,
   HardDrive,
   Inbox,
   Layers,
@@ -57,6 +58,7 @@ const BASE_NAV_ITEMS: NavEntry[] = [
   { id: 'frq', label: 'Free Response', section: 'Study', icon: FileText },
   { id: 'flashcards', label: 'Key-Point Cards', section: 'Study', icon: Layers },
   { id: 'library', label: 'Question Bank', section: 'Content', icon: BookOpen },
+  { id: 'marketplace', label: 'Shared Library', section: 'Content', icon: Globe },
   { id: 'statistics', label: 'Statistics', section: 'System', icon: BarChart3 },
   { id: 'settings', label: 'Settings', section: 'System', icon: Settings },
   { id: 'admin', label: 'Admin Inbox', section: 'System', icon: Inbox },
@@ -75,6 +77,7 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
     activeWorkspace,
     switchWorkspace,
     createWorkspace,
+    importWorkspace,
     renameWorkspace,
     deleteWorkspace,
     themeMode,
@@ -469,6 +472,10 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
         onClose={() => setCreateOpen(false)}
         onCreate={(name, patch) => {
           createWorkspace(name, patch);
+          setCreateOpen(false);
+        }}
+        onImport={(ws, opts) => {
+          importWorkspace(ws, opts);
           setCreateOpen(false);
         }}
       />

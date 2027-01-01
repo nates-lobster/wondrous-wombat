@@ -134,9 +134,14 @@ export function AnchoredPopover({
           maxHeight: coords.maxH,
           zIndex,
         }}
-        className="liquid-dock overflow-y-auto overflow-x-hidden rounded-2xl text-[var(--text-primary)]"
+        className="liquid-dock overflow-hidden rounded-2xl text-[var(--text-primary)]"
       >
-        {children}
+        <div
+          className="relative z-10 overflow-y-auto overflow-x-hidden"
+          style={{ maxHeight: coords.maxH }}
+        >
+          {children}
+        </div>
       </div>
     </Portal>
   );

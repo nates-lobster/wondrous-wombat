@@ -7,7 +7,7 @@ interface ModalProps {
   onClose: () => void;
   title: string;
   description?: string;
-  size?: 'sm' | 'md' | 'lg' | 'xl';
+  size?: 'sm' | 'md' | 'lg' | 'xl' | 'wide';
   zIndex?: number;
   children: React.ReactNode;
   footer?: React.ReactNode;
@@ -21,6 +21,7 @@ const SIZE_CLASSES: Record<NonNullable<ModalProps['size']>, string> = {
   md: 'sm:max-w-xl',
   lg: 'sm:max-w-2xl',
   xl: 'sm:max-w-4xl',
+  wide: 'sm:max-w-6xl',
 };
 
 const FOCUSABLE_SELECTOR =
@@ -362,7 +363,7 @@ export function Modal({
             onPointerMove={handleChromePointerMove}
             onPointerUp={handleChromePointerUp}
             onPointerCancel={handleChromePointerUp}
-            className="touch-pan-x sm:touch-auto shrink-0"
+            className="relative z-10 touch-pan-x sm:touch-auto shrink-0"
           >
             <div className="flex justify-center pt-2.5 pb-0.5 sm:hidden" aria-hidden="true">
               <span className="h-1 w-10 rounded-full bg-[var(--text-muted)]/35" />
@@ -386,7 +387,7 @@ export function Modal({
                     type="button"
                     onClick={onClose}
                     aria-label="Close dialog"
-                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                    className="btn-glass inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -397,14 +398,14 @@ export function Modal({
 
           <div
             ref={bodyRef}
-            className={`smooth-scroll flex-1 overflow-y-auto overflow-x-hidden px-4 py-4 sm:px-5 ${
+            className={`relative z-10 smooth-scroll flex-1 overflow-y-auto overflow-x-hidden px-4 py-4 sm:px-5 ${
               footer ? '' : 'pb-[max(1rem,env(safe-area-inset-bottom))] sm:pb-4'
             }`}
           >
             {children}
           </div>
           {footer && (
-            <div className="flex items-center justify-end gap-2.5 border-t border-[var(--glass-line)] px-4 pt-3 pb-[max(0.85rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-3.5 shrink-0">
+            <div className="relative z-10 flex items-center justify-end gap-2.5 border-t border-[var(--glass-line)] px-4 pt-3 pb-[max(0.85rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-3.5 shrink-0">
               {footer}
             </div>
           )}
