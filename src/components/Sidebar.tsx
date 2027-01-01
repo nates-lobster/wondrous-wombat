@@ -61,7 +61,7 @@ const BASE_NAV_ITEMS: NavEntry[] = [
   { id: 'marketplace', label: 'Shared Library', section: 'Content', icon: Globe },
   { id: 'statistics', label: 'Statistics', section: 'System', icon: BarChart3 },
   { id: 'settings', label: 'Settings', section: 'System', icon: Settings },
-  { id: 'admin', label: 'Admin Inbox', section: 'System', icon: Inbox },
+  { id: 'admin', label: 'Admin Dashboard', section: 'System', icon: Inbox },
 ];
 
 interface SidebarProps {

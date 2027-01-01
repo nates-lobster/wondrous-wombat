@@ -2156,6 +2156,368 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
     res.json({ ok: true });
   });
 
+  app.get('/api/v1/admin/telemetry', requireAdmin, (_req: AuthedRequest, res: Response) => {
+    const userRows = db
+      .prepare(
+        `SELECT u.id, u.email, u.display_name, u.role,
+                u.email_verified_at_utc, u.edu_email, u.edu_email_verified_at_utc,
+                u.created_at_utc, u.updated_at_utc,
+                COALESCE(cb.balance_micros, 0) AS balance_micros
+         FROM users u
+         LEFT JOIN credit_balances cb ON cb.user_id = u.id
+         ORDER BY u.created_at_utc DESC`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    const ledgerRows = db
+      .prepare(
+        `SELECT user_id,
+                SUM(CASE WHEN delta_micros < 0 THEN -delta_micros ELSE 0 END) AS spent_micros,
+                SUM(CASE WHEN delta_micros > 0 THEN delta_micros ELSE 0 END) AS granted_micros,
+                SUM(CASE WHEN delta_micros > 0 AND reason = 'stripe_purchase' THEN delta_micros ELSE 0 END) AS purchased_micros
+         FROM credit_ledger
+         GROUP BY user_id`
+      )
+      .all() as Array<Record<string, unknown>>;
+    const ledgerByUser = new Map<string, { spent: number; granted: number; purchased: number }>();
+    for (const r of ledgerRows) {
+      ledgerByUser.set(String(r.user_id), {
+        spent: Number(r.spent_micros || 0) / MICROS_PER_CREDIT,
+        granted: Number(r.granted_micros || 0) / MICROS_PER_CREDIT,
+        purchased: Number(r.purchased_micros || 0) / MICROS_PER_CREDIT,
+      });
+    }
+
+    const wsRows = db
+      .prepare(
+        `SELECT w.user_id,
+                COUNT(DISTINCT w.id) AS workspace_count,
+                MAX(w.updated_at_utc) AS last_ws_updated,
+                (SELECT COUNT(*) FROM questions q JOIN workspaces w2 ON w2.id = q.workspace_id WHERE w2.user_id = w.user_id AND w2.deleted_at_utc IS NULL) AS question_count,
+                (SELECT COUNT(*) FROM cards c JOIN workspaces w2 ON w2.id = c.workspace_id WHERE w2.user_id = w.user_id AND w2.deleted_at_utc IS NULL) AS card_count,
+                (SELECT COUNT(*) FROM frq_prompts f JOIN workspaces w2 ON w2.id = f.workspace_id WHERE w2.user_id = w.user_id AND w2.deleted_at_utc IS NULL) AS frq_count
+         FROM workspaces w
+         WHERE w.deleted_at_utc IS NULL
+         GROUP BY w.user_id`
+      )
+      .all() as Array<Record<string, unknown>>;
+    const wsByUser = new Map<
+      string,
+      { workspaceCount: number; questionCount: number; cardCount: number; frqCount: number; lastWsUpdated: string | null }
+    >();
+    for (const r of wsRows) {
+      wsByUser.set(String(r.user_id), {
+        workspaceCount: Number(r.workspace_count || 0),
+        questionCount: Number(r.question_count || 0),
+        cardCount: Number(r.card_count || 0),
+        frqCount: Number(r.frq_count || 0),
+        lastWsUpdated: r.last_ws_updated ? String(r.last_ws_updated) : null,
+      });
+    }
+
+    const studyRows = db
+      .prepare(
+        `SELECT w.user_id,
+                COUNT(*) AS session_count,
+                COALESCE(SUM(s.active_duration_ms), 0) AS duration_ms,
+                COALESCE(SUM(s.total_count), 0) AS total_count,
+                COALESCE(SUM(s.correct_count), 0) AS correct_count,
+                MAX(s.completed_at_utc) AS last_study_at
+         FROM study_sessions s
+         JOIN workspaces w ON w.id = s.workspace_id
+         WHERE w.deleted_at_utc IS NULL
+         GROUP BY w.user_id`
+      )
+      .all() as Array<Record<string, unknown>>;
+    const studyByUser = new Map<
+      string,
+      { sessions: number; durationMs: number; totalCount: number; correctCount: number; lastStudyAt: string | null }
+    >();
+    for (const r of studyRows) {
+      studyByUser.set(String(r.user_id), {
+        sessions: Number(r.session_count || 0),
+        durationMs: Number(r.duration_ms || 0),
+        totalCount: Number(r.total_count || 0),
+        correctCount: Number(r.correct_count || 0),
+        lastStudyAt: r.last_study_at ? String(r.last_study_at) : null,
+      });
+    }
+
+    const docRows = db
+      .prepare(
+        `SELECT user_id,
+                COUNT(*) AS doc_count,
+                COALESCE(SUM(page_count), 0) AS page_count,
+                MAX(created_at_utc) AS last_doc_at
+         FROM source_documents
+         GROUP BY user_id`
+      )
+      .all() as Array<Record<string, unknown>>;
+    const docByUser = new Map<string, { docCount: number; pageCount: number; lastDocAt: string | null }>();
+    for (const r of docRows) {
+      docByUser.set(String(r.user_id), {
+        docCount: Number(r.doc_count || 0),
+        pageCount: Number(r.page_count || 0),
+        lastDocAt: r.last_doc_at ? String(r.last_doc_at) : null,
+      });
+    }
+
+    const sessionRows = db
+      .prepare(
+        `SELECT user_id, MAX(created_at_utc) AS last_session_at
+         FROM sessions
+         GROUP BY user_id`
+      )
+      .all() as Array<Record<string, unknown>>;
+    const sessionByUser = new Map<string, string>();
+    for (const r of sessionRows) {
+      if (r.last_session_at) sessionByUser.set(String(r.user_id), String(r.last_session_at));
+    }
+
+    const nowMs = Date.now();
+    const cutoff7d = nowMs - 7 * 24 * 60 * 60 * 1000;
+    const cutoff30d = nowMs - 30 * 24 * 60 * 60 * 1000;
+
+    let verifiedUsers = 0;
+    let eduVerifiedUsers = 0;
+    let activeUsers7d = 0;
+    let activeUsers30d = 0;
+    let totalCreditsBalance = 0;
+    let totalCreditsSpent = 0;
+    let totalCreditsPurchased = 0;
+    let totalStudyDurationMs = 0;
+    let totalStudySessions = 0;
+    let totalQuestionsAnswered = 0;
+    let totalCorrectAnswers = 0;
+    let totalWorkspaces = 0;
+    let totalQuestions = 0;
+    let totalCards = 0;
+    let totalFrqs = 0;
+    let totalDocuments = 0;
+    let totalPdfPages = 0;
+
+    const users = userRows.map((u) => {
+      const id = String(u.id);
+      const email = String(u.email);
+      const rawRole = String(u.role || 'user');
+      const isAdmin = isAdminEmailOrRole(email, rawRole);
+      const emailVerified = Boolean(u.email_verified_at_utc);
+      const eduEmailVerified = Boolean(u.edu_email_verified_at_utc);
+      const balanceCredits = Number((Number(u.balance_micros || 0) / MICROS_PER_CREDIT).toFixed(2));
+      const ledger = ledgerByUser.get(id) || { spent: 0, granted: 0, purchased: 0 };
+      const ws = wsByUser.get(id) || {
+        workspaceCount: 0,
+        questionCount: 0,
+        cardCount: 0,
+        frqCount: 0,
+        lastWsUpdated: null,
+      };
+      const study = studyByUser.get(id) || {
+        sessions: 0,
+        durationMs: 0,
+        totalCount: 0,
+        correctCount: 0,
+        lastStudyAt: null,
+      };
+      const docs = docByUser.get(id) || { docCount: 0, pageCount: 0, lastDocAt: null };
+      const lastSessionAt = sessionByUser.get(id) || null;
+
+      const candidates = [
+        String(u.updated_at_utc),
+        lastSessionAt,
+        ws.lastWsUpdated,
+        study.lastStudyAt,
+        docs.lastDocAt,
+      ].filter((v): v is string => Boolean(v));
+      const lastActiveAt =
+        candidates.sort((a, b) => Date.parse(b) - Date.parse(a))[0] || String(u.created_at_utc);
+      const lastActiveMs = Date.parse(lastActiveAt) || 0;
+
+      if (emailVerified) verifiedUsers += 1;
+      if (eduEmailVerified) eduVerifiedUsers += 1;
+      if (lastActiveMs >= cutoff7d) activeUsers7d += 1;
+      if (lastActiveMs >= cutoff30d) activeUsers30d += 1;
+
+      totalCreditsBalance += balanceCredits;
+      totalCreditsSpent += ledger.spent;
+      totalCreditsPurchased += ledger.purchased;
+      totalStudyDurationMs += study.durationMs;
+      totalStudySessions += study.sessions;
+      totalQuestionsAnswered += study.totalCount;
+      totalCorrectAnswers += study.correctCount;
+      totalWorkspaces += ws.workspaceCount;
+      totalQuestions += ws.questionCount;
+      totalCards += ws.cardCount;
+      totalFrqs += ws.frqCount;
+      totalDocuments += docs.docCount;
+      totalPdfPages += docs.pageCount;
+
+      return {
+        id,
+        email,
+        displayName: String(u.display_name || 'Learner'),
+        role: (isAdmin ? 'admin' : 'user') as 'admin' | 'user',
+        isAdmin,
+        emailVerified,
+        eduEmailVerified,
+        eduEmail: u.edu_email ? String(u.edu_email) : null,
+        balanceCredits,
+        creditsSpent: Number(ledger.spent.toFixed(2)),
+        creditsGranted: Number(ledger.granted.toFixed(2)),
+        studyDurationMs: study.durationMs,
+        studySessions: study.sessions,
+        itemsAnswered: study.totalCount,
+        accuracyPct:
+          study.totalCount > 0 ? Math.round((study.correctCount / study.totalCount) * 100) : null,
+        workspaceCount: ws.workspaceCount,
+        questionCount: ws.questionCount,
+        cardCount: ws.cardCount,
+        frqCount: ws.frqCount,
+        documentCount: docs.docCount,
+        pdfPages: docs.pageCount,
+        lastActiveAt,
+        createdAt: String(u.created_at_utc),
+      };
+    });
+
+    users.sort((a, b) => Date.parse(b.lastActiveAt) - Date.parse(a.lastActiveAt));
+
+    const jobAgg = db
+      .prepare(
+        `SELECT COUNT(*) AS total_jobs,
+                SUM(CASE WHEN stage = 'done' THEN 1 ELSE 0 END) AS done_jobs,
+                SUM(CASE WHEN stage = 'failed' THEN 1 ELSE 0 END) AS failed_jobs
+         FROM ingestion_jobs`
+      )
+      .get() as Record<string, unknown>;
+
+    const libAgg = db.prepare('SELECT COUNT(*) AS c FROM library_sets').get() as { c?: number };
+    const fbAgg = db
+      .prepare("SELECT COUNT(*) AS c FROM beta_feedback WHERE status IN ('new', 'triaged')")
+      .get() as { c?: number };
+
+    const llmRows = db
+      .prepare(
+        `SELECT model_id, stage, COUNT(*) AS calls,
+                SUM(prompt_tokens) AS prompt_tokens,
+                SUM(completion_tokens) AS completion_tokens,
+                SUM(reasoning_tokens) AS reasoning_tokens,
+                SUM(image_count) AS image_count,
+                SUM(estimated_cost_usd) AS estimated_cost_usd,
+                AVG(latency_ms) AS avg_latency_ms,
+                SUM(CASE WHEN finish_reason = 'length' THEN 1 ELSE 0 END) AS length_splits,
+                SUM(CASE WHEN error_summary IS NOT NULL THEN 1 ELSE 0 END) AS error_count
+         FROM llm_telemetry
+         GROUP BY model_id, stage
+         ORDER BY calls DESC, stage ASC`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    let llmTotalCalls = 0;
+    let llmTotalTokens = 0;
+    let llmTotalCostUsd = 0;
+    let llmErrorCount = 0;
+    const llmStages = llmRows.map((r) => {
+      const calls = Number(r.calls || 0);
+      const promptTokens = Number(r.prompt_tokens || 0);
+      const completionTokens = Number(r.completion_tokens || 0);
+      const reasoningTokens = Number(r.reasoning_tokens || 0);
+      const estimatedCostUsd = Number(Number(r.estimated_cost_usd || 0).toFixed(4));
+      const errorCount = Number(r.error_count || 0);
+      llmTotalCalls += calls;
+      llmTotalTokens += promptTokens + completionTokens + reasoningTokens;
+      llmTotalCostUsd += Number(r.estimated_cost_usd || 0);
+      llmErrorCount += errorCount;
+      return {
+        modelId: String(r.model_id),
+        stage: String(r.stage),
+        calls,
+        promptTokens,
+        completionTokens,
+        reasoningTokens,
+        imageCount: Number(r.image_count || 0),
+        estimatedCostUsd,
+        avgLatencyMs: Math.round(Number(r.avg_latency_ms || 0)),
+        lengthSplits: Number(r.length_splits || 0),
+        errorCount,
+      };
+    });
+
+    // 14-day daily study activity
+    const sinceDate = new Date(nowMs - 13 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const dailyRows = db
+      .prepare(
+        `SELECT substr(s.completed_at_utc, 1, 10) AS day_key,
+                COUNT(*) AS sessions,
+                COALESCE(SUM(s.active_duration_ms), 0) AS duration_ms,
+                COUNT(DISTINCT w.user_id) AS active_users
+         FROM study_sessions s
+         JOIN workspaces w ON w.id = s.workspace_id
+         WHERE w.deleted_at_utc IS NULL AND substr(s.completed_at_utc, 1, 10) >= ?
+         GROUP BY day_key`
+      )
+      .all(sinceDate) as Array<Record<string, unknown>>;
+    const dailyMap = new Map<string, { sessions: number; durationMs: number; activeUsers: number }>();
+    for (const r of dailyRows) {
+      dailyMap.set(String(r.day_key), {
+        sessions: Number(r.sessions || 0),
+        durationMs: Number(r.duration_ms || 0),
+        activeUsers: Number(r.active_users || 0),
+      });
+    }
+    const recentActivity: Array<{
+      date: string;
+      sessions: number;
+      durationMs: number;
+      activeUsers: number;
+    }> = [];
+    for (let i = 13; i >= 0; i--) {
+      const d = new Date(nowMs - i * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const hit = dailyMap.get(d);
+      recentActivity.push({
+        date: d,
+        sessions: hit?.sessions || 0,
+        durationMs: hit?.durationMs || 0,
+        activeUsers: hit?.activeUsers || 0,
+      });
+    }
+
+    res.json({
+      overview: {
+        totalUsers: users.length,
+        verifiedUsers,
+        eduVerifiedUsers,
+        activeUsers7d,
+        activeUsers30d,
+        totalCreditsBalance: Number(totalCreditsBalance.toFixed(2)),
+        totalCreditsSpent: Number(totalCreditsSpent.toFixed(2)),
+        totalCreditsPurchased: Number(totalCreditsPurchased.toFixed(2)),
+        totalStudyDurationMs,
+        totalStudySessions,
+        totalQuestionsAnswered,
+        totalCorrectAnswers,
+        totalWorkspaces,
+        totalQuestions,
+        totalCards,
+        totalFrqs,
+        totalDocuments,
+        totalPdfPages,
+        totalIngestionJobs: Number(jobAgg?.total_jobs || 0),
+        doneIngestionJobs: Number(jobAgg?.done_jobs || 0),
+        failedIngestionJobs: Number(jobAgg?.failed_jobs || 0),
+        totalLibrarySets: Number(libAgg?.c || 0),
+        openFeedbackCount: Number(fbAgg?.c || 0),
+        llmTotalCalls,
+        llmTotalTokens,
+        llmTotalCostUsd: Number(llmTotalCostUsd.toFixed(4)),
+        llmErrorCount,
+      },
+      users,
+      llmStages,
+      recentActivity,
+    });
+  });
+
   // --- Billing & Prepaid Credits ---
 
   app.get('/api/v1/billing/packs', requireAuth, (req: AuthedRequest, res: Response) => {

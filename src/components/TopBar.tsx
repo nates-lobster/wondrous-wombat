@@ -16,7 +16,7 @@ const VIEW_LABELS: Record<AppView, string> = {
   marketplace: 'Shared Library',
   statistics: 'Statistics',
   settings: 'Settings',
-  admin: 'Admin Inbox',
+  admin: 'Admin Dashboard',
 };
 
 export function TopBar() {

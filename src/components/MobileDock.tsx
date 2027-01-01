@@ -1017,7 +1017,7 @@ export function MobileDock() {
                 className="col-span-2 flex items-center gap-2.5 rounded-2xl border border-[var(--glass-line)] bg-[var(--bg-elevated)]/60 px-3.5 py-2.5 text-sm font-medium text-[var(--text-secondary)]"
               >
                 <Inbox className="h-4 w-4 text-[var(--accent-text)]" />
-                <span>Admin Inbox</span>
+                <span>Admin Dashboard</span>
               </button>
             )}
           </div>

@@ -69,7 +69,7 @@ const VIEW_LABELS: Record<string, string> = {
   library: 'Question Bank',
   statistics: 'Statistics',
   settings: 'Settings',
-  admin: 'Admin Inbox',
+  admin: 'Admin Dashboard',
 };
 
 const SECTION_STYLE: Record<ChangelogCategory, string> = {

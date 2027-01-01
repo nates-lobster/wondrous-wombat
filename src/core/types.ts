@@ -672,3 +672,85 @@ export interface PdfQuoteResponse {
   trialCoversChapter1: boolean;
   trialCh1Pages: number;
 }
+
+export interface AdminUserTelemetry {
+  id: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  isAdmin: boolean;
+  emailVerified: boolean;
+  eduEmailVerified: boolean;
+  eduEmail: string | null;
+  balanceCredits: number;
+  creditsSpent: number;
+  creditsGranted: number;
+  studyDurationMs: number;
+  studySessions: number;
+  itemsAnswered: number;
+  accuracyPct: number | null;
+  workspaceCount: number;
+  questionCount: number;
+  cardCount: number;
+  frqCount: number;
+  documentCount: number;
+  pdfPages: number;
+  lastActiveAt: string;
+  createdAt: string;
+}
+
+export interface AdminLlmTelemetryRow {
+  modelId: string;
+  stage: string;
+  calls: number;
+  promptTokens: number;
+  completionTokens: number;
+  reasoningTokens: number;
+  imageCount: number;
+  estimatedCostUsd: number;
+  avgLatencyMs: number;
+  lengthSplits: number;
+  errorCount: number;
+}
+
+export interface AdminDailyActivity {
+  date: string;
+  sessions: number;
+  durationMs: number;
+  activeUsers: number;
+}
+
+export interface AdminTelemetryResponse {
+  overview: {
+    totalUsers: number;
+    verifiedUsers: number;
+    eduVerifiedUsers: number;
+    activeUsers7d: number;
+    activeUsers30d: number;
+    totalCreditsBalance: number;
+    totalCreditsSpent: number;
+    totalCreditsPurchased: number;
+    totalStudyDurationMs: number;
+    totalStudySessions: number;
+    totalQuestionsAnswered: number;
+    totalCorrectAnswers: number;
+    totalWorkspaces: number;
+    totalQuestions: number;
+    totalCards: number;
+    totalFrqs: number;
+    totalDocuments: number;
+    totalPdfPages: number;
+    totalIngestionJobs: number;
+    doneIngestionJobs: number;
+    failedIngestionJobs: number;
+    totalLibrarySets: number;
+    openFeedbackCount: number;
+    llmTotalCalls: number;
+    llmTotalTokens: number;
+    llmTotalCostUsd: number;
+    llmErrorCount: number;
+  };
+  users: AdminUserTelemetry[];
+  llmStages: AdminLlmTelemetryRow[];
+  recentActivity: AdminDailyActivity[];
+}

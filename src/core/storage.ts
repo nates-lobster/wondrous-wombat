@@ -471,6 +471,8 @@ export const api = {
     apiFetch<{ ok: boolean }>(`/api/v1/admin/feedback/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+  adminGetTelemetry: () =>
+    apiFetch<import('./types').AdminTelemetryResponse>('/api/v1/admin/telemetry'),
   getBillingPacks: () =>
     apiFetch<{
       packs: import('./types').CreditPack[];
