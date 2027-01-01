@@ -3,6 +3,8 @@ import {
   ArrowUpRight,
   BookOpen,
   Inbox,
+  KeyRound,
+  Pencil,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -13,18 +15,22 @@ import { useOsmosis } from '../context/OsmosisContext';
 import { api } from '../core/storage';
 import type {
   AdminTelemetryResponse,
+  AdminUserTelemetry,
   BetaFeedbackCategory,
   BetaFeedbackItem,
   BetaFeedbackStatus,
+  UserAccountStatus,
+  UserRole,
 } from '../core/types';
 import { useToast } from './ui/ToastProvider';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { LiquidSegmented } from './ui/LiquidControls';
+import { Modal } from './ui/Modal';
 import { Portal, Z_MODAL } from './ui/Portal';
 
 type AdminTab = 'telemetry' | 'feedback';
 type UserSortKey = 'active' | 'time' | 'credits' | 'newest';
-type UserFilterKey = 'all' | 'admin' | 'edu';
+type UserFilterKey = 'all' | 'active' | 'restricted' | 'admin' | 'edu';
 
 const STATUS_OPTIONS: Array<BetaFeedbackStatus | 'all'> = ['all', 'new', 'triaged', 'fixed', 'dismissed'];
 const CATEGORY_OPTIONS: Array<BetaFeedbackCategory | 'all'> = ['all', 'bug', 'ui', 'idea', 'other'];
@@ -68,6 +74,26 @@ export function AdminInboxView() {
   const [userSearch, setUserSearch] = useState('');
   const [userFilter, setUserFilter] = useState<UserFilterKey>('all');
   const [userSort, setUserSort] = useState<UserSortKey>('active');
+
+  // User editing modal state
+  const [editingUser, setEditingUser] = useState<AdminUserTelemetry | null>(null);
+  const [editDisplayName, setEditDisplayName] = useState('');
+  const [editRole, setEditRole] = useState<UserRole>('user');
+  const [editStatus, setEditStatus] = useState<UserAccountStatus>('active');
+  const [editStatusReason, setEditStatusReason] = useState('');
+  const [savingUserMeta, setSavingUserMeta] = useState(false);
+
+  const [creditMode, setCreditMode] = useState<'delta' | 'exact'>('delta');
+  const [creditAmountInput, setCreditAmountInput] = useState('');
+  const [creditNoteInput, setCreditNoteInput] = useState('');
+  const [savingCredits, setSavingCredits] = useState(false);
+
+  const [resetPasswordInput, setResetPasswordInput] = useState('');
+  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [savingPassword, setSavingPassword] = useState(false);
+
+  const [deleteUserTarget, setDeleteUserTarget] = useState<AdminUserTelemetry | null>(null);
+  const [deletingUser, setDeletingUser] = useState(false);
 
   // Feedback state
   const [items, setItems] = useState<BetaFeedbackItem[]>([]);
@@ -132,6 +158,9 @@ export function AdminInboxView() {
     const list = telemetry?.users || [];
     const q = userSearch.trim().toLowerCase();
     const matched = list.filter((u) => {
+      const st = u.status || 'active';
+      if (userFilter === 'active' && st !== 'active') return false;
+      if (userFilter === 'restricted' && st === 'active') return false;
       if (userFilter === 'admin' && !u.isAdmin) return false;
       if (userFilter === 'edu' && !u.eduEmailVerified) return false;
       if (!q) return true;
@@ -144,6 +173,122 @@ export function AdminInboxView() {
       return Date.parse(b.lastActiveAt) - Date.parse(a.lastActiveAt);
     });
   }, [telemetry?.users, userSearch, userFilter, userSort]);
+
+  const openEditUser = (u: AdminUserTelemetry) => {
+    setEditingUser(u);
+    setEditDisplayName(u.displayName);
+    setEditRole(u.role);
+    setEditStatus(u.status || 'active');
+    setEditStatusReason(u.statusReason || '');
+    setCreditMode('delta');
+    setCreditAmountInput('');
+    setCreditNoteInput('');
+    setResetPasswordInput('');
+    setShowResetPassword(false);
+  };
+
+  const handleSaveUserMeta = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingUser) return;
+    setSavingUserMeta(true);
+    try {
+      const res = await api.adminUpdateUser(editingUser.id, {
+        displayName: editDisplayName.trim() || editingUser.displayName,
+        role: editRole,
+        status: editStatus,
+        statusReason: editStatus === 'active' ? '' : editStatusReason.trim(),
+      });
+      setEditingUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              displayName: res.user.displayName,
+              role: res.user.role,
+              isAdmin: res.user.isAdmin,
+              status: res.user.status || editStatus,
+              statusReason: res.statusReason,
+            }
+          : null
+      );
+      pushToast('Account settings updated.', 'success');
+      void loadTelemetry();
+    } catch (err) {
+      pushToast((err as Error).message || 'Could not update account settings.', 'error');
+    } finally {
+      setSavingUserMeta(false);
+    }
+  };
+
+  const handleApplyCredits = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingUser) return;
+    const raw = Number(creditAmountInput);
+    if (!Number.isFinite(raw)) {
+      pushToast('Enter a valid credit amount.', 'warning');
+      return;
+    }
+    if (creditMode === 'delta' && raw === 0) {
+      pushToast('Enter a non-zero adjustment.', 'warning');
+      return;
+    }
+    if (creditMode === 'exact' && raw < 0) {
+      pushToast('Balance cannot be negative.', 'warning');
+      return;
+    }
+    setSavingCredits(true);
+    try {
+      const res = await api.adminAdjustUserCredits(
+        editingUser.id,
+        creditMode === 'exact'
+          ? { balanceCredits: raw, note: creditNoteInput.trim() || undefined }
+          : { deltaCredits: raw, note: creditNoteInput.trim() || undefined }
+      );
+      setEditingUser((prev) => (prev ? { ...prev, balanceCredits: res.balanceCredits } : null));
+      setCreditAmountInput('');
+      setCreditNoteInput('');
+      pushToast(`Credit balance updated to ${formatCredits(res.balanceCredits)} cr.`, 'success');
+      void loadTelemetry();
+    } catch (err) {
+      pushToast((err as Error).message || 'Could not adjust credits.', 'error');
+    } finally {
+      setSavingCredits(false);
+    }
+  };
+
+  const handleResetUserPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingUser) return;
+    if (resetPasswordInput.length < 8) {
+      pushToast('Password must be at least 8 characters.', 'warning');
+      return;
+    }
+    setSavingPassword(true);
+    try {
+      await api.adminUpdateUser(editingUser.id, { newPassword: resetPasswordInput });
+      setResetPasswordInput('');
+      setShowResetPassword(false);
+      pushToast('Password updated and active sessions signed out.', 'success');
+    } catch (err) {
+      pushToast((err as Error).message || 'Could not reset password.', 'error');
+    } finally {
+      setSavingPassword(false);
+    }
+  };
+
+  const handleDeleteUserAccount = async (target: AdminUserTelemetry) => {
+    setDeletingUser(true);
+    try {
+      await api.adminDeleteUser(target.id);
+      if (editingUser?.id === target.id) setEditingUser(null);
+      setDeleteUserTarget(null);
+      pushToast(`Deleted account ${target.email}.`, 'info');
+      void loadTelemetry();
+    } catch (err) {
+      pushToast((err as Error).message || 'Could not delete account.', 'error');
+    } finally {
+      setDeletingUser(false);
+    }
+  };
 
   const screenshotSrc = (item: BetaFeedbackItem): string | null => {
     if (item.assetId) return `/api/v1/assets/${encodeURIComponent(item.assetId)}`;
@@ -458,6 +603,8 @@ export function AdminInboxView() {
                     className="glass-input rounded-full px-3 py-1.5 text-xs"
                   >
                     <option value="all">All users</option>
+                    <option value="active">Active</option>
+                    <option value="restricted">Suspended / Banned</option>
                     <option value="admin">Admins</option>
                     <option value="edu">.edu verified</option>
                   </select>
@@ -483,7 +630,7 @@ export function AdminInboxView() {
                 </div>
               ) : (
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[760px] text-left text-xs">
+                  <table className="w-full min-w-[820px] text-left text-xs">
                     <thead>
                       <tr className="border-b border-[var(--glass-line)] text-[11px] font-medium text-[var(--text-muted)]">
                         <th className="px-5 py-3">User</th>
@@ -491,7 +638,8 @@ export function AdminInboxView() {
                         <th className="px-4 py-3 text-right">Use Time</th>
                         <th className="px-4 py-3 text-right">Activity</th>
                         <th className="px-4 py-3 text-right">Content</th>
-                        <th className="px-5 py-3 text-right">Last Active</th>
+                        <th className="px-4 py-3 text-right">Last Active</th>
+                        <th className="px-5 py-3 text-right">Manage</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--glass-line)]">
@@ -500,6 +648,7 @@ export function AdminInboxView() {
                         if (u.isAdmin) metaParts.push('Admin');
                         if (u.eduEmailVerified) metaParts.push('.edu');
                         else if (u.emailVerified) metaParts.push('Verified');
+                        const accountStatus = u.status || 'active';
 
                         return (
                           <tr
@@ -507,8 +656,20 @@ export function AdminInboxView() {
                             className="transition-colors hover:bg-[var(--bg-subtle)]/40"
                           >
                             <td className="px-5 py-3">
-                              <div className="font-medium text-[var(--text-primary)]">
-                                {u.displayName}
+                              <div className="flex items-center gap-2">
+                                <span className="font-medium text-[var(--text-primary)]">
+                                  {u.displayName}
+                                </span>
+                                {accountStatus === 'banned' && (
+                                  <span className="text-[11px] font-medium text-[var(--state-due)]">
+                                    · Banned
+                                  </span>
+                                )}
+                                {accountStatus === 'suspended' && (
+                                  <span className="text-[11px] font-medium text-[var(--state-learning)]">
+                                    · Suspended
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[11px] text-[var(--text-muted)]">
                                 {metaParts.join(' · ')}
@@ -544,13 +705,24 @@ export function AdminInboxView() {
                                 {u.workspaceCount} ws · {u.documentCount} PDF
                               </div>
                             </td>
-                            <td className="px-5 py-3 text-right font-mono tabular-nums">
+                            <td className="px-4 py-3 text-right font-mono tabular-nums">
                               <div className="text-[var(--text-primary)]">
                                 {formatRelativeTime(u.lastActiveAt)}
                               </div>
                               <div className="text-[11px] text-[var(--text-muted)]">
                                 Joined {new Date(u.createdAt).toLocaleDateString()}
                               </div>
+                            </td>
+                            <td className="px-5 py-3 text-right">
+                              <button
+                                type="button"
+                                onClick={() => openEditUser(u)}
+                                aria-label={`Edit account ${u.email}`}
+                                className="btn-glass inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium text-[var(--text-primary)]"
+                              >
+                                <Pencil className="h-3 w-3" />
+                                Edit
+                              </button>
                             </td>
                           </tr>
                         );
@@ -833,6 +1005,258 @@ export function AdminInboxView() {
           </div>
         </Portal>
       )}
+
+      {/* Edit User Account Modal */}
+      <Modal
+        open={Boolean(editingUser)}
+        onClose={() => setEditingUser(null)}
+        title={editingUser ? `Edit ${editingUser.displayName}` : 'Edit user account'}
+        description={
+          editingUser
+            ? `${editingUser.email} · Balance: ${formatCredits(editingUser.balanceCredits)} cr`
+            : undefined
+        }
+        size="md"
+      >
+        {editingUser && (
+          <div className="space-y-6">
+            {/* Credit Balance Adjustment */}
+            <form onSubmit={(e) => void handleApplyCredits(e)} className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                    Credit balance
+                  </h3>
+                  <p className="text-xs text-[var(--text-muted)] tabular-nums">
+                    Current: {formatCredits(editingUser.balanceCredits)} cr ·{' '}
+                    {formatCredits(editingUser.creditsSpent)} spent
+                  </p>
+                </div>
+                <LiquidSegmented<'delta' | 'exact'>
+                  ariaLabel="Credit adjustment mode"
+                  circular
+                  size="xs"
+                  tone="accent"
+                  value={creditMode}
+                  onChange={setCreditMode}
+                  options={[
+                    { value: 'delta', label: 'Add / Subtract' },
+                    { value: 'exact', label: 'Set exact' },
+                  ]}
+                />
+              </div>
+
+              {creditMode === 'delta' && (
+                <div className="flex flex-wrap gap-1.5">
+                  {[50, 100, 500, -50].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setCreditAmountInput(String(preset))}
+                      className="btn-glass rounded-full px-3 py-1 font-mono text-xs tabular-nums text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    >
+                      {preset > 0 ? `+${preset}` : preset} cr
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <input
+                  type="number"
+                  step="0.01"
+                  value={creditAmountInput}
+                  onChange={(e) => setCreditAmountInput(e.target.value)}
+                  placeholder={creditMode === 'delta' ? 'e.g. 100 or -25' : 'New balance (cr)'}
+                  className="glass-input rounded-xl px-3.5 py-2 text-sm font-mono tabular-nums"
+                />
+                <input
+                  type="text"
+                  maxLength={120}
+                  value={creditNoteInput}
+                  onChange={(e) => setCreditNoteInput(e.target.value)}
+                  placeholder="Optional ledger note"
+                  className="glass-input rounded-xl px-3.5 py-2 text-sm"
+                />
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={savingCredits || !creditAmountInput.trim()}
+                  className="btn-primary rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-45"
+                >
+                  {savingCredits ? 'Applying...' : 'Apply credits'}
+                </button>
+              </div>
+            </form>
+
+            {/* Account Status, Name & Role */}
+            <form
+              onSubmit={(e) => void handleSaveUserMeta(e)}
+              className="space-y-3 border-t border-[var(--glass-line)] pt-5"
+            >
+              <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                Account status &amp; details
+              </h3>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block space-y-1 text-xs font-medium text-[var(--text-secondary)]">
+                  <span>Display name</span>
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={editDisplayName}
+                    onChange={(e) => setEditDisplayName(e.target.value)}
+                    className="glass-input w-full rounded-xl px-3 py-2 text-sm"
+                  />
+                </label>
+
+                <label className="block space-y-1 text-xs font-medium text-[var(--text-secondary)]">
+                  <span>Role</span>
+                  <select
+                    value={editRole}
+                    disabled={editingUser.id === user.id}
+                    onChange={(e) => setEditRole(e.target.value as UserRole)}
+                    className="glass-input w-full rounded-xl px-3 py-2 text-sm disabled:opacity-50"
+                  >
+                    <option value="user">Learner</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="space-y-2">
+                <span className="block text-xs font-medium text-[var(--text-secondary)]">
+                  Account status
+                </span>
+                <LiquidSegmented<UserAccountStatus>
+                  ariaLabel="Account status"
+                  circular
+                  size="sm"
+                  tone={
+                    editStatus === 'banned'
+                      ? 'neutral'
+                      : editStatus === 'suspended'
+                      ? 'learning'
+                      : 'accent'
+                  }
+                  value={editStatus}
+                  onChange={(next) => {
+                    if (editingUser.id === user.id && next !== 'active') {
+                      pushToast('You cannot suspend or ban your own admin account.', 'warning');
+                      return;
+                    }
+                    setEditStatus(next);
+                  }}
+                  options={[
+                    { value: 'active', label: 'Active' },
+                    { value: 'suspended', label: 'Suspended' },
+                    { value: 'banned', label: 'Banned' },
+                  ]}
+                />
+                {editStatus !== 'active' && (
+                  <input
+                    type="text"
+                    maxLength={240}
+                    value={editStatusReason}
+                    onChange={(e) => setEditStatusReason(e.target.value)}
+                    placeholder={
+                      editStatus === 'banned'
+                        ? 'Ban reason shown on sign-in attempt (optional)'
+                        : 'Suspension reason shown on sign-in attempt (optional)'
+                    }
+                    className="glass-input w-full rounded-xl px-3.5 py-2 text-sm"
+                  />
+                )}
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={savingUserMeta}
+                  className="btn-primary rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-45"
+                >
+                  {savingUserMeta ? 'Saving...' : 'Save account settings'}
+                </button>
+              </div>
+            </form>
+
+            {/* Password Reset */}
+            <form
+              onSubmit={(e) => void handleResetUserPassword(e)}
+              className="space-y-3 border-t border-[var(--glass-line)] pt-5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
+                    <KeyRound className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    Reset password
+                  </h3>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Sets a new password immediately and signs out existing sessions.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type={showResetPassword ? 'text' : 'password'}
+                  minLength={8}
+                  maxLength={200}
+                  value={resetPasswordInput}
+                  onChange={(e) => setResetPasswordInput(e.target.value)}
+                  placeholder="New password (8+ characters)"
+                  className="glass-input min-w-[200px] flex-1 rounded-xl px-3.5 py-2 text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowResetPassword((v) => !v)}
+                  className="btn-glass rounded-full px-3 py-2 text-xs font-medium text-[var(--text-secondary)]"
+                >
+                  {showResetPassword ? 'Hide' : 'Show'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingPassword || resetPasswordInput.length < 8}
+                  className="btn-glass rounded-full px-4 py-2 text-xs font-semibold text-[var(--text-primary)] disabled:opacity-45"
+                >
+                  {savingPassword ? 'Updating...' : 'Reset password'}
+                </button>
+              </div>
+            </form>
+
+            {/* Delete Account */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--glass-line)] pt-5">
+              <div>
+                <h3 className="text-sm font-semibold text-[var(--state-due)]">Delete account</h3>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Permanently removes this user, their workspaces, study logs, and credit history.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={editingUser.id === user.id || deletingUser}
+                onClick={() => setDeleteUserTarget(editingUser)}
+                className="btn-glass inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold text-[var(--state-due)] hover:bg-red-500/15 disabled:opacity-40"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Delete account
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <ConfirmDialog
+        open={Boolean(deleteUserTarget)}
+        title="Delete user account"
+        message={`Permanently delete ${deleteUserTarget?.email || 'this account'} and all of their workspaces, questions, study history, and credits? This cannot be undone.`}
+        confirmLabel={deletingUser ? 'Deleting...' : 'Delete account'}
+        destructive
+        onConfirm={() => {
+          if (deleteUserTarget) void handleDeleteUserAccount(deleteUserTarget);
+        }}
+        onCancel={() => setDeleteUserTarget(null)}
+      />
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}

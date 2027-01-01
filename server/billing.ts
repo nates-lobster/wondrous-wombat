@@ -350,6 +350,71 @@ export class BillingService {
   }
 
   /**
+   * Atomically adjusts a user's credit balance (by signed delta or target total) for admin moderation.
+   */
+  adminAdjustBalance(params: {
+    userId: string;
+    deltaMicros?: number;
+    targetMicros?: number;
+    adminUserId: string;
+    note?: string;
+  }): { balanceMicros: number; deltaMicros: number } {
+    this.ensureBalanceRow(params.userId);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const curRow = this.db
+        .prepare('SELECT balance_micros FROM credit_balances WHERE user_id = ?')
+        .get(params.userId) as { balance_micros: number } | undefined;
+      const currentMicros = Number(curRow?.balance_micros || 0);
+
+      let nextMicros: number;
+      if (params.targetMicros !== undefined) {
+        if (!Number.isInteger(params.targetMicros) || params.targetMicros < 0) {
+          throw new BillingError('Target balance must be zero or positive.', 400);
+        }
+        nextMicros = params.targetMicros;
+      } else if (params.deltaMicros !== undefined) {
+        if (!Number.isInteger(params.deltaMicros) || params.deltaMicros === 0) {
+          throw new BillingError('Credit adjustment must be non-zero.', 400);
+        }
+        nextMicros = Math.max(0, currentMicros + params.deltaMicros);
+      } else {
+        throw new BillingError('Specify either deltaMicros or targetMicros.', 400);
+      }
+
+      const appliedDelta = nextMicros - currentMicros;
+      const ts = nowIso();
+      this.db
+        .prepare('UPDATE credit_balances SET balance_micros = ?, updated_at_utc = ? WHERE user_id = ?')
+        .run(nextMicros, ts, params.userId);
+
+      if (appliedDelta !== 0) {
+        const cleanNote = String(params.note || '').trim().slice(0, 120);
+        this.db
+          .prepare(
+            `INSERT INTO credit_ledger (id, user_id, delta_micros, reason, ref_type, ref_id, idempotency_key, created_at_utc)
+             VALUES (?, ?, ?, 'admin_adjust', ?, ?, ?, ?)`
+          )
+          .run(
+            crypto.randomUUID(),
+            params.userId,
+            appliedDelta,
+            cleanNote ? `admin:${cleanNote}` : 'admin',
+            params.adminUserId,
+            `admin_adjust:${crypto.randomUUID()}`,
+            ts
+          );
+      }
+
+      this.db.exec('COMMIT');
+      return { balanceMicros: nextMicros, deltaMicros: appliedDelta };
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  /**
    * Atomically reserves credits inside BEGIN IMMEDIATE transaction checking balance >= cost.
    */
   reserveCredits(params: {

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import { Modal } from './Modal';
 import { Z_DIALOG } from './Portal';
 
@@ -26,6 +26,7 @@ export function PromptDialog({
   onCancel,
 }: PromptDialogProps) {
   const [value, setValue] = useState(defaultValue);
+  const formId = useId();
 
   useEffect(() => {
     if (open) setValue(defaultValue);
@@ -56,7 +57,7 @@ export function PromptDialog({
           </button>
           <button
             type="submit"
-            form="osmosis-prompt-form"
+            form={formId}
             disabled={!value.trim()}
             className="btn-primary whitespace-nowrap shrink-0 px-3.5 py-2 text-sm"
           >
@@ -65,7 +66,7 @@ export function PromptDialog({
         </>
       }
     >
-      <form id="osmosis-prompt-form" onSubmit={handleSubmit}>
+      <form id={formId} onSubmit={handleSubmit}>
         <label className="block text-sm font-medium text-[var(--text-secondary)]">
           {label}
           <input

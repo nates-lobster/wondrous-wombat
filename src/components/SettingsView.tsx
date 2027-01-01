@@ -69,6 +69,7 @@ export function SettingsView() {
     tabletDockPosition,
     setTabletDockPosition,
     activeWorkspace,
+    renameWorkspace,
     updateWorkspaceSettings,
     mutateActiveWorkspace,
     user,
@@ -90,6 +91,11 @@ export function SettingsView() {
   const [syncBusy, setSyncBusy] = useState(false);
   const [hideVersion, setHideVersion] = useState<boolean>(() => readHideVersion());
   const [guideOpen, setGuideOpen] = useState(false);
+  const [workspaceNameDraft, setWorkspaceNameDraft] = useState(activeWorkspace.name);
+
+  useEffect(() => {
+    setWorkspaceNameDraft(activeWorkspace.name);
+  }, [activeWorkspace.id, activeWorkspace.name]);
 
   useEffect(() => subscribePWAState(setPwaState), []);
 
@@ -358,6 +364,41 @@ export function SettingsView() {
 
         {/* Unified numeric & schedule rows */}
         <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--glass-line)] bg-[var(--bg-canvas)]/35">
+          {/* Workspace name */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const clean = workspaceNameDraft.trim();
+              if (!clean || clean === activeWorkspace.name) return;
+              renameWorkspace(activeWorkspace.id, clean);
+            }}
+            className="flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-[var(--text-primary)]">Workspace name</div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                Display name shown in your workspace switcher and overview.
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <input
+                type="text"
+                aria-label="Workspace name"
+                value={workspaceNameDraft}
+                onChange={(e) => setWorkspaceNameDraft(e.target.value)}
+                maxLength={80}
+                className="glass-input w-48 sm:w-56 px-3 py-1.5 text-xs"
+              />
+              <button
+                type="submit"
+                disabled={!workspaceNameDraft.trim() || workspaceNameDraft.trim() === activeWorkspace.name}
+                className="btn-glass rounded-full px-3.5 py-1.5 text-xs font-medium disabled:opacity-40"
+              >
+                Rename
+              </button>
+            </div>
+          </form>
+
           {/* Default run length */}
           <div className="flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0">

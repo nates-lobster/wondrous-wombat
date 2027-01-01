@@ -408,6 +408,22 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(ws),
     }),
+  patchWorkspaceMeta: (
+    wsId: string,
+    patch: {
+      name?: string;
+      settings?: Workspace['settings'];
+      presets?: Workspace['presets'];
+      updatedAt?: string;
+    }
+  ) =>
+    apiFetch<{ ok: boolean; name: string; updatedAt: string }>(
+      `/api/v1/sync/workspace/${encodeURIComponent(wsId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      }
+    ),
   deleteWorkspace: (wsId: string) =>
     apiFetch<{ ok: boolean }>(`/api/v1/sync/workspace/${encodeURIComponent(wsId)}`, {
       method: 'DELETE',
@@ -473,6 +489,40 @@ export const api = {
     }),
   adminGetTelemetry: () =>
     apiFetch<import('./types').AdminTelemetryResponse>('/api/v1/admin/telemetry'),
+  adminUpdateUser: (
+    userId: string,
+    payload: {
+      displayName?: string;
+      role?: import('./types').UserRole;
+      status?: import('./types').UserAccountStatus;
+      statusReason?: string;
+      newPassword?: string;
+    }
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      user: UserAccount;
+      statusReason: string;
+      passwordReset: boolean;
+    }>(`/api/v1/admin/users/${encodeURIComponent(userId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  adminAdjustUserCredits: (
+    userId: string,
+    payload: { deltaCredits?: number; balanceCredits?: number; note?: string }
+  ) =>
+    apiFetch<{ ok: boolean; balanceCredits: number; deltaCredits: number }>(
+      `/api/v1/admin/users/${encodeURIComponent(userId)}/credits`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+  adminDeleteUser: (userId: string) =>
+    apiFetch<{ ok: boolean; id: string }>(`/api/v1/admin/users/${encodeURIComponent(userId)}`, {
+      method: 'DELETE',
+    }),
   getBillingPacks: () =>
     apiFetch<{
       packs: import('./types').CreditPack[];

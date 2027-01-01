@@ -7,6 +7,7 @@ export type RunMode = 'targeted' | 'comprehensive' | 'timeboxed';
 export type RunCountOption = 5 | 10 | 20 | 50 | 'all';
 export type ScopeImportance = 'core' | 'glue' | 'skip';
 export type UserRole = 'user' | 'admin';
+export type UserAccountStatus = 'active' | 'suspended' | 'banned';
 export type CardKind = 'keypoint' | 'gist';
 export type QuestionOrigin = 'manual' | 'import' | 'ai';
 export type StudyContentMode = 'cards' | 'mcq' | 'frq';
@@ -355,6 +356,7 @@ export interface UserAccount {
   accentColor: string;
   role: UserRole;
   isAdmin: boolean;
+  status?: UserAccountStatus;
   emailVerifiedAt: string | null;
   eduEmail?: string | null;
   eduEmailVerifiedAt?: string | null;
@@ -679,6 +681,8 @@ export interface AdminUserTelemetry {
   displayName: string;
   role: UserRole;
   isAdmin: boolean;
+  status: UserAccountStatus;
+  statusReason?: string;
   emailVerified: boolean;
   eduEmailVerified: boolean;
   eduEmail: string | null;

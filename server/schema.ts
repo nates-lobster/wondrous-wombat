@@ -451,6 +451,9 @@ export function initSchemaAndMigrate(db: DatabaseSync): void {
 
   // Safe additive migrations for pre-existing databases
   addColumnIfMissing(db, 'users', 'role', "TEXT NOT NULL DEFAULT 'user'");
+  addColumnIfMissing(db, 'users', 'status', "TEXT NOT NULL DEFAULT 'active'");
+  addColumnIfMissing(db, 'users', 'status_reason', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing(db, 'users', 'status_updated_at_utc', 'TEXT');
   addColumnIfMissing(db, 'users', 'email_verified_at_utc', 'TEXT');
   addColumnIfMissing(db, 'users', 'edu_email', 'TEXT');
   addColumnIfMissing(db, 'users', 'edu_email_verified_at_utc', 'TEXT');

@@ -176,7 +176,7 @@ interface OsmosisContextValue {
   upsertFrqPrompt: (prompt: FrqPrompt) => void;
   deleteFrqPrompt: (frqId: string) => void;
   createChapter: (name: string) => boolean;
-  renameChapter: (oldName: string, newName: string) => boolean;
+  renameChapter: (oldName: string, newName: string, opts?: { order?: string[] }) => boolean;
   setChapterOrder: (order: string[]) => void;
 
   // Study runs & drafts
@@ -363,6 +363,10 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
   const syncChannelRef = useRef<SyncChannel | null>(null);
   const workspacesRef = useRef<Workspace[]>(workspaces);
   workspacesRef.current = workspaces;
+  const commitWorkspaces = useCallback((next: Workspace[]) => {
+    workspacesRef.current = next;
+    setWorkspaces(next);
+  }, []);
   const userRef = useRef<UserAccount | null>(user);
   userRef.current = user;
   const activeWsIdRef = useRef<string>(activeWorkspaceId);
@@ -553,7 +557,7 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
         if (pulled.changes.length > 0) {
           const applied = applyRemoteDeltas(workspacesRef.current, pulled.changes);
           if (applied.appliedCount > 0) {
-            setWorkspaces(applied.workspaces);
+            commitWorkspaces(applied.workspaces);
             await saveCloudMirror(applied.workspaces);
             totalConflicts += applied.conflictsResolved;
           }
@@ -924,13 +928,13 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
         updatedWs = { ...mutated, updatedAt: new Date().toISOString() };
         return updatedWs;
       });
-      setWorkspaces(next);
+      commitWorkspaces(next);
       if (updatedWs) {
         if (userRef.current) queueCloudSync(updatedWs);
         else void persistGuest(next, targetId);
       }
     },
-    [persistGuest, queueCloudSync]
+    [commitWorkspaces, persistGuest, queueCloudSync]
   );
 
   const updateWorkspaceSettings = useCallback(
@@ -946,6 +950,7 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
   const switchWorkspace = useCallback(
     (id: string) => {
       if (!workspacesRef.current.some((w) => w.id === id)) return;
+      activeWsIdRef.current = id;
       setActiveWorkspaceId(id);
       setRunSetupOpen(false);
       setShareModalOpen(false);
@@ -964,33 +969,59 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
         ? { ...base, settings: { ...base.settings, ...settingsPatch } }
         : base;
       const next = [...workspacesRef.current, ws];
-      setWorkspaces(next);
+      commitWorkspaces(next);
+      activeWsIdRef.current = ws.id;
       setActiveWorkspaceId(ws.id);
       if (userRef.current) queueCloudSync(ws);
       else void persistGuest(next, ws.id);
       pushToast(`Created workspace "${ws.name}"`, 'success');
     },
-    [persistGuest, pushToast, queueCloudSync]
+    [commitWorkspaces, persistGuest, pushToast, queueCloudSync]
   );
 
   const renameWorkspace = useCallback(
     (id: string, name: string) => {
-      const clean = name.trim();
+      const clean = name.trim().slice(0, 80);
       if (!clean) return;
+      const nowIso = new Date().toISOString();
       let updated: Workspace | null = null;
       const next = workspacesRef.current.map((w) => {
         if (w.id !== id) return w;
-        updated = { ...w, name: clean, updatedAt: new Date().toISOString() };
+        updated = { ...w, name: clean, updatedAt: nowIso };
         return updated;
       });
-      setWorkspaces(next);
-      if (updated) {
-        if (userRef.current) queueCloudSync(updated);
-        else void persistGuest(next, activeWsIdRef.current);
+      if (!updated) return;
+      const targetWs: Workspace = updated;
+      commitWorkspaces(next);
+      if (userRef.current) {
+        void saveCloudMirror(next);
+        syncChannelRef.current?.broadcast({
+          type: 'workspaces_updated',
+          scope: 'cloud',
+          tabId: syncChannelRef.current.tabId,
+          updatedAt: nowIso,
+        });
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          queueCloudSync(targetWs);
+        } else {
+          setSyncStatus('syncing');
+          void api
+            .patchWorkspaceMeta(id, { name: clean, updatedAt: nowIso })
+            .then(() => {
+              if (syncTimersRef.current.size === 0 && !pendingWorkspaceIdsRef.current.has(id)) {
+                setSyncStatus('synced');
+              }
+            })
+            .catch(() => {
+              queueCloudSync(targetWs);
+            });
+        }
+      } else {
+        void persistGuest(next, activeWsIdRef.current || next[0]?.id || id);
       }
       pushToast(`Renamed to "${clean}"`, 'success');
     },
-    [persistGuest, pushToast, queueCloudSync]
+    [commitWorkspaces, persistGuest, pushToast, queueCloudSync]
   );
 
   const deleteWorkspace = useCallback(
@@ -1001,16 +1032,18 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
       }
       const next = workspacesRef.current.filter((w) => w.id !== id);
       const nextActive = activeWsIdRef.current === id ? next[0].id : activeWsIdRef.current;
-      setWorkspaces(next);
+      commitWorkspaces(next);
+      activeWsIdRef.current = nextActive;
       setActiveWorkspaceId(nextActive);
       if (userRef.current) {
+        void saveCloudMirror(next);
         api.deleteWorkspace(id).catch(() => {});
       } else {
         void persistGuest(next, nextActive);
       }
       pushToast('Workspace deleted', 'info');
     },
-    [persistGuest, pushToast]
+    [commitWorkspaces, persistGuest, pushToast]
   );
 
   const importWorkspace = useCallback(
@@ -1061,14 +1094,15 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
         updatedAt: now,
       };
       const next = [...workspacesRef.current, imported];
-      setWorkspaces(next);
+      commitWorkspaces(next);
+      activeWsIdRef.current = imported.id;
       setActiveWorkspaceId(imported.id);
       if (userRef.current) queueCloudSync(imported);
       else void persistGuest(next, imported.id);
       setRawView('dashboard');
       pushToast(`Imported "${imported.name}" workspace`, 'success');
     },
-    [persistGuest, pushToast, queueCloudSync]
+    [commitWorkspaces, persistGuest, pushToast, queueCloudSync]
   );
 
   const cloneSharedWorkspace = useCallback(
@@ -1106,7 +1140,8 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
             : {},
       };
       const next = [...workspacesRef.current, cloned];
-      setWorkspaces(next);
+      commitWorkspaces(next);
+      activeWsIdRef.current = cloned.id;
       setActiveWorkspaceId(cloned.id);
       if (userRef.current) queueCloudSync(cloned);
       else void persistGuest(next, cloned.id);
@@ -1115,7 +1150,7 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
       setRawView('dashboard');
       pushToast(`Cloned "${snapshot.title}" into your workspaces`, 'success');
     },
-    [persistGuest, pushToast, queueCloudSync]
+    [commitWorkspaces, persistGuest, pushToast, queueCloudSync]
   );
 
   // --- Scope Importance, Overrides, Leech Ack & FRQ Synthesis ---
@@ -1175,49 +1210,117 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
   );
 
   const renameChapter = useCallback(
-    (oldName: string, newName: string): boolean => {
+    (oldName: string, newName: string, opts?: { order?: string[] }): boolean => {
       const from = oldName.trim();
       const to = newName.trim();
-      if (!from || !to || from === to) return false;
+      if (!from || !to) return false;
+      const didRename = from !== to;
+      if (!didRename && !opts?.order) return false;
       const nowIso = new Date().toISOString();
       mutateActiveWorkspace((prev) => {
-        const nextQuestions = prev.questions.map((q) =>
-          (q.chapter || 'Unsorted') === from ? { ...q, chapter: to, updatedAt: nowIso } : q
-        );
-        const nextCards = prev.cards.map((c) =>
-          (c.chapter || 'Unsorted') === from ? { ...c, chapter: to } : c
-        );
-        const nextFrqs = (prev.frqPrompts || []).map((f) =>
-          (f.chapter || 'Unsorted') === from ? { ...f, chapter: to, updatedAt: nowIso } : f
-        );
+        const nextQuestions = didRename
+          ? prev.questions.map((q) =>
+              (q.chapter || 'Unsorted') === from ? { ...q, chapter: to, updatedAt: nowIso } : q
+            )
+          : prev.questions;
+        const nextCards = didRename
+          ? prev.cards.map((c) =>
+              (c.chapter || 'Unsorted') === from ? { ...c, chapter: to, updatedAt: nowIso } : c
+            )
+          : prev.cards;
+        const nextFrqs = didRename
+          ? (prev.frqPrompts || []).map((f) =>
+              (f.chapter || 'Unsorted') === from ? { ...f, chapter: to, updatedAt: nowIso } : f
+            )
+          : prev.frqPrompts;
+
         const nextTopicMeta: Record<string, TopicMetaEntry> = {};
-        for (const [k, v] of Object.entries(prev.topicMeta || {})) {
-          if (v.scopeLevel === 'chapter' && k === from) {
-            nextTopicMeta[to] = { ...v, scopeKey: to, updatedAt: nowIso };
-          } else if (v.scopeLevel === 'topic' && k.startsWith(`${from}::`)) {
-            const topicPart = k.slice(from.length + 2);
-            const newKey = `${to}::${topicPart}`;
-            nextTopicMeta[newKey] = { ...v, scopeKey: newKey, updatedAt: nowIso };
-          } else {
-            nextTopicMeta[k] = v;
+        if (didRename) {
+          for (const [k, v] of Object.entries(prev.topicMeta || {})) {
+            if (v.scopeLevel === 'chapter' && k === from) {
+              nextTopicMeta[to] = { ...v, scopeKey: to, updatedAt: nowIso };
+            } else if (v.scopeLevel === 'topic' && k.startsWith(`${from}::`)) {
+              const topicPart = k.slice(from.length + 2);
+              const newKey = `${to}::${topicPart}`;
+              nextTopicMeta[newKey] = { ...v, scopeKey: newKey, updatedAt: nowIso };
+            } else {
+              nextTopicMeta[k] = v;
+            }
           }
+        } else {
+          Object.assign(nextTopicMeta, prev.topicMeta || {});
         }
-        const nextOrder = (prev.settings.chapterOrder || []).map((ch) => (ch === from ? to : ch));
-        const nextEmpty = (prev.settings.emptyChapters || []).map((ch) => (ch === from ? to : ch));
+
+        const nextPresets = didRename
+          ? (prev.presets || []).map((preset) =>
+              Array.isArray(preset.chapters) && preset.chapters.includes(from)
+                ? {
+                    ...preset,
+                    chapters: Array.from(new Set(preset.chapters.map((c) => (c === from ? to : c)))),
+                  }
+                : preset
+            )
+          : prev.presets;
+
+        const nextDraft =
+          didRename && prev.activeDraft
+            ? {
+                ...prev.activeDraft,
+                scope: prev.activeDraft.scope?.chapters
+                  ? {
+                      ...prev.activeDraft.scope,
+                      chapters: Array.from(
+                        new Set(prev.activeDraft.scope.chapters.map((c) => (c === from ? to : c)))
+                      ),
+                    }
+                  : prev.activeDraft.scope,
+                results: prev.activeDraft.results.map((r) =>
+                  r.chapter === from ? { ...r, chapter: to } : r
+                ),
+              }
+            : prev.activeDraft;
+
+        const allKnownChapters = Array.from(
+          new Set<string>([
+            ...(prev.settings.chapterOrder || []),
+            ...prev.questions.map((q) => q.chapter || 'Unsorted'),
+            ...prev.cards.map((c) => c.chapter || 'Unsorted'),
+            ...(prev.frqPrompts || []).map((f) => f.chapter || 'Unsorted'),
+            ...(prev.settings.emptyChapters || []),
+          ])
+        );
+
+        const baseOrder = opts?.order?.length
+          ? opts.order.map((s) => s.trim()).filter(Boolean)
+          : allKnownChapters;
+
+        const nextOrder = Array.from(
+          new Set(baseOrder.map((ch) => (didRename && ch === from ? to : ch)).filter(Boolean))
+        );
+        const nextEmpty = didRename
+          ? Array.from(new Set((prev.settings.emptyChapters || []).map((ch) => (ch === from ? to : ch))))
+          : prev.settings.emptyChapters;
+
         return {
           ...prev,
           questions: nextQuestions,
           cards: nextCards,
           frqPrompts: nextFrqs,
           topicMeta: nextTopicMeta,
+          presets: nextPresets,
+          activeDraft: nextDraft,
           settings: {
             ...prev.settings,
-            chapterOrder: Array.from(new Set(nextOrder)),
-            emptyChapters: Array.from(new Set(nextEmpty)),
+            chapterOrder: nextOrder,
+            emptyChapters: nextEmpty,
           },
         };
       });
-      pushToast(`Renamed chapter to "${to}"`, 'success');
+      if (didRename) {
+        pushToast(`Renamed chapter to "${to}"`, 'success');
+      } else if (opts?.order) {
+        pushToast('Chapter order updated', 'success');
+      }
       return true;
     },
     [mutateActiveWorkspace, pushToast]

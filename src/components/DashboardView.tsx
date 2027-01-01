@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Pencil,
   Play,
   RotateCcw,
   Search,
@@ -907,6 +908,19 @@ export function DashboardView() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const idx = chapterBundles.findIndex((b) => b.chapter === selectedBundle.chapter);
+                        setEditingChapter(selectedBundle.chapter);
+                        setEditChapterName(selectedBundle.chapter);
+                        setEditChapterPos(idx >= 0 ? idx + 1 : 1);
+                      }}
+                      className="btn-glass inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      Rename / Reorder
+                    </button>
                     <LiquidSegmented<ScopeImportance>
                       ariaLabel={`Priority for ${selectedBundle.chapter}`}
                       size="xs"
@@ -1412,10 +1426,11 @@ export function DashboardView() {
               reordered.splice(clampedPos, 0, moved);
               const mapped = reordered.map((c) => (c === editingChapter ? targetName : c));
               if (targetName !== editingChapter) {
-                renameChapter(editingChapter, targetName);
+                renameChapter(editingChapter, targetName, { order: mapped });
                 setSelectedChapter((cur) => (cur === editingChapter ? targetName : cur));
+              } else {
+                setChapterOrder(mapped);
               }
-              setChapterOrder(mapped);
             } else if (targetName !== editingChapter) {
               renameChapter(editingChapter, targetName);
               setSelectedChapter((cur) => (cur === editingChapter ? targetName : cur));

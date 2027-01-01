@@ -89,6 +89,8 @@ const VALID_FEEDBACK_CATEGORIES = new Set(['ui', 'bug', 'idea', 'other']);
 const VALID_FEEDBACK_STATUSES = new Set(['new', 'triaged', 'fixed', 'dismissed']);
 const VALID_IMAGE_DATA_URL_RE = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/;
 
+export type AuthUserStatus = 'active' | 'suspended' | 'banned';
+
 export type AuthUser = {
   id: string;
   email: string;
@@ -97,6 +99,7 @@ export type AuthUser = {
   accentColor: string;
   role: 'user' | 'admin';
   isAdmin: boolean;
+  status: AuthUserStatus;
   emailVerifiedAt: string | null;
   eduEmail?: string | null;
   eduEmailVerifiedAt?: string | null;
@@ -386,6 +389,11 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
     return role === 'admin' || adminEmails.has(email.toLowerCase());
   }
 
+  function normalizeAccountStatus(raw: unknown): AuthUserStatus {
+    const s = String(raw || 'active');
+    return s === 'suspended' || s === 'banned' ? s : 'active';
+  }
+
   function mapUserRow(row: Record<string, unknown>): AuthUser {
     const email = String(row.email);
     const rawRole = String(row.role || 'user');
@@ -399,6 +407,7 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       accentColor: String(row.accent_color || '#9d6edb'),
       role: isAdmin ? 'admin' : 'user',
       isAdmin,
+      status: normalizeAccountStatus(row.status),
       emailVerifiedAt: row.email_verified_at_utc ? String(row.email_verified_at_utc) : null,
       eduEmail: row.edu_email ? String(row.edu_email) : null,
       eduEmailVerifiedAt: row.edu_email_verified_at_utc ? String(row.edu_email_verified_at_utc) : null,
@@ -884,9 +893,14 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       )
       .get(tokenHash) as Record<string, unknown> | undefined;
     if (row && String(row.expires_at_utc) > nowIso()) {
-      req.user = mapUserRow(row);
-      req.sessionTokenHash = tokenHash;
-      req.authSource = source;
+      const accountStatus = normalizeAccountStatus(row.status);
+      if (accountStatus === 'active') {
+        req.user = mapUserRow(row);
+        req.sessionTokenHash = tokenHash;
+        req.authSource = source;
+      } else {
+        db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+      }
     }
     next();
   };
@@ -1020,6 +1034,21 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
     const row = db.prepare('SELECT * FROM users WHERE email = ?').get(email) as Record<string, unknown> | undefined;
     if (!row || !verifyPassword(password, String(row.password_hash))) {
       res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+    const status = normalizeAccountStatus(row.status);
+    if (status === 'banned' || status === 'suspended') {
+      const reason = clampString(row.status_reason, 200);
+      res.status(403).json({
+        error:
+          status === 'banned'
+            ? reason
+              ? `This account has been banned: ${reason}`
+              : 'This account has been banned.'
+            : reason
+            ? `This account is currently suspended: ${reason}`
+            : 'This account is currently suspended.',
+      });
       return;
     }
     const user = mapUserRow(row);
@@ -1627,6 +1656,45 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
     }
   });
 
+  app.patch('/api/v1/sync/workspace/:wsId', requireAuth, (req: AuthedRequest, res: Response) => {
+    const wsId = clampString(req.params.wsId, 100);
+    if (!wsId) {
+      res.status(400).json({ error: 'Invalid workspace id.' });
+      return;
+    }
+    const existing = db
+      .prepare('SELECT user_id, name, settings_json, presets_json FROM workspaces WHERE id = ? AND deleted_at_utc IS NULL')
+      .get(wsId) as
+      | { user_id: string; name: string; settings_json: string; presets_json: string }
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Workspace not found.' });
+      return;
+    }
+    if (existing.user_id !== req.user!.id) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    const ts = clampString(req.body?.updatedAt, 64, nowIso()) || nowIso();
+    const nextName =
+      req.body?.name !== undefined
+        ? clampString(req.body.name, 80, existing.name) || existing.name
+        : existing.name;
+    const nextSettingsJson =
+      req.body?.settings && typeof req.body.settings === 'object'
+        ? JSON.stringify(req.body.settings)
+        : existing.settings_json;
+    const nextPresetsJson = Array.isArray(req.body?.presets)
+      ? JSON.stringify(req.body.presets.slice(0, 100))
+      : existing.presets_json;
+    db.prepare(
+      `UPDATE workspaces
+       SET name = ?, settings_json = ?, presets_json = ?, updated_at_utc = ?
+       WHERE id = ? AND user_id = ?`
+    ).run(nextName, nextSettingsJson, nextPresetsJson, ts, wsId, req.user!.id);
+    res.json({ ok: true, name: nextName, updatedAt: ts });
+  });
+
   app.delete('/api/v1/sync/workspace/:wsId', requireAuth, (req: AuthedRequest, res: Response) => {
     const wsId = clampString(req.params.wsId, 100);
     const existing = db.prepare('SELECT user_id FROM workspaces WHERE id = ?').get(wsId) as { user_id: string } | undefined;
@@ -2159,7 +2227,7 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
   app.get('/api/v1/admin/telemetry', requireAdmin, (_req: AuthedRequest, res: Response) => {
     const userRows = db
       .prepare(
-        `SELECT u.id, u.email, u.display_name, u.role,
+        `SELECT u.id, u.email, u.display_name, u.role, u.status, u.status_reason,
                 u.email_verified_at_utc, u.edu_email, u.edu_email_verified_at_utc,
                 u.created_at_utc, u.updated_at_utc,
                 COALESCE(cb.balance_micros, 0) AS balance_micros
@@ -2358,6 +2426,8 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
         displayName: String(u.display_name || 'Learner'),
         role: (isAdmin ? 'admin' : 'user') as 'admin' | 'user',
         isAdmin,
+        status: normalizeAccountStatus(u.status),
+        statusReason: String(u.status_reason || ''),
         emailVerified,
         eduEmailVerified,
         eduEmail: u.edu_email ? String(u.edu_email) : null,
@@ -2516,6 +2586,235 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       llmStages,
       recentActivity,
     });
+  });
+
+  app.patch('/api/v1/admin/users/:id', requireAdmin, (req: AuthedRequest, res: Response) => {
+    const targetId = clampString(req.params.id, 100);
+    if (!targetId) {
+      res.status(400).json({ error: 'Invalid user id.' });
+      return;
+    }
+    const existing = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId) as Record<string, unknown> | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'User account not found.' });
+      return;
+    }
+
+    const currentStatus = normalizeAccountStatus(existing.status);
+    let nextStatus = currentStatus;
+    if (req.body?.status !== undefined) {
+      const rawStatus = String(req.body.status);
+      if (rawStatus !== 'active' && rawStatus !== 'suspended' && rawStatus !== 'banned') {
+        res.status(400).json({ error: 'Status must be active, suspended, or banned.' });
+        return;
+      }
+      if (targetId === req.user!.id && rawStatus !== 'active') {
+        res.status(400).json({ error: 'You cannot suspend or ban your own admin account.' });
+        return;
+      }
+      nextStatus = rawStatus;
+    }
+
+    let nextRole = String(existing.role || 'user') === 'admin' ? 'admin' : 'user';
+    if (req.body?.role !== undefined) {
+      const rawRole = String(req.body.role);
+      if (rawRole !== 'user' && rawRole !== 'admin') {
+        res.status(400).json({ error: 'Role must be user or admin.' });
+        return;
+      }
+      if (targetId === req.user!.id && rawRole !== 'admin') {
+        res.status(400).json({ error: 'You cannot remove your own admin role.' });
+        return;
+      }
+      nextRole = rawRole;
+    }
+
+    const nextDisplayName =
+      req.body?.displayName !== undefined
+        ? clampString(req.body.displayName, 60, String(existing.display_name || 'Learner')) || String(existing.display_name || 'Learner')
+        : String(existing.display_name || 'Learner');
+
+    const nextStatusReason =
+      req.body?.statusReason !== undefined
+        ? clampString(req.body.statusReason, 240)
+        : nextStatus === 'active'
+        ? ''
+        : String(existing.status_reason || '');
+
+    let newPasswordHash: string | null = null;
+    if (req.body?.newPassword !== undefined && String(req.body.newPassword).length > 0) {
+      const rawPw = String(req.body.newPassword);
+      if (rawPw.length < 8 || rawPw.length > 200) {
+        res.status(400).json({ error: 'Password must be between 8 and 200 characters.' });
+        return;
+      }
+      newPasswordHash = hashPassword(rawPw);
+    }
+
+    const ts = nowIso();
+    const statusChanged = nextStatus !== currentStatus || req.body?.statusReason !== undefined;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare(
+        `UPDATE users
+         SET display_name = ?,
+             role = ?,
+             status = ?,
+             status_reason = ?,
+             status_updated_at_utc = ?,
+             password_hash = COALESCE(?, password_hash),
+             updated_at_utc = ?
+         WHERE id = ?`
+      ).run(
+        nextDisplayName,
+        nextRole,
+        nextStatus,
+        nextStatusReason,
+        statusChanged ? ts : (existing.status_updated_at_utc ? String(existing.status_updated_at_utc) : null),
+        newPasswordHash,
+        ts,
+        targetId
+      );
+
+      if (nextStatus !== 'active') {
+        db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId);
+      } else if (newPasswordHash) {
+        if (targetId === req.user!.id && req.sessionTokenHash) {
+          db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').run(targetId, req.sessionTokenHash);
+        } else {
+          db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId);
+        }
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+
+    const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId) as Record<string, unknown>;
+    res.json({
+      ok: true,
+      user: mapUserRow(updated),
+      statusReason: String(updated.status_reason || ''),
+      passwordReset: Boolean(newPasswordHash),
+    });
+  });
+
+  app.post('/api/v1/admin/users/:id/credits', requireAdmin, (req: AuthedRequest, res: Response) => {
+    const targetId = clampString(req.params.id, 100);
+    if (!targetId) {
+      res.status(400).json({ error: 'Invalid user id.' });
+      return;
+    }
+    const existing = db.prepare('SELECT id FROM users WHERE id = ?').get(targetId) as { id: string } | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'User account not found.' });
+      return;
+    }
+
+    const note = clampString(req.body?.note, 120);
+    const hasTarget = req.body?.balanceCredits !== undefined && req.body?.balanceCredits !== null && req.body?.balanceCredits !== '';
+    const hasDelta = req.body?.deltaCredits !== undefined && req.body?.deltaCredits !== null && req.body?.deltaCredits !== '';
+
+    try {
+      if (hasTarget) {
+        const val = Number(req.body.balanceCredits);
+        if (!Number.isFinite(val) || val < 0 || val > 1_000_000) {
+          res.status(400).json({ error: 'Balance must be between 0 and 1,000,000 credits.' });
+          return;
+        }
+        const targetMicros = Math.round(val * MICROS_PER_CREDIT);
+        const result = billing.adminAdjustBalance({
+          userId: targetId,
+          targetMicros,
+          adminUserId: req.user!.id,
+          note,
+        });
+        res.json({
+          ok: true,
+          balanceCredits: Number((result.balanceMicros / MICROS_PER_CREDIT).toFixed(2)),
+          deltaCredits: Number((result.deltaMicros / MICROS_PER_CREDIT).toFixed(2)),
+        });
+        return;
+      }
+
+      if (hasDelta) {
+        const delta = Number(req.body.deltaCredits);
+        if (!Number.isFinite(delta) || delta === 0 || Math.abs(delta) > 1_000_000) {
+          res.status(400).json({ error: 'Adjustment must be a non-zero number within 1,000,000 credits.' });
+          return;
+        }
+        const deltaMicros = Math.round(delta * MICROS_PER_CREDIT);
+        if (deltaMicros === 0) {
+          res.status(400).json({ error: 'Adjustment amount is too small.' });
+          return;
+        }
+        const result = billing.adminAdjustBalance({
+          userId: targetId,
+          deltaMicros,
+          adminUserId: req.user!.id,
+          note,
+        });
+        res.json({
+          ok: true,
+          balanceCredits: Number((result.balanceMicros / MICROS_PER_CREDIT).toFixed(2)),
+          deltaCredits: Number((result.deltaMicros / MICROS_PER_CREDIT).toFixed(2)),
+        });
+        return;
+      }
+
+      res.status(400).json({ error: 'Provide either deltaCredits or balanceCredits.' });
+    } catch (err) {
+      const status = err instanceof BillingError ? err.status : 400;
+      res.status(status).json({ error: (err as Error).message || 'Could not adjust credits.' });
+    }
+  });
+
+  app.delete('/api/v1/admin/users/:id', requireAdmin, async (req: AuthedRequest, res: Response) => {
+    const targetId = clampString(req.params.id, 100);
+    if (!targetId) {
+      res.status(400).json({ error: 'Invalid user id.' });
+      return;
+    }
+    if (targetId === req.user!.id) {
+      res.status(400).json({ error: 'You cannot delete your own active admin account.' });
+      return;
+    }
+    const existing = db.prepare('SELECT id FROM users WHERE id = ?').get(targetId) as { id: string } | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'User account not found.' });
+      return;
+    }
+
+    const assetRows = db
+      .prepare(
+        `SELECT id, object_key FROM assets
+         WHERE owner_user_id = ?
+           AND id NOT IN (SELECT asset_id FROM beta_feedback WHERE asset_id IS NOT NULL)`
+      )
+      .all(targetId) as Array<{ id: string; object_key: string }>;
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId);
+      db.prepare('DELETE FROM auth_tokens WHERE user_id = ?').run(targetId);
+      for (const ast of assetRows) {
+        db.prepare('DELETE FROM assets WHERE id = ?').run(ast.id);
+      }
+      db.prepare('DELETE FROM users WHERE id = ?').run(targetId);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+
+    for (const ast of assetRows) {
+      if (ast.object_key) {
+        await objectStore.delete(ast.object_key).catch(() => {});
+      }
+    }
+
+    res.json({ ok: true, id: targetId });
   });
 
   // --- Billing & Prepaid Credits ---
