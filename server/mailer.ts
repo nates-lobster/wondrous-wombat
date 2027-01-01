@@ -8,20 +8,42 @@ export interface MailMessage {
   html: string;
 }
 
+export type MailerProvider = 'brevo_api' | 'smtp' | 'none';
+
 export interface MailerService {
   readonly configured: boolean;
+  readonly provider?: MailerProvider;
   send(msg: MailMessage): Promise<{ sent: boolean; reason?: string }>;
 }
 
+function parseFromAddress(raw: string): { name?: string; email: string } {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^(.+?)\s*<([^<>@\s]+@[^<>@\s]+)>$/);
+  if (match) {
+    const name = match[1].trim().replace(/^["']|["']$/g, '');
+    return { name: name || undefined, email: match[2].trim() };
+  }
+  return { email: trimmed };
+}
+
+export function isBrevoApiConfigured(): boolean {
+  const apiKey = (process.env.BREVO_API_KEY || '').trim();
+  const from = (process.env.BREVO_SENDER_EMAIL || process.env.SMTP_FROM || '').trim();
+  return Boolean(apiKey && from);
+}
+
 export function isSmtpConfigured(): boolean {
-  return Boolean(process.env.SMTP_HOST && process.env.SMTP_FROM);
+  return Boolean((process.env.SMTP_HOST || '').trim() && (process.env.SMTP_FROM || '').trim());
 }
 
 export function createMailer(): MailerService {
-  const configured = isSmtpConfigured();
+  const brevoReady = isBrevoApiConfigured();
+  const smtpReady = isSmtpConfigured();
+  const provider: MailerProvider = brevoReady ? 'brevo_api' : smtpReady ? 'smtp' : 'none';
+  const configured = provider !== 'none';
   let transporter: Transporter | null = null;
 
-  if (configured) {
+  if (!brevoReady && smtpReady) {
     transporter = nodemailer.createTransport({
       host: process.env.SMTP_HOST,
       port: Number(process.env.SMTP_PORT) || 587,
@@ -37,9 +59,36 @@ export function createMailer(): MailerService {
 
   return {
     configured,
+    provider,
     async send(msg: MailMessage) {
+      if (provider === 'brevo_api') {
+        const apiKey = (process.env.BREVO_API_KEY || '').trim();
+        const rawFrom = (process.env.BREVO_SENDER_EMAIL || process.env.SMTP_FROM || '').trim();
+        const sender = parseFromAddress(rawFrom);
+        const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+          method: 'POST',
+          headers: {
+            accept: 'application/json',
+            'content-type': 'application/json',
+            'api-key': apiKey,
+          },
+          body: JSON.stringify({
+            sender,
+            to: [{ email: msg.to }],
+            subject: msg.subject,
+            textContent: msg.text,
+            htmlContent: msg.html,
+          }),
+        });
+        if (!res.ok) {
+          const detail = await res.text().catch(() => '');
+          throw new Error(`Brevo delivery failed (${res.status}): ${detail.slice(0, 180) || 'check BREVO_API_KEY and verified sender'}`);
+        }
+        return { sent: true };
+      }
+
       if (!configured || !transporter) {
-        return { sent: false, reason: 'SMTP is not configured on this server.' };
+        return { sent: false, reason: 'Email delivery is not configured on this server.' };
       }
       await transporter.sendMail({
         from: process.env.SMTP_FROM,

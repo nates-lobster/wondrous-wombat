@@ -148,7 +148,11 @@ interface OsmosisContextValue {
   openAuthModal: (mode?: 'login' | 'register') => void;
   closeAuthModal: () => void;
   loginWithEmail: (email: string, password: string) => Promise<void>;
-  registerWithEmail: (email: string, password: string, displayName?: string) => Promise<void>;
+  registerWithEmail: (
+    email: string,
+    password: string,
+    displayName?: string
+  ) => Promise<{ eduVerificationRequired?: boolean; eduCodeSent?: boolean }>;
   logoutAccount: () => Promise<void>;
   updateAccountProfile: (patch: { displayName?: string; themeMode?: ThemeMode; accentColor?: string }) => Promise<void>;
   refreshAccount: () => Promise<void>;
@@ -1520,14 +1524,21 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
   const closeAuthModal = useCallback(() => setAuthModalOpen(false), []);
 
   const finalizeSignIn = useCallback(
-    async (signedUser: UserAccount, token: string, isNewAccount: boolean) => {
+    async (
+      signedUser: UserAccount,
+      token: string,
+      isNewAccount: boolean,
+      opts?: { keepAuthModalOpen?: boolean }
+    ) => {
       setAuthToken(token);
       const guestSnapshot = workspacesRef.current;
       const guestHasData = workspaceHasMeaningfulGuestData(guestSnapshot);
 
       const boot = await api.bootstrapSync();
       setUser(signedUser);
-      setAuthModalOpen(false);
+      if (!opts?.keepAuthModalOpen) {
+        setAuthModalOpen(false);
+      }
 
       let finalWorkspaces: Workspace[] = boot.workspaces;
       if (isNewAccount) {
@@ -1592,8 +1603,14 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
 
   const registerWithEmail = useCallback(
     async (email: string, password: string, displayName?: string) => {
-      const { user: u, token } = await api.register({ email, password, displayName });
-      await finalizeSignIn(u, token, true);
+      const res = await api.register({ email, password, displayName });
+      await finalizeSignIn(res.user, res.token, true, {
+        keepAuthModalOpen: Boolean(res.eduVerificationRequired && !res.user.eduEmailVerifiedAt),
+      });
+      return {
+        eduVerificationRequired: Boolean(res.eduVerificationRequired),
+        eduCodeSent: Boolean(res.eduCodeSent),
+      };
     },
     [finalizeSignIn]
   );

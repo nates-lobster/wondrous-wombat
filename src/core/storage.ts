@@ -342,7 +342,12 @@ export const api = {
     }>('/api/v1/health'),
   me: () => apiFetch<{ user: UserAccount | null }>('/api/v1/auth/me'),
   register: (payload: { email: string; password: string; displayName?: string }) =>
-    apiFetch<{ user: UserAccount; token: string }>('/api/v1/auth/register', {
+    apiFetch<{
+      user: UserAccount;
+      token: string;
+      eduVerificationRequired?: boolean;
+      eduCodeSent?: boolean;
+    }>('/api/v1/auth/register', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -377,13 +382,25 @@ export const api = {
       method: 'POST',
     }),
   requestEduVerification: (eduEmail?: string) =>
-    apiFetch<{ ok: boolean; alreadyVerified?: boolean; eduEmail?: string }>(
+    apiFetch<{ ok: boolean; alreadyVerified?: boolean; eduEmail?: string; expiresInMinutes?: number }>(
       '/api/v1/auth/request-edu-verification',
       {
         method: 'POST',
         body: JSON.stringify({ eduEmail }),
       }
     ),
+  verifyEduCode: (code: string, eduEmail?: string) =>
+    apiFetch<{
+      ok: boolean;
+      alreadyVerified?: boolean;
+      eduEmail?: string;
+      eduBonusGranted?: boolean;
+      creditsGranted?: number;
+      user?: UserAccount;
+    }>('/api/v1/auth/verify-edu-code', {
+      method: 'POST',
+      body: JSON.stringify({ code, eduEmail }),
+    }),
   confirmVerification: (token: string) =>
     apiFetch<{ ok: boolean; eduBonusGranted?: boolean; creditsGranted?: number }>(
       '/api/v1/auth/confirm-verification',

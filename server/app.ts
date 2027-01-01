@@ -18,6 +18,7 @@ import {
 import {
   BillingError,
   BillingService,
+  canonicalizeEduEmail,
   EDU_BONUS_MICROS,
   FRQ_AI_GRADE_MICROS,
   isEduEmail,
@@ -84,6 +85,9 @@ function verifyIngestBypassPhrase(provided: unknown): { ok: boolean; configured:
 const SESSION_COOKIE = 'osmosis_session';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const AUTH_TOKEN_TTL_MS = 60 * 60 * 1000;
+const OTP_TTL_MS = 15 * 60 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
+const OTP_RESEND_COOLDOWN_MS = 30 * 1000;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const VALID_FEEDBACK_CATEGORIES = new Set(['ui', 'bug', 'idea', 'other']);
 const VALID_FEEDBACK_STATUSES = new Set(['new', 'triaged', 'fixed', 'dismissed']);
@@ -144,6 +148,23 @@ function verifyPassword(password: string, stored: string): boolean {
 
 function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function hashOtp(tokenId: string, code: string): string {
+  return crypto.createHash('sha256').update(`${tokenId}:${code}`, 'utf8').digest('hex');
+}
+
+function generateOtpCode(): string {
+  return String(crypto.randomInt(100000, 1000000));
+}
+
+function escapeHtml(raw: string): string {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function parseCookies(header: string | undefined): Record<string, string> {
@@ -424,6 +445,224 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       'INSERT INTO sessions (id, user_id, token_hash, expires_at_utc, created_at_utc) VALUES (?, ?, ?, ?, ?)'
     ).run(crypto.randomUUID(), userId, tokenHash, expiresAt, nowIso());
     return { token, tokenHash, expiresAt };
+  }
+
+  function isEduEmailClaimed(candidateEmail: string, excludeUserId?: string): boolean {
+    const normalized = normalizeEmail(candidateEmail);
+    const canonical = canonicalizeEduEmail(normalized);
+    if (!normalized) return false;
+    const logHit = db
+      .prepare(
+        `SELECT id FROM edu_verification_logs
+         WHERE LOWER(edu_email) = ? OR canonical_edu_email = ?
+         LIMIT 1`
+      )
+      .get(normalized, canonical) as { id: string } | undefined;
+    if (logHit) return true;
+
+    const userHits = db
+      .prepare(
+        `SELECT id, edu_email FROM users
+         WHERE edu_email IS NOT NULL AND TRIM(edu_email) != '' AND edu_email_verified_at_utc IS NOT NULL`
+      )
+      .all() as Array<{ id: string; edu_email: string }>;
+    return userHits.some((row) => {
+      if (excludeUserId && row.id === excludeUserId) return false;
+      const rowNorm = normalizeEmail(row.edu_email);
+      return rowNorm === normalized || canonicalizeEduEmail(rowNorm) === canonical;
+    });
+  }
+
+  async function issueEduVerificationChallenge(
+    userId: string,
+    candidateEmail: string,
+    appUrl: string
+  ): Promise<{ eduEmail: string; expiresInMinutes: number }> {
+    const recentToken = db
+      .prepare(
+        `SELECT created_at_utc FROM auth_tokens
+         WHERE user_id = ? AND purpose = 'verify_edu_email' AND used_at_utc IS NULL
+         ORDER BY created_at_utc DESC
+         LIMIT 1`
+      )
+      .get(userId) as { created_at_utc: string } | undefined;
+    if (recentToken) {
+      const ageMs = Date.now() - (Date.parse(recentToken.created_at_utc) || 0);
+      if (ageMs >= 0 && ageMs < OTP_RESEND_COOLDOWN_MS) {
+        const waitSec = Math.max(1, Math.ceil((OTP_RESEND_COOLDOWN_MS - ageMs) / 1000));
+        const err = new Error(`Please wait ${waitSec}s before requesting another verification code.`) as Error & {
+          status?: number;
+        };
+        err.status = 429;
+        throw err;
+      }
+    }
+
+    const ts = nowIso();
+    const tokenId = crypto.randomUUID();
+    const rawToken = crypto.randomBytes(32).toString('base64url');
+    const tokenHash = hashToken(rawToken);
+    const otpCode = generateOtpCode();
+    const otpHash = hashOtp(tokenId, otpCode);
+    const linkExp = new Date(Date.now() + 24 * AUTH_TOKEN_TTL_MS).toISOString();
+    const otpExp = new Date(Date.now() + OTP_TTL_MS).toISOString();
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare(
+        `UPDATE auth_tokens SET used_at_utc = ?
+         WHERE user_id = ? AND purpose = 'verify_edu_email' AND used_at_utc IS NULL`
+      ).run(ts, userId);
+      db.prepare(
+        `INSERT INTO auth_tokens
+         (id, user_id, purpose, token_hash, target_email, otp_hash, otp_attempts, otp_expires_at_utc, expires_at_utc, used_at_utc, created_at_utc)
+         VALUES (?, ?, 'verify_edu_email', ?, ?, ?, 0, ?, ?, NULL, ?)`
+      ).run(tokenId, userId, tokenHash, candidateEmail, otpHash, otpExp, linkExp, ts);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+
+    const cleanAppUrl = appUrl.replace(/\/$/, '');
+    const link = `${cleanAppUrl}/#/verify-email/${rawToken}`;
+    const safeEmail = escapeHtml(candidateEmail);
+    const safeCode = escapeHtml(otpCode);
+    const safeLink = escapeHtml(link);
+    try {
+      await mailer.send({
+        to: candidateEmail,
+        subject: `Your Osmosis .edu verification code: ${otpCode}`,
+        text:
+          `Enter this 6-digit one-time code in Osmosis to verify ${candidateEmail} and unlock +50 bonus credits (expires in 15 minutes):\n\n` +
+          `${otpCode}\n\n` +
+          `Or confirm using this link:\n${link}`,
+        html:
+          `<div style="font-family:system-ui,-apple-system,sans-serif;max-width:480px;margin:0 auto;color:#111827">` +
+          `<h2 style="font-size:18px;margin-bottom:8px;">Verify your academic email</h2>` +
+          `<p style="font-size:14px;line-height:1.5;color:#4b5563;">Enter this 6-digit one-time code in Osmosis to verify <strong>${safeEmail}</strong> and unlock <strong>+50 bonus credits</strong>:</p>` +
+          `<div style="margin:18px 0;padding:14px 18px;background:#f3f4f6;border-radius:10px;text-align:center;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:28px;font-weight:700;letter-spacing:6px;color:#111827;">${safeCode}</div>` +
+          `<p style="font-size:12px;color:#6b7280;">This code expires in 15 minutes and can only be used once.</p>` +
+          `<p style="font-size:12px;color:#6b7280;margin-top:14px;">Prefer a link? <a href="${safeLink}">Confirm ${safeEmail}</a></p>` +
+          `</div>`,
+      });
+    } catch (err) {
+      db.prepare('UPDATE auth_tokens SET used_at_utc = ? WHERE id = ?').run(nowIso(), tokenId);
+      throw err;
+    }
+
+    return {
+      eduEmail: candidateEmail,
+      expiresInMinutes: Math.round(OTP_TTL_MS / 60000),
+    };
+  }
+
+  function completeEduVerificationTx(opts: {
+    userId: string;
+    userEmail: string;
+    verifiedEmail: string;
+    method: 'otp' | 'link';
+    requestIp: string;
+    markPrimaryVerifiedIfMatches?: boolean;
+  }): { eduBonusGranted: boolean; creditsGranted: number } {
+    const normalizedEdu = normalizeEmail(opts.verifiedEmail);
+    const canonicalEdu = canonicalizeEduEmail(normalizedEdu);
+    const eduHash = crypto.createHash('sha256').update(canonicalEdu, 'utf8').digest('hex');
+    const ts = nowIso();
+    let eduBonusGranted = false;
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const userState = db
+        .prepare('SELECT id, email, email_verified_at_utc, edu_email_verified_at_utc FROM users WHERE id = ?')
+        .get(opts.userId) as
+        | { id: string; email: string; email_verified_at_utc: string | null; edu_email_verified_at_utc: string | null }
+        | undefined;
+      if (!userState) {
+        const err = new Error('Account not found.') as Error & { status?: number };
+        err.status = 404;
+        throw err;
+      }
+      if (userState.edu_email_verified_at_utc) {
+        db.prepare(
+          `UPDATE auth_tokens SET used_at_utc = ? WHERE user_id = ? AND purpose = 'verify_edu_email' AND used_at_utc IS NULL`
+        ).run(ts, opts.userId);
+        db.exec('COMMIT');
+        return { eduBonusGranted: false, creditsGranted: 0 };
+      }
+      if (isEduEmailClaimed(normalizedEdu, opts.userId)) {
+        const err = new Error(
+          'This .edu email has already been verified and logged on another account and cannot be reused.'
+        ) as Error & { status?: number };
+        err.status = 409;
+        throw err;
+      }
+
+      db.prepare(
+        `UPDATE auth_tokens SET used_at_utc = ?
+         WHERE user_id = ? AND purpose = 'verify_edu_email' AND used_at_utc IS NULL`
+      ).run(ts, opts.userId);
+
+      const primaryVerified =
+        opts.markPrimaryVerifiedIfMatches &&
+        normalizeEmail(userState.email) === normalizedEdu &&
+        !userState.email_verified_at_utc
+          ? ts
+          : userState.email_verified_at_utc;
+
+      db.prepare(
+        `UPDATE users
+         SET edu_email = ?, edu_email_verified_at_utc = ?, email_verified_at_utc = ?, updated_at_utc = ?
+         WHERE id = ?`
+      ).run(normalizedEdu, ts, primaryVerified, ts, opts.userId);
+
+      db.prepare(
+        `INSERT INTO edu_verification_logs
+         (id, edu_email, canonical_edu_email, edu_hash, user_id, user_email_snapshot, verification_method, credits_granted, request_ip, verified_at_utc)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        `edulog-${crypto.randomUUID()}`,
+        normalizedEdu,
+        canonicalEdu,
+        eduHash,
+        opts.userId,
+        normalizeEmail(opts.userEmail),
+        opts.method,
+        EDU_BONUS_MICROS / MICROS_PER_CREDIT,
+        clampString(opts.requestIp, 80),
+        ts
+      );
+
+      db.exec('COMMIT');
+      eduBonusGranted = true;
+    } catch (err) {
+      db.exec('ROLLBACK');
+      const msg = (err as Error)?.message || '';
+      if (msg.includes('UNIQUE constraint failed')) {
+        const conflict = new Error(
+          'This .edu email has already been verified and cannot be reused.'
+        ) as Error & { status?: number };
+        conflict.status = 409;
+        throw conflict;
+      }
+      throw err;
+    }
+
+    if (eduBonusGranted) {
+      billing.grantCredits({
+        userId: opts.userId,
+        deltaMicros: EDU_BONUS_MICROS,
+        reason: 'edu_bonus',
+        refType: 'edu_email',
+        refId: eduHash.slice(0, 16),
+        idempotencyKey: `edu_bonus:${opts.userId}`,
+      });
+    }
+
+    return {
+      eduBonusGranted,
+      creditsGranted: eduBonusGranted ? EDU_BONUS_MICROS / MICROS_PER_CREDIT : 0,
+    };
   }
 
   function upsertWorkspaceTx(userId: string, ws: Record<string, unknown>): void {
@@ -975,6 +1214,7 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
     res.json({
       ok: true,
       smtpConfigured: mailer.configured,
+      mailerProvider: mailer.provider || (mailer.configured ? 'smtp' : 'none'),
       geminiConfigured: gemini.configured,
       stripeConfigured: billing.stripeConfigured,
       storageBackend: objectStore.backend,
@@ -984,7 +1224,7 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
 
   // --- Auth & Email Verification / Password Reset ---
 
-  app.post('/api/v1/auth/register', rateLimitAuth, (req: Request, res: Response) => {
+  app.post('/api/v1/auth/register', rateLimitAuth, async (req: Request, res: Response) => {
     const email = normalizeEmail(req.body?.email);
     const password = String(req.body?.password ?? '');
     const displayName = clampString(req.body?.displayName, 60) || email.split('@')[0] || 'Learner';
@@ -999,6 +1239,12 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
     const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
     if (existing) {
       res.status(409).json({ error: 'An account with this email already exists. Try signing in instead.' });
+      return;
+    }
+    if (isEduEmail(email) && isEduEmailClaimed(email)) {
+      res.status(409).json({
+        error: 'This .edu email has already been used on a verified account and cannot be reused.',
+      });
       return;
     }
     const id = crypto.randomUUID();
@@ -1018,10 +1264,27 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       refId: id,
       idempotencyKey: `signup_bonus:${id}`,
     });
+
+    let eduCodeSent = false;
+    if (isEduEmail(email) && mailer.configured) {
+      try {
+        const appUrl = String(process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+        await issueEduVerificationChallenge(id, email, appUrl);
+        eduCodeSent = true;
+      } catch {
+        // Non-blocking: user can still resend from onboarding, AuthModal, Credits, or Settings
+      }
+    }
+
     const session = createSession(id);
     setSessionCookie(req, res, session.token);
     const user = mapUserRow(db.prepare('SELECT * FROM users WHERE id = ?').get(id) as Record<string, unknown>);
-    res.status(201).json({ user, token: session.token });
+    res.status(201).json({
+      user,
+      token: session.token,
+      eduVerificationRequired: isEduEmail(email),
+      eduCodeSent,
+    });
   });
 
   app.post('/api/v1/auth/login', rateLimitAuth, (req: Request, res: Response) => {
@@ -1200,10 +1463,10 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
     res.json({ ok: true });
   });
 
-  app.post('/api/v1/auth/request-edu-verification', requireAuth, async (req: AuthedRequest, res: Response) => {
+  app.post('/api/v1/auth/request-edu-verification', requireAuth, rateLimitAuth, async (req: AuthedRequest, res: Response) => {
     const user = req.user!;
     if (user.eduEmailVerifiedAt) {
-      res.json({ ok: true, alreadyVerified: true });
+      res.json({ ok: true, alreadyVerified: true, eduEmail: user.eduEmail || null });
       return;
     }
     const candidateEmail = normalizeEmail(req.body?.eduEmail || user.email);
@@ -1211,36 +1474,139 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       res.status(400).json({ error: 'Enter a valid academic (.edu / .ac) email address.' });
       return;
     }
-    const existingClaim = db
-      .prepare('SELECT id FROM users WHERE LOWER(edu_email) = ? AND edu_email_verified_at_utc IS NOT NULL AND id != ?')
-      .get(candidateEmail, user.id) as { id: string } | undefined;
-    if (existingClaim) {
-      res.status(409).json({ error: 'This .edu email has already been used to claim the bonus credits.' });
+    if (isEduEmailClaimed(candidateEmail, user.id)) {
+      res.status(409).json({
+        error: 'This .edu email has already been verified and logged, so it cannot be reused.',
+      });
       return;
     }
     if (!mailer.configured) {
       res.status(503).json({
-        error: 'Verification emails are not enabled yet (SMTP not configured). Configure SMTP_HOST / SMTP_FROM in server secrets.',
+        error:
+          'Email delivery is not configured yet. Add BREVO_API_KEY + BREVO_SENDER_EMAIL (or SMTP_HOST / SMTP_FROM) in server secrets.',
       });
       return;
     }
-    const rawToken = crypto.randomBytes(32).toString('base64url');
-    const tokenHash = hashToken(rawToken);
-    const ts = nowIso();
-    const exp = new Date(Date.now() + 24 * AUTH_TOKEN_TTL_MS).toISOString();
-    db.prepare(
-      `INSERT INTO auth_tokens (id, user_id, purpose, token_hash, target_email, expires_at_utc, used_at_utc, created_at_utc)
-       VALUES (?, ?, 'verify_edu_email', ?, ?, ?, NULL, ?)`
-    ).run(crypto.randomUUID(), user.id, tokenHash, candidateEmail, exp, ts);
-    const appUrl = String(process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
-    const link = `${appUrl}/#/verify-email/${rawToken}`;
-    await mailer.send({
-      to: candidateEmail,
-      subject: 'Verify your .edu email for +50 Osmosis credits',
-      text: `Confirm your academic email (${candidateEmail}) to unlock 50 bonus Osmosis credits:\n${link}`,
-      html: `<p>Confirm your academic email (<strong>${candidateEmail}</strong>) to unlock 50 bonus Osmosis credits:</p><p><a href="${link}">${link}</a></p>`,
-    });
-    res.json({ ok: true, eduEmail: candidateEmail });
+    try {
+      const appUrl = String(process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+      const result = await issueEduVerificationChallenge(user.id, candidateEmail, appUrl);
+      res.json({ ok: true, eduEmail: result.eduEmail, expiresInMinutes: result.expiresInMinutes });
+    } catch (err) {
+      const status = (err as Error & { status?: number })?.status || 500;
+      res.status(status).json({ error: (err as Error).message || 'Could not send verification code.' });
+    }
+  });
+
+  app.post('/api/v1/auth/verify-edu-code', requireAuth, rateLimitAuth, (req: AuthedRequest, res: Response) => {
+    const user = req.user!;
+    if (user.eduEmailVerifiedAt) {
+      res.json({ ok: true, alreadyVerified: true, eduBonusGranted: false, creditsGranted: 0, user });
+      return;
+    }
+    const code = String(req.body?.code || '').replace(/\s+/g, '');
+    if (!/^\d{6}$/.test(code)) {
+      res.status(400).json({ error: 'Enter the 6-digit verification code sent to your .edu email.' });
+      return;
+    }
+    const requestedEmail = req.body?.eduEmail ? normalizeEmail(req.body.eduEmail) : null;
+    const row = (
+      requestedEmail
+        ? db
+            .prepare(
+              `SELECT id, user_id, target_email, otp_hash, otp_attempts, otp_expires_at_utc, used_at_utc
+               FROM auth_tokens
+               WHERE user_id = ? AND purpose = 'verify_edu_email' AND LOWER(target_email) = ? AND used_at_utc IS NULL
+               ORDER BY created_at_utc DESC
+               LIMIT 1`
+            )
+            .get(user.id, requestedEmail)
+        : db
+            .prepare(
+              `SELECT id, user_id, target_email, otp_hash, otp_attempts, otp_expires_at_utc, used_at_utc
+               FROM auth_tokens
+               WHERE user_id = ? AND purpose = 'verify_edu_email' AND used_at_utc IS NULL
+               ORDER BY created_at_utc DESC
+               LIMIT 1`
+            )
+            .get(user.id)
+    ) as
+      | {
+          id: string;
+          user_id: string;
+          target_email: string | null;
+          otp_hash: string | null;
+          otp_attempts: number;
+          otp_expires_at_utc: string | null;
+          used_at_utc: string | null;
+        }
+      | undefined;
+
+    if (!row || !row.otp_hash || !row.otp_expires_at_utc || row.used_at_utc) {
+      res.status(400).json({ error: 'No active verification code found. Request a new 6-digit code.' });
+      return;
+    }
+    if (row.otp_expires_at_utc <= nowIso()) {
+      db.prepare('UPDATE auth_tokens SET used_at_utc = ? WHERE id = ?').run(nowIso(), row.id);
+      res.status(400).json({ error: 'This verification code has expired. Request a new code.' });
+      return;
+    }
+    if (Number(row.otp_attempts || 0) >= OTP_MAX_ATTEMPTS) {
+      db.prepare('UPDATE auth_tokens SET used_at_utc = ? WHERE id = ?').run(nowIso(), row.id);
+      res.status(429).json({ error: 'Too many incorrect code attempts. Request a new code.' });
+      return;
+    }
+
+    const expectedBuf = Buffer.from(row.otp_hash, 'hex');
+    const actualBuf = Buffer.from(hashOtp(row.id, code), 'hex');
+    const matches = expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
+    if (!matches) {
+      const nextAttempts = Number(row.otp_attempts || 0) + 1;
+      if (nextAttempts >= OTP_MAX_ATTEMPTS) {
+        db.prepare('UPDATE auth_tokens SET otp_attempts = ?, used_at_utc = ? WHERE id = ?').run(
+          nextAttempts,
+          nowIso(),
+          row.id
+        );
+        res.status(429).json({ error: 'Too many incorrect code attempts. Request a new 6-digit code.' });
+        return;
+      }
+      db.prepare('UPDATE auth_tokens SET otp_attempts = ? WHERE id = ?').run(nextAttempts, row.id);
+      const remaining = OTP_MAX_ATTEMPTS - nextAttempts;
+      res.status(400).json({
+        error: `Incorrect verification code (${remaining} ${remaining === 1 ? 'attempt' : 'attempts'} remaining).`,
+      });
+      return;
+    }
+
+    const verifiedEmail = normalizeEmail(row.target_email || user.email);
+    if (!isEduEmail(verifiedEmail)) {
+      res.status(400).json({ error: 'Invalid academic email address.' });
+      return;
+    }
+    const clientIp = String(req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
+    try {
+      const result = completeEduVerificationTx({
+        userId: user.id,
+        userEmail: user.email,
+        verifiedEmail,
+        method: 'otp',
+        requestIp: clientIp,
+        markPrimaryVerifiedIfMatches: true,
+      });
+      const updatedUser = mapUserRow(
+        db.prepare('SELECT * FROM users WHERE id = ?').get(user.id) as Record<string, unknown>
+      );
+      res.json({
+        ok: true,
+        eduEmail: verifiedEmail,
+        eduBonusGranted: result.eduBonusGranted,
+        creditsGranted: result.creditsGranted,
+        user: updatedUser,
+      });
+    } catch (err) {
+      const status = (err as Error & { status?: number })?.status || 500;
+      res.status(status).json({ error: (err as Error).message || 'Could not verify .edu code.' });
+    }
   });
 
   app.post('/api/v1/auth/confirm-verification', (req: Request, res: Response) => {
@@ -1282,54 +1648,68 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
 
     const verifiedEmail = normalizeEmail(row.target_email || userRow.email);
     const qualifiesEduBonus = isEduEmail(verifiedEmail) && !userRow.edu_email_verified_at_utc;
-    const eduAlreadyUsedByOther = qualifiesEduBonus
-      ? Boolean(
-          db
-            .prepare('SELECT id FROM users WHERE LOWER(edu_email) = ? AND edu_email_verified_at_utc IS NOT NULL AND id != ?')
-            .get(verifiedEmail, row.user_id)
-        )
-      : false;
+    const clientIp = String(req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
+
+    if (row.purpose === 'verify_edu_email') {
+      try {
+        const result = completeEduVerificationTx({
+          userId: row.user_id,
+          userEmail: userRow.email,
+          verifiedEmail,
+          method: 'link',
+          requestIp: clientIp,
+          markPrimaryVerifiedIfMatches: true,
+        });
+        res.json({
+          ok: true,
+          eduBonusGranted: result.eduBonusGranted,
+          creditsGranted: result.creditsGranted,
+        });
+      } catch (err) {
+        const status = (err as Error & { status?: number })?.status || 409;
+        res.status(status).json({ error: (err as Error).message || 'Could not confirm .edu verification.' });
+      }
+      return;
+    }
 
     const ts = nowIso();
-    let eduBonusGranted = false;
     db.exec('BEGIN IMMEDIATE');
     try {
       db.prepare('UPDATE auth_tokens SET used_at_utc = ? WHERE id = ?').run(ts, row.id);
-      if (row.purpose === 'verify_email') {
-        db.prepare('UPDATE users SET email_verified_at_utc = ?, updated_at_utc = ? WHERE id = ?').run(
-          ts,
-          ts,
-          row.user_id
-        );
-      }
-      if (qualifiesEduBonus && !eduAlreadyUsedByOther) {
-        db.prepare(
-          'UPDATE users SET edu_email = ?, edu_email_verified_at_utc = ?, updated_at_utc = ? WHERE id = ?'
-        ).run(verifiedEmail, ts, ts, row.user_id);
-        eduBonusGranted = true;
-      }
+      db.prepare('UPDATE users SET email_verified_at_utc = ?, updated_at_utc = ? WHERE id = ?').run(
+        ts,
+        ts,
+        row.user_id
+      );
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
       throw err;
     }
 
-    if (eduBonusGranted) {
-      const eduHash = crypto.createHash('sha256').update(verifiedEmail, 'utf8').digest('hex').slice(0, 16);
-      billing.grantCredits({
-        userId: row.user_id,
-        deltaMicros: EDU_BONUS_MICROS,
-        reason: 'edu_bonus',
-        refType: 'edu_email',
-        refId: eduHash,
-        idempotencyKey: `edu_bonus:${row.user_id}`,
-      });
+    let eduBonusGranted = false;
+    let creditsGranted = 0;
+    if (qualifiesEduBonus && !isEduEmailClaimed(verifiedEmail, row.user_id)) {
+      try {
+        const result = completeEduVerificationTx({
+          userId: row.user_id,
+          userEmail: userRow.email,
+          verifiedEmail,
+          method: 'link',
+          requestIp: clientIp,
+          markPrimaryVerifiedIfMatches: false,
+        });
+        eduBonusGranted = result.eduBonusGranted;
+        creditsGranted = result.creditsGranted;
+      } catch {
+        // Primary email still verified even if .edu email was claimed earlier
+      }
     }
 
     res.json({
       ok: true,
       eduBonusGranted,
-      creditsGranted: eduBonusGranted ? EDU_BONUS_MICROS / MICROS_PER_CREDIT : 0,
+      creditsGranted,
     });
   });
 
@@ -2552,11 +2932,43 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       });
     }
 
+    const eduLogCountRow = db
+      .prepare('SELECT COUNT(*) AS c FROM edu_verification_logs')
+      .get() as { c?: number };
+    const eduLogRows = db
+      .prepare(
+        `SELECT l.id, l.edu_email, l.canonical_edu_email, l.user_id, l.user_email_snapshot,
+                l.verification_method, l.credits_granted, l.request_ip, l.verified_at_utc,
+                u.email AS current_user_email, u.display_name AS current_user_name, u.status AS current_user_status
+         FROM edu_verification_logs l
+         LEFT JOIN users u ON u.id = l.user_id
+         ORDER BY l.verified_at_utc DESC
+         LIMIT 200`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    const eduLogs = eduLogRows.map((r) => ({
+      id: String(r.id),
+      eduEmail: String(r.edu_email),
+      canonicalEduEmail: String(r.canonical_edu_email),
+      userId: r.user_id ? String(r.user_id) : null,
+      userEmail: r.current_user_email
+        ? String(r.current_user_email)
+        : String(r.user_email_snapshot || ''),
+      userDisplayName: r.current_user_name ? String(r.current_user_name) : null,
+      accountDeleted: !r.user_id,
+      verificationMethod: String(r.verification_method || 'otp'),
+      creditsGranted: Number(r.credits_granted || 0),
+      requestIp: String(r.request_ip || ''),
+      verifiedAt: String(r.verified_at_utc),
+    }));
+
     res.json({
       overview: {
         totalUsers: users.length,
         verifiedUsers,
         eduVerifiedUsers,
+        eduLogsTotal: Number(eduLogCountRow?.c || eduLogs.length),
         activeUsers7d,
         activeUsers30d,
         totalCreditsBalance: Number(totalCreditsBalance.toFixed(2)),
@@ -2585,6 +2997,7 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       users,
       llmStages,
       recentActivity,
+      eduLogs,
     });
   });
 

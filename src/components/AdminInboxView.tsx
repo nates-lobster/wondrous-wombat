@@ -733,6 +733,81 @@ export function AdminInboxView() {
               )}
             </section>
 
+            {/* Permanent .edu Verification Log (anti-reuse) */}
+            <section className="glass-panel rounded-2xl overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--glass-line)] px-5 py-4">
+                <div>
+                  <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
+                    .edu Verification Log
+                  </h2>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Permanent audit log preventing .edu reuse even if an account is deleted
+                  </p>
+                </div>
+                <div className="font-mono text-xs text-[var(--text-secondary)] tabular-nums">
+                  {(ov.eduLogsTotal ?? (telemetry.eduLogs || []).length)} recorded
+                </div>
+              </div>
+              {!(telemetry.eduLogs && telemetry.eduLogs.length > 0) ? (
+                <div className="p-6 text-center text-xs text-[var(--text-muted)]">
+                  No .edu verifications logged yet.
+                </div>
+              ) : (
+                <div className="max-h-72 overflow-auto">
+                  <table className="w-full min-w-[680px] text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-[var(--glass-line)] text-[11px] font-medium text-[var(--text-muted)]">
+                        <th className="px-5 py-2.5">.edu Email</th>
+                        <th className="px-4 py-2.5">Account</th>
+                        <th className="px-4 py-2.5">Method</th>
+                        <th className="px-4 py-2.5 text-right">Bonus</th>
+                        <th className="px-4 py-2.5">IP</th>
+                        <th className="px-5 py-2.5 text-right">Verified</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--glass-line)]">
+                      {telemetry.eduLogs.map((log) => (
+                        <tr key={log.id} className="hover:bg-[var(--bg-surface)]/45">
+                          <td className="px-5 py-2.5">
+                            <div className="font-medium text-[var(--text-primary)]">{log.eduEmail}</div>
+                            {log.canonicalEduEmail !== log.eduEmail && (
+                              <div className="text-[11px] text-[var(--text-muted)]">
+                                canonical: {log.canonicalEduEmail}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <div className="text-[var(--text-primary)]">
+                              {log.userEmail || '—'}
+                            </div>
+                            <div className="text-[11px] text-[var(--text-muted)]">
+                              {log.accountDeleted ? 'Deleted account (blocked from reuse)' : log.userDisplayName || 'Active account'}
+                            </div>
+                          </td>
+                          <td className="px-4 py-2.5 text-[var(--text-secondary)]">
+                            {log.verificationMethod === 'otp'
+                              ? '6-digit code'
+                              : log.verificationMethod === 'link'
+                              ? 'Email link'
+                              : 'Legacy record'}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono tabular-nums text-[var(--text-primary)]">
+                            +{log.creditsGranted} cr
+                          </td>
+                          <td className="px-4 py-2.5 font-mono text-[11px] text-[var(--text-muted)]">
+                            {log.requestIp || '—'}
+                          </td>
+                          <td className="px-5 py-2.5 text-right font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+                            {new Date(log.verifiedAt).toLocaleString()}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+
             {/* AI & Ingestion Telemetry */}
             {telemetry.llmStages.length > 0 && (
               <section className="glass-panel rounded-2xl overflow-hidden">

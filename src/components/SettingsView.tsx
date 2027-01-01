@@ -81,6 +81,7 @@ export function SettingsView() {
     openAuthModal,
     logoutAccount,
     updateAccountProfile,
+    refreshAccount,
     shares,
     revokeShareLink,
     openShareModal,
@@ -108,6 +109,9 @@ export function SettingsView() {
   const [eduEmailVerifiedAt, setEduEmailVerifiedAt] = useState<string | null>(null);
   const [eduInput, setEduInput] = useState('');
   const [eduBusy, setEduBusy] = useState(false);
+  const [eduCodeSentTo, setEduCodeSentTo] = useState<string | null>(null);
+  const [eduCodeInput, setEduCodeInput] = useState('');
+  const [eduVerifyBusy, setEduVerifyBusy] = useState(false);
   const [frqRateCredits, setFrqRateCredits] = useState(0.25);
   const [mcqExplainRateCredits, setMcqExplainRateCredits] = useState(0.1);
   const [billingSmtpConfigured, setBillingSmtpConfigured] = useState<boolean>(smtpConfigured);
@@ -1041,44 +1045,109 @@ export function SettingsView() {
               </div>
 
               {!eduEmailVerifiedAt && (
-                <form
-                  className="flex flex-wrap items-center gap-2 pt-1"
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    const trimmed = eduInput.trim();
-                    if (!trimmed) return;
-                    setEduBusy(true);
-                    try {
-                      await api.requestEduVerification(trimmed);
-                      setEduEmail(trimmed);
-                      pushToast(`Verification link sent to ${trimmed}. Check your inbox.`, 'success');
-                    } catch (err) {
-                      pushToast((err as Error).message || 'Could not send .edu verification email.', 'error');
-                    } finally {
-                      setEduBusy(false);
-                    }
-                  }}
-                >
-                  <input
-                    type="email"
-                    value={eduInput}
-                    onChange={(e) => setEduInput(e.target.value)}
-                    placeholder="you@university.edu"
-                    disabled={!billingSmtpConfigured || eduBusy}
-                    className="glass-input min-w-[210px] flex-1 px-3 py-1.5 text-xs"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!billingSmtpConfigured || eduBusy || !eduInput.trim()}
-                    className="btn-glass px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] disabled:opacity-50"
+                <div className="space-y-2.5 pt-1">
+                  <form
+                    className="flex flex-wrap items-center gap-2"
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      const trimmed = eduInput.trim();
+                      if (!trimmed) return;
+                      setEduBusy(true);
+                      try {
+                        const res = await api.requestEduVerification(trimmed);
+                        const sentEmail = res.eduEmail || trimmed;
+                        setEduEmail(sentEmail);
+                        setEduCodeSentTo(sentEmail);
+                        setEduCodeInput('');
+                        pushToast(`6-digit verification code sent to ${sentEmail}.`, 'success');
+                      } catch (err) {
+                        pushToast((err as Error).message || 'Could not send .edu verification email.', 'error');
+                      } finally {
+                        setEduBusy(false);
+                      }
+                    }}
                   >
-                    {eduBusy
-                      ? 'Sending...'
-                      : !billingSmtpConfigured
-                      ? 'Email sender not configured'
-                      : `Verify .edu (+${eduBonusCredits} cr)`}
-                  </button>
-                </form>
+                    <input
+                      type="email"
+                      value={eduInput}
+                      onChange={(e) => setEduInput(e.target.value)}
+                      placeholder="you@university.edu"
+                      disabled={!billingSmtpConfigured || eduBusy}
+                      className="glass-input min-w-[210px] flex-1 px-3 py-1.5 text-xs"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!billingSmtpConfigured || eduBusy || !eduInput.trim()}
+                      className="btn-glass px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] disabled:opacity-50"
+                    >
+                      {eduBusy
+                        ? 'Sending...'
+                        : !billingSmtpConfigured
+                        ? 'Email sender not configured'
+                        : eduCodeSentTo
+                        ? 'Resend code'
+                        : `Send code (+${eduBonusCredits} cr)`}
+                    </button>
+                  </form>
+
+                  {eduCodeSentTo && (
+                    <form
+                      className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--glass-line)] bg-[var(--bg-surface)]/50 p-2.5"
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        const cleanCode = eduCodeInput.replace(/\s+/g, '');
+                        if (!/^\d{6}$/.test(cleanCode)) {
+                          pushToast('Enter the 6-digit code sent to your .edu email.', 'warning');
+                          return;
+                        }
+                        setEduVerifyBusy(true);
+                        try {
+                          const res = await api.verifyEduCode(cleanCode, eduCodeSentTo);
+                          setEduEmailVerifiedAt(new Date().toISOString());
+                          setEduEmail(res.eduEmail || eduCodeSentTo);
+                          setEduCodeSentTo(null);
+                          setEduCodeInput('');
+                          if (res.eduBonusGranted) {
+                            setBalanceCredits((prev) => prev + (res.creditsGranted || eduBonusCredits));
+                          }
+                          await refreshAccount();
+                          pushToast(
+                            res.eduBonusGranted
+                              ? `.edu verified! +${res.creditsGranted || eduBonusCredits} credits unlocked.`
+                              : '.edu email verified.',
+                            'success'
+                          );
+                        } catch (err) {
+                          pushToast((err as Error).message || 'Invalid verification code.', 'error');
+                        } finally {
+                          setEduVerifyBusy(false);
+                        }
+                      }}
+                    >
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        maxLength={6}
+                        value={eduCodeInput}
+                        onChange={(e) => setEduCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="6-digit code"
+                        disabled={eduVerifyBusy}
+                        className="glass-input w-36 px-3 py-1.5 font-mono text-xs tracking-widest"
+                      />
+                      <button
+                        type="submit"
+                        disabled={eduVerifyBusy || eduCodeInput.length !== 6}
+                        className="btn-primary px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                      >
+                        {eduVerifyBusy ? 'Verifying...' : 'Confirm code'}
+                      </button>
+                      <span className="text-[11px] text-[var(--text-muted)]">
+                        Enter code sent to {eduCodeSentTo} (expires in 15 min)
+                      </span>
+                    </form>
+                  )}
+                </div>
               )}
             </div>
 

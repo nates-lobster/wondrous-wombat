@@ -101,6 +101,21 @@ export function isEduEmail(email: string): boolean {
   );
 }
 
+/**
+ * Canonicalizes an academic email address by normalizing case and stripping
+ * "+tag" subaddressing so a single mailbox cannot claim bonuses repeatedly.
+ */
+export function canonicalizeEduEmail(email: string): string {
+  const clean = String(email || '').toLowerCase().trim();
+  const at = clean.lastIndexOf('@');
+  if (at <= 0) return clean;
+  const local = clean.slice(0, at);
+  const domain = clean.slice(at + 1);
+  const plus = local.indexOf('+');
+  const baseLocal = plus > 0 ? local.slice(0, plus) : local;
+  return `${baseLocal}@${domain}`;
+}
+
 export class BillingError extends Error {
   readonly status: number;
   readonly code: string;

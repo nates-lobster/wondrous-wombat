@@ -447,6 +447,22 @@ export function initSchemaAndMigrate(db: DatabaseSync): void {
       FOREIGN KEY (published_by_user_id) REFERENCES users(id) ON DELETE SET NULL
     );
     CREATE INDEX IF NOT EXISTS idx_library_sets_created ON library_sets(created_at_utc DESC);
+
+    CREATE TABLE IF NOT EXISTS edu_verification_logs (
+      id TEXT PRIMARY KEY,
+      edu_email TEXT NOT NULL,
+      canonical_edu_email TEXT NOT NULL UNIQUE,
+      edu_hash TEXT NOT NULL,
+      user_id TEXT,
+      user_email_snapshot TEXT NOT NULL DEFAULT '',
+      verification_method TEXT NOT NULL DEFAULT 'otp',
+      credits_granted INTEGER NOT NULL DEFAULT 50,
+      request_ip TEXT NOT NULL DEFAULT '',
+      verified_at_utc TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_edu_logs_verified ON edu_verification_logs(verified_at_utc DESC);
+    CREATE INDEX IF NOT EXISTS idx_edu_logs_email ON edu_verification_logs(LOWER(edu_email));
   `);
 
   // Safe additive migrations for pre-existing databases
@@ -458,6 +474,9 @@ export function initSchemaAndMigrate(db: DatabaseSync): void {
   addColumnIfMissing(db, 'users', 'edu_email', 'TEXT');
   addColumnIfMissing(db, 'users', 'edu_email_verified_at_utc', 'TEXT');
   addColumnIfMissing(db, 'auth_tokens', 'target_email', 'TEXT');
+  addColumnIfMissing(db, 'auth_tokens', 'otp_hash', 'TEXT');
+  addColumnIfMissing(db, 'auth_tokens', 'otp_attempts', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'auth_tokens', 'otp_expires_at_utc', 'TEXT');
   addColumnIfMissing(db, 'questions', 'concept_id', 'TEXT');
   addColumnIfMissing(db, 'questions', 'citation_json', 'TEXT');
   addColumnIfMissing(db, 'questions', 'origin', "TEXT NOT NULL DEFAULT 'manual'");
@@ -508,6 +527,37 @@ export function initSchemaAndMigrate(db: DatabaseSync): void {
   addColumnIfMissing(db, 'page_artifacts', 'bbox_index_key', 'TEXT');
   addColumnIfMissing(db, 'page_artifacts', 'page_width', 'REAL');
   addColumnIfMissing(db, 'page_artifacts', 'page_height', 'REAL');
+
+  // Backfill any previously verified .edu emails into the immutable reuse-prevention log
+  const existingEduUsers = db
+    .prepare(
+      `SELECT id, email, edu_email, edu_email_verified_at_utc
+       FROM users
+       WHERE edu_email IS NOT NULL AND TRIM(edu_email) != '' AND edu_email_verified_at_utc IS NOT NULL`
+    )
+    .all() as Array<{ id: string; email: string; edu_email: string; edu_email_verified_at_utc: string }>;
+  for (const row of existingEduUsers) {
+    const cleanEdu = row.edu_email.trim().toLowerCase();
+    const at = cleanEdu.lastIndexOf('@');
+    const canonical =
+      at > 0
+        ? `${cleanEdu.slice(0, at).split('+')[0]}@${cleanEdu.slice(at + 1)}`
+        : cleanEdu;
+    const eduHash = crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');
+    db.prepare(
+      `INSERT OR IGNORE INTO edu_verification_logs
+       (id, edu_email, canonical_edu_email, edu_hash, user_id, user_email_snapshot, verification_method, credits_granted, request_ip, verified_at_utc)
+       VALUES (?, ?, ?, ?, ?, ?, 'legacy_backfill', 50, '', ?)`
+    ).run(
+      `edulog-${crypto.randomUUID()}`,
+      cleanEdu,
+      canonical,
+      eduHash,
+      row.id,
+      String(row.email || '').trim().toLowerCase(),
+      row.edu_email_verified_at_utc
+    );
+  }
 }
 
 /**

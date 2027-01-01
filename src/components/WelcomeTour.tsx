@@ -262,6 +262,9 @@ export function WelcomeTour() {
   const [verifyBusy, setVerifyBusy] = useState(false);
   const [verifySentMsg, setVerifySentMsg] = useState<string | null>(null);
   const [eduEmailInput, setEduEmailInput] = useState('');
+  const [eduCodeSentTo, setEduCodeSentTo] = useState<string | null>(null);
+  const [eduCodeInput, setEduCodeInput] = useState('');
+  const [eduVerifyBusy, setEduVerifyBusy] = useState(false);
   const [refreshingAccount, setRefreshingAccount] = useState(false);
 
   // Stage 3: Workspace choice (Upload your own + Shared Library on one page)
@@ -623,16 +626,20 @@ export function WelcomeTour() {
     setAuthBusy(true);
     try {
       if (authTab === 'register') {
-        await registerWithEmail(trimmedEmail, authPassword, displayName.trim() || undefined);
+        const regRes = await registerWithEmail(trimmedEmail, authPassword, displayName.trim() || undefined);
         const eduDetected = isLikelyStudentEmail(trimmedEmail);
         if (eduDetected) {
           setIsStudent(true);
           setEduEmailInput(trimmedEmail);
+          if (regRes.eduCodeSent) {
+            setEduCodeSentTo(trimmedEmail);
+            setEduCodeInput('');
+          }
         }
         setVerifySentMsg(
           smtpConfigured
             ? eduDetected
-              ? 'Account created! Check your student inbox to claim your +50 student bonus credits.'
+              ? 'Account created! Enter the 6-digit code sent to your student email to unlock +50 bonus credits.'
               : 'Account created with 50 free credits! Check your inbox to verify your email.'
             : 'Account created with 50 free credits! You can continue right away.'
         );
@@ -653,10 +660,13 @@ export function WelcomeTour() {
     setAuthError(null);
     setVerifySentMsg(null);
     try {
-      const targetEdu = eduEmailInput.trim();
+      const targetEdu = eduEmailInput.trim() || (user?.email && isLikelyStudentEmail(user.email) ? user.email : '');
       if (targetEdu && isLikelyStudentEmail(targetEdu) && !user?.eduEmailVerifiedAt) {
-        await api.requestEduVerification(targetEdu);
-        setVerifySentMsg(`Student verification sent to ${targetEdu}. Confirm it to unlock +50 bonus credits.`);
+        const res = await api.requestEduVerification(targetEdu);
+        const sentTo = res.eduEmail || targetEdu;
+        setEduCodeSentTo(sentTo);
+        setEduCodeInput('');
+        setVerifySentMsg(`6-digit code sent to ${sentTo}. Enter it below to unlock +50 bonus credits.`);
       } else if (user && !user.emailVerifiedAt) {
         await api.requestVerification();
         setVerifySentMsg(`Verification email sent to ${user.email}.`);
@@ -665,6 +675,37 @@ export function WelcomeTour() {
       setAuthError((err as Error).message || 'Could not send verification email.');
     } finally {
       setVerifyBusy(false);
+    }
+  };
+
+  const handleVerifyEduOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanCode = eduCodeInput.replace(/\s+/g, '');
+    if (!/^\d{6}$/.test(cleanCode)) {
+      setAuthError('Enter the 6-digit code sent to your .edu email.');
+      return;
+    }
+    setEduVerifyBusy(true);
+    setAuthError(null);
+    try {
+      const targetEdu = eduCodeSentTo || eduEmailInput.trim() || undefined;
+      const res = await api.verifyEduCode(cleanCode, targetEdu);
+      await refreshAccount();
+      setEduCodeSentTo(null);
+      setEduCodeInput('');
+      setVerifySentMsg(
+        res.eduBonusGranted
+          ? `Student email verified! +${res.creditsGranted || 50} credits unlocked.`
+          : 'Student email verified!'
+      );
+      pushToast(
+        res.eduBonusGranted ? `+${res.creditsGranted || 50} credits unlocked!` : 'Student email verified.',
+        'success'
+      );
+    } catch (err) {
+      setAuthError((err as Error).message || 'Invalid verification code.');
+    } finally {
+      setEduVerifyBusy(false);
     }
   };
 
@@ -1299,9 +1340,9 @@ export function WelcomeTour() {
                   </div>
 
                   {!user.eduEmailVerifiedAt && (isStudent || detectedEmailEdu || !isEmailAlreadyVerified) && (
-                    <div className="space-y-2 border-t border-[var(--glass-line)] pt-3">
+                    <div className="space-y-2.5 border-t border-[var(--glass-line)] pt-3">
                       <label className="block text-xs font-medium text-[var(--text-secondary)]">
-                        School email (.edu / .ac) for +50 bonus credits (optional)
+                        School email (.edu / .ac) for +50 bonus credits (one-time per address)
                         <input
                           type="email"
                           value={eduEmailInput}
@@ -1318,10 +1359,36 @@ export function WelcomeTour() {
                           className="btn-glass inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-medium"
                         >
                           {verifyBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Mail className="h-3.5 w-3.5" />}
-                          {eduEmailInput.trim() && isLikelyStudentEmail(eduEmailInput)
-                            ? 'Send student verification link'
+                          {eduCodeSentTo
+                            ? 'Resend 6-digit code'
+                            : eduEmailInput.trim() && isLikelyStudentEmail(eduEmailInput)
+                            ? 'Send 6-digit code'
                             : 'Send verification email'}
                         </button>
+                      )}
+                      {(eduCodeSentTo ||
+                        (smtpConfigured &&
+                          ((eduEmailInput.trim() && isLikelyStudentEmail(eduEmailInput)) || detectedEmailEdu))) && (
+                        <form onSubmit={handleVerifyEduOtp} className="flex flex-wrap items-center gap-2 pt-1">
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            autoComplete="one-time-code"
+                            maxLength={6}
+                            value={eduCodeInput}
+                            onChange={(e) => setEduCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                            placeholder="6-digit code"
+                            disabled={eduVerifyBusy}
+                            className="glass-input w-36 px-3 py-1.5 font-mono text-xs tracking-widest"
+                          />
+                          <button
+                            type="submit"
+                            disabled={eduVerifyBusy || eduCodeInput.length !== 6}
+                            className="btn-primary rounded-full px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50"
+                          >
+                            {eduVerifyBusy ? 'Verifying...' : 'Verify code'}
+                          </button>
+                        </form>
                       )}
                     </div>
                   )}

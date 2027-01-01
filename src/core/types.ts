@@ -724,11 +724,26 @@ export interface AdminDailyActivity {
   activeUsers: number;
 }
 
+export interface AdminEduVerificationLog {
+  id: string;
+  eduEmail: string;
+  canonicalEduEmail: string;
+  userId: string | null;
+  userEmail: string;
+  userDisplayName: string | null;
+  accountDeleted: boolean;
+  verificationMethod: string;
+  creditsGranted: number;
+  requestIp: string;
+  verifiedAt: string;
+}
+
 export interface AdminTelemetryResponse {
   overview: {
     totalUsers: number;
     verifiedUsers: number;
     eduVerifiedUsers: number;
+    eduLogsTotal?: number;
     activeUsers7d: number;
     activeUsers30d: number;
     totalCreditsBalance: number;
@@ -757,4 +772,5 @@ export interface AdminTelemetryResponse {
   users: AdminUserTelemetry[];
   llmStages: AdminLlmTelemetryRow[];
   recentActivity: AdminDailyActivity[];
+  eduLogs?: AdminEduVerificationLog[];
 }
