@@ -492,6 +492,8 @@ export function initSchemaAndMigrate(db: DatabaseSync): void {
   addColumnIfMissing(db, 'beta_feedback', 'status', "TEXT NOT NULL DEFAULT 'new'");
   addColumnIfMissing(db, 'beta_feedback', 'admin_note', "TEXT NOT NULL DEFAULT ''");
   addColumnIfMissing(db, 'beta_feedback', 'asset_id', 'TEXT');
+  addColumnIfMissing(db, 'reward_state', 'welcome_library_granted', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'reward_state', 'welcome_library_claimed_at_utc', 'TEXT');
 
   // Additive migrations for textbook ingestion v2 pipeline
   addColumnIfMissing(db, 'source_documents', 'mcq_density', 'INTEGER NOT NULL DEFAULT 100');

@@ -345,6 +345,9 @@ export const api = {
     apiFetch<{
       user: UserAccount;
       token: string;
+      verificationRequired?: boolean;
+      verificationCodeSent?: boolean;
+      devCode?: string;
       eduVerificationRequired?: boolean;
       eduCodeSent?: boolean;
     }>('/api/v1/auth/register', {
@@ -377,9 +380,17 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ token, newPassword }),
     }),
-  requestVerification: () =>
-    apiFetch<{ ok: boolean; alreadyVerified?: boolean }>('/api/v1/auth/request-verification', {
+  requestVerification: (email?: string) =>
+    apiFetch<{
+      ok: boolean;
+      alreadyVerified?: boolean;
+      email?: string;
+      expiresInMinutes?: number;
+      verificationCodeSent?: boolean;
+      devCode?: string;
+    }>('/api/v1/auth/request-verification', {
       method: 'POST',
+      body: JSON.stringify({ email }),
     }),
   requestEduVerification: (eduEmail?: string) =>
     apiFetch<{ ok: boolean; alreadyVerified?: boolean; eduEmail?: string; expiresInMinutes?: number }>(
@@ -389,6 +400,19 @@ export const api = {
         body: JSON.stringify({ eduEmail }),
       }
     ),
+  verifyCode: (code: string, email?: string) =>
+    apiFetch<{
+      ok: boolean;
+      email?: string;
+      emailVerified?: boolean;
+      eduBonusGranted?: boolean;
+      creditsGranted?: number;
+      user?: UserAccount;
+      token?: string;
+    }>('/api/v1/auth/verify-code', {
+      method: 'POST',
+      body: JSON.stringify({ code, email }),
+    }),
   verifyEduCode: (code: string, eduEmail?: string) =>
     apiFetch<{
       ok: boolean;
@@ -452,6 +476,7 @@ export const api = {
     }),
   listShares: () => apiFetch<{ shares: ShareLinkInfo[] }>('/api/v1/shares'),
   createShare: (payload: {
+    sourceWorkspaceId?: string;
     title: string;
     description: string;
     includeFigureCrops?: boolean;

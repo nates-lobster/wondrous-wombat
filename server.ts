@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import type { Request, Response } from 'express';
+import fs from 'node:fs';
 import path from 'node:path';
 import { createOsmosisServer } from './server/app';
 
@@ -12,6 +13,12 @@ async function start(): Promise<void> {
     dataDir: process.env.DATA_DIR || './data',
     startWorker: true,
   });
+
+  const wombyteSiteDir = path.resolve(process.cwd(), 'wombyte-site');
+  if (fs.existsSync(wombyteSiteDir)) {
+    app.use('/wombyte', express.static(wombyteSiteDir));
+    app.use('/osmosis', express.static(path.join(wombyteSiteDir, 'osmosis')));
+  }
 
   if (!IS_PROD) {
     const { createServer } = await import('vite');

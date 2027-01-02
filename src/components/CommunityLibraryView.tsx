@@ -83,7 +83,7 @@ export function CommunityLibraryView() {
 
   const handleClaim = async (item: SharedLibrarySetSummary, useFreeUnlock = false) => {
     if (item.creditPrice > 0 && !user) {
-      openAuthModal('login');
+      openAuthModal('register');
       return;
     }
     setClaimingId(item.id);
@@ -267,6 +267,7 @@ export function CommunityLibraryView() {
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {filteredSets.map((item) => {
             const isFree = item.creditPrice <= 0;
+            const freeEligible = !isFree && (!user || freeUnlocks > 0);
             const busy = claimingId === item.id;
             const counts: string[] = [];
             if (item.questionCount > 0) counts.push(`${item.questionCount} Q`);
@@ -286,12 +287,19 @@ export function CommunityLibraryView() {
                     </span>
                     <div className="flex items-center gap-1.5">
                       <span
-                        className={`inline-flex items-center gap-1 font-mono text-[11px] font-semibold tabular-nums ${
-                          isFree ? 'text-[var(--state-mastered)]' : 'text-amber-300'
+                        className={`inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold tabular-nums ${
+                          isFree || freeEligible ? 'text-[var(--state-mastered)]' : 'text-amber-300'
                         }`}
                       >
                         {isFree ? (
                           'Free'
+                        ) : freeEligible ? (
+                          <>
+                            <span className="line-through font-normal text-[var(--text-muted)]">
+                              {item.creditPrice} cr
+                            </span>
+                            <span>Free</span>
+                          </>
                         ) : (
                           <>
                             <Coins className="h-3 w-3" />
@@ -325,37 +333,43 @@ export function CommunityLibraryView() {
                 </div>
 
                 <div className="space-y-2 pt-2 border-t border-[var(--glass-line)]">
-                  {!isFree && freeUnlocks > 0 && (
+                  {freeEligible && (
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => void handleClaim(item, true)}
+                      onClick={() => void handleClaim(item, Boolean(user))}
                       className="btn-primary flex w-full items-center justify-center gap-1.5 rounded-full py-2 text-xs font-semibold disabled:opacity-50"
                     >
                       <Gift className="h-3.5 w-3.5" />
-                      {busy ? 'Redeeming...' : 'Redeem free reward'}
+                      {busy
+                        ? 'Claiming...'
+                        : user
+                          ? 'Claim free'
+                          : 'Sign up to claim free'}
                     </button>
                   )}
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleClaim(item, false)}
-                    className={`${
-                      isFree || freeUnlocks === 0 ? 'btn-primary' : 'btn-glass'
-                    } flex w-full items-center justify-center gap-1.5 rounded-full py-2 text-xs font-semibold disabled:opacity-50`}
-                  >
-                    {isFree ? (
-                      <>
-                        <Download className="h-3.5 w-3.5" />
-                        {busy ? 'Adding...' : 'Add to workspace'}
-                      </>
-                    ) : (
-                      <>
-                        <BookOpen className="h-3.5 w-3.5" />
-                        {busy ? 'Unlocking...' : `Unlock · ${item.creditPrice} cr`}
-                      </>
-                    )}
-                  </button>
+                  {(isFree || user) && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleClaim(item, false)}
+                      className={`${
+                        isFree || !freeEligible ? 'btn-primary' : 'btn-glass'
+                      } flex w-full items-center justify-center gap-1.5 rounded-full py-2 text-xs font-semibold disabled:opacity-50`}
+                    >
+                      {isFree ? (
+                        <>
+                          <Download className="h-3.5 w-3.5" />
+                          {busy ? 'Adding...' : 'Add to workspace'}
+                        </>
+                      ) : (
+                        <>
+                          <BookOpen className="h-3.5 w-3.5" />
+                          {busy ? 'Unlocking...' : `Unlock · ${item.creditPrice} cr`}
+                        </>
+                      )}
+                    </button>
+                  )}
                 </div>
               </div>
             );

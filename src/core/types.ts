@@ -281,7 +281,10 @@ export interface WorkspaceSettings {
   accentColor?: string | null; // optional per-workspace accent hex
   chapterOrder?: string[]; // user-defined chapter display order
   emptyChapters?: string[]; // explicitly created chapters that currently have zero items
+  packOrigin?: WorkspacePackOrigin; // tracks whether the user generated this workspace vs cloned/imported it
 }
+
+export type WorkspacePackOrigin = 'created' | 'library' | 'shared_link' | 'imported';
 
 export interface ActiveRunItem {
   questionId: string;

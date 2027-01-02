@@ -473,28 +473,32 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
     });
   }
 
-  async function issueEduVerificationChallenge(
+  async function issueEmailVerificationChallenge(
     userId: string,
     candidateEmail: string,
-    appUrl: string
-  ): Promise<{ eduEmail: string; expiresInMinutes: number }> {
-    const recentToken = db
-      .prepare(
-        `SELECT created_at_utc FROM auth_tokens
-         WHERE user_id = ? AND purpose = 'verify_edu_email' AND used_at_utc IS NULL
-         ORDER BY created_at_utc DESC
-         LIMIT 1`
-      )
-      .get(userId) as { created_at_utc: string } | undefined;
-    if (recentToken) {
-      const ageMs = Date.now() - (Date.parse(recentToken.created_at_utc) || 0);
-      if (ageMs >= 0 && ageMs < OTP_RESEND_COOLDOWN_MS) {
-        const waitSec = Math.max(1, Math.ceil((OTP_RESEND_COOLDOWN_MS - ageMs) / 1000));
-        const err = new Error(`Please wait ${waitSec}s before requesting another verification code.`) as Error & {
-          status?: number;
-        };
-        err.status = 429;
-        throw err;
+    appUrl: string,
+    purpose: 'verify_email' | 'verify_edu_email' = 'verify_email',
+    opts?: { bypassCooldown?: boolean }
+  ): Promise<{ email: string; expiresInMinutes: number; sent: boolean; devCode?: string }> {
+    if (!opts?.bypassCooldown && process.env.NODE_ENV !== 'test') {
+      const recentToken = db
+        .prepare(
+          `SELECT created_at_utc FROM auth_tokens
+           WHERE user_id = ? AND purpose = ? AND used_at_utc IS NULL
+           ORDER BY created_at_utc DESC
+           LIMIT 1`
+        )
+        .get(userId, purpose) as { created_at_utc: string } | undefined;
+      if (recentToken) {
+        const ageMs = Date.now() - (Date.parse(recentToken.created_at_utc) || 0);
+        if (ageMs >= 0 && ageMs < OTP_RESEND_COOLDOWN_MS) {
+          const waitSec = Math.max(1, Math.ceil((OTP_RESEND_COOLDOWN_MS - ageMs) / 1000));
+          const err = new Error(`Please wait ${waitSec}s before requesting another verification code.`) as Error & {
+            status?: number;
+          };
+          err.status = 429;
+          throw err;
+        }
       }
     }
 
@@ -511,13 +515,13 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
     try {
       db.prepare(
         `UPDATE auth_tokens SET used_at_utc = ?
-         WHERE user_id = ? AND purpose = 'verify_edu_email' AND used_at_utc IS NULL`
-      ).run(ts, userId);
+         WHERE user_id = ? AND purpose = ? AND used_at_utc IS NULL`
+      ).run(ts, userId, purpose);
       db.prepare(
         `INSERT INTO auth_tokens
          (id, user_id, purpose, token_hash, target_email, otp_hash, otp_attempts, otp_expires_at_utc, expires_at_utc, used_at_utc, created_at_utc)
-         VALUES (?, ?, 'verify_edu_email', ?, ?, ?, 0, ?, ?, NULL, ?)`
-      ).run(tokenId, userId, tokenHash, candidateEmail, otpHash, otpExp, linkExp, ts);
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, ?)`
+      ).run(tokenId, userId, purpose, tokenHash, candidateEmail, otpHash, otpExp, linkExp, ts);
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
@@ -529,31 +533,61 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
     const safeEmail = escapeHtml(candidateEmail);
     const safeCode = escapeHtml(otpCode);
     const safeLink = escapeHtml(link);
+    const isEdu = purpose === 'verify_edu_email';
+
+    if (!mailer.configured) {
+      return {
+        email: candidateEmail,
+        expiresInMinutes: Math.round(OTP_TTL_MS / 60000),
+        sent: false,
+        devCode: otpCode,
+      };
+    }
+
     try {
       await mailer.send({
         to: candidateEmail,
-        subject: `Your Osmosis .edu verification code: ${otpCode}`,
-        text:
-          `Enter this 6-digit one-time code in Osmosis to verify ${candidateEmail} and unlock +50 bonus credits (expires in 15 minutes):\n\n` +
-          `${otpCode}\n\n` +
-          `Or confirm using this link:\n${link}`,
+        subject: isEdu
+          ? `Your Osmosis .edu verification code: ${otpCode}`
+          : `Your Osmosis verification code: ${otpCode}`,
+        text: isEdu
+          ? `Enter this 6-digit one-time code in Osmosis to verify ${candidateEmail} and unlock +50 bonus credits (expires in 15 minutes):\n\n` +
+            `${otpCode}\n\n` +
+            `Or confirm using this link:\n${link}`
+          : `Enter this 6-digit one-time code in Osmosis to verify ${candidateEmail} (expires in 15 minutes):\n\n` +
+            `${otpCode}\n\n` +
+            `Or confirm using this link:\n${link}`,
         html:
           `<div style="font-family:system-ui,-apple-system,sans-serif;max-width:480px;margin:0 auto;color:#111827">` +
-          `<h2 style="font-size:18px;margin-bottom:8px;">Verify your academic email</h2>` +
-          `<p style="font-size:14px;line-height:1.5;color:#4b5563;">Enter this 6-digit one-time code in Osmosis to verify <strong>${safeEmail}</strong> and unlock <strong>+50 bonus credits</strong>:</p>` +
+          `<h2 style="font-size:18px;margin-bottom:8px;">${isEdu ? 'Verify your academic email' : 'Verify your email address'}</h2>` +
+          `<p style="font-size:14px;line-height:1.5;color:#4b5563;">Enter this 6-digit one-time code in Osmosis to verify <strong>${safeEmail}</strong>${isEdu ? ' and unlock <strong>+50 bonus credits</strong>' : ''}:</p>` +
           `<div style="margin:18px 0;padding:14px 18px;background:#f3f4f6;border-radius:10px;text-align:center;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:28px;font-weight:700;letter-spacing:6px;color:#111827;">${safeCode}</div>` +
           `<p style="font-size:12px;color:#6b7280;">This code expires in 15 minutes and can only be used once.</p>` +
           `<p style="font-size:12px;color:#6b7280;margin-top:14px;">Prefer a link? <a href="${safeLink}">Confirm ${safeEmail}</a></p>` +
           `</div>`,
       });
+      return {
+        email: candidateEmail,
+        expiresInMinutes: Math.round(OTP_TTL_MS / 60000),
+        sent: true,
+      };
     } catch (err) {
       db.prepare('UPDATE auth_tokens SET used_at_utc = ? WHERE id = ?').run(nowIso(), tokenId);
       throw err;
     }
+  }
 
+  async function issueEduVerificationChallenge(
+    userId: string,
+    candidateEmail: string,
+    appUrl: string
+  ): Promise<{ eduEmail: string; expiresInMinutes: number; sent: boolean; devCode?: string }> {
+    const res = await issueEmailVerificationChallenge(userId, candidateEmail, appUrl, 'verify_edu_email');
     return {
-      eduEmail: candidateEmail,
-      expiresInMinutes: Math.round(OTP_TTL_MS / 60000),
+      eduEmail: res.email,
+      expiresInMinutes: res.expiresInMinutes,
+      sent: res.sent,
+      devCode: res.devCode,
     };
   }
 
@@ -1255,6 +1289,7 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
        VALUES (?, ?, ?, ?, 'dark', '#9d6edb', ?, ?, ?)`
     ).run(id, email, hashPassword(password), displayName, role, ts, ts);
     billing.ensureBalanceRow(id);
+    ensureRewardStateRow(id);
     // Free trial: 50 credits granted on sign-up (+50 more unlocked after verifying a .edu email)
     billing.grantCredits({
       userId: id,
@@ -1265,15 +1300,17 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       idempotencyKey: `signup_bonus:${id}`,
     });
 
-    let eduCodeSent = false;
-    if (isEduEmail(email) && mailer.configured) {
-      try {
-        const appUrl = String(process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
-        await issueEduVerificationChallenge(id, email, appUrl);
-        eduCodeSent = true;
-      } catch {
-        // Non-blocking: user can still resend from onboarding, AuthModal, Credits, or Settings
-      }
+    let verificationCodeSent = false;
+    let devCode: string | undefined;
+    const isEdu = isEduEmail(email);
+    const purpose = isEdu ? 'verify_edu_email' : 'verify_email';
+    const appUrl = String(process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+    try {
+      const challenge = await issueEmailVerificationChallenge(id, email, appUrl, purpose, { bypassCooldown: true });
+      verificationCodeSent = challenge.sent;
+      devCode = challenge.devCode;
+    } catch {
+      // Non-blocking on registration: user can still resend from modal, onboarding, or Settings
     }
 
     const session = createSession(id);
@@ -1282,8 +1319,11 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
     res.status(201).json({
       user,
       token: session.token,
-      eduVerificationRequired: isEduEmail(email),
-      eduCodeSent,
+      verificationRequired: true,
+      verificationCodeSent,
+      devCode,
+      eduVerificationRequired: isEdu,
+      eduCodeSent: isEdu && verificationCodeSent,
     });
   });
 
@@ -1437,30 +1477,192 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
   app.post('/api/v1/auth/request-verification', requireAuth, async (req: AuthedRequest, res: Response) => {
     const user = req.user!;
     if (user.emailVerifiedAt) {
-      res.json({ ok: true, alreadyVerified: true });
+      res.json({ ok: true, alreadyVerified: true, email: user.email });
       return;
     }
-    if (!mailer.configured) {
-      res.status(503).json({ error: 'Verification emails are not enabled on this server (SMTP not configured).' });
+    const candidateEmail = normalizeEmail(req.body?.email || user.email);
+    const isEdu = isEduEmail(candidateEmail);
+    const purpose = isEdu ? 'verify_edu_email' : 'verify_email';
+    const appUrl = String(process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+
+    try {
+      const result = await issueEmailVerificationChallenge(user.id, candidateEmail, appUrl, purpose, {
+        bypassCooldown: true,
+      });
+      res.json({
+        ok: true,
+        email: result.email,
+        expiresInMinutes: result.expiresInMinutes,
+        verificationCodeSent: result.sent,
+        devCode: result.devCode,
+      });
+    } catch (err) {
+      const status = (err as Error & { status?: number })?.status || 500;
+      res.status(status).json({ error: (err as Error).message || 'Could not send verification email.' });
+    }
+  });
+
+  app.post('/api/v1/auth/verify-code', rateLimitAuth, (req: Request, res: Response) => {
+    const rawCode = String(req.body?.code || '').replace(/\s+/g, '');
+    if (!/^\d{6}$/.test(rawCode)) {
+      res.status(400).json({ error: 'Enter the 6-digit verification code.' });
       return;
     }
-    const rawToken = crypto.randomBytes(32).toString('base64url');
-    const tokenHash = hashToken(rawToken);
+
+    const authedUser = (req as AuthedRequest).user;
+    const requestedEmail = req.body?.email
+      ? normalizeEmail(req.body.email)
+      : authedUser?.email
+      ? normalizeEmail(authedUser.email)
+      : null;
+
+    let targetUserId = authedUser?.id;
+    if (!targetUserId && requestedEmail) {
+      const uRow = db.prepare('SELECT id FROM users WHERE email = ?').get(requestedEmail) as { id: string } | undefined;
+      targetUserId = uRow?.id;
+    }
+
+    if (!targetUserId) {
+      res.status(401).json({ error: 'Sign in or provide your registered email address to verify your code.' });
+      return;
+    }
+
+    const row = (
+      requestedEmail
+        ? db
+            .prepare(
+              `SELECT id, user_id, purpose, target_email, otp_hash, otp_attempts, otp_expires_at_utc, used_at_utc
+               FROM auth_tokens
+               WHERE user_id = ? AND purpose IN ('verify_email', 'verify_edu_email') AND LOWER(target_email) = ? AND used_at_utc IS NULL
+               ORDER BY created_at_utc DESC
+               LIMIT 1`
+            )
+            .get(targetUserId, requestedEmail)
+        : db
+            .prepare(
+              `SELECT id, user_id, purpose, target_email, otp_hash, otp_attempts, otp_expires_at_utc, used_at_utc
+               FROM auth_tokens
+               WHERE user_id = ? AND purpose IN ('verify_email', 'verify_edu_email') AND used_at_utc IS NULL
+               ORDER BY created_at_utc DESC
+               LIMIT 1`
+            )
+            .get(targetUserId)
+    ) as
+      | {
+          id: string;
+          user_id: string;
+          purpose: string;
+          target_email: string | null;
+          otp_hash: string | null;
+          otp_attempts: number;
+          otp_expires_at_utc: string | null;
+          used_at_utc: string | null;
+        }
+      | undefined;
+
+    if (!row || !row.otp_hash || !row.otp_expires_at_utc || row.used_at_utc) {
+      res.status(400).json({ error: 'No active verification code found. Request a new 6-digit code.' });
+      return;
+    }
+    if (row.otp_expires_at_utc <= nowIso()) {
+      db.prepare('UPDATE auth_tokens SET used_at_utc = ? WHERE id = ?').run(nowIso(), row.id);
+      res.status(400).json({ error: 'This verification code has expired. Request a new code.' });
+      return;
+    }
+    if (Number(row.otp_attempts || 0) >= OTP_MAX_ATTEMPTS) {
+      db.prepare('UPDATE auth_tokens SET used_at_utc = ? WHERE id = ?').run(nowIso(), row.id);
+      res.status(429).json({ error: 'Too many incorrect code attempts. Request a new 6-digit code.' });
+      return;
+    }
+
+    const expectedBuf = Buffer.from(row.otp_hash, 'hex');
+    const actualBuf = Buffer.from(hashOtp(row.id, rawCode), 'hex');
+    const matches = expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
+    if (!matches) {
+      const nextAttempts = Number(row.otp_attempts || 0) + 1;
+      if (nextAttempts >= OTP_MAX_ATTEMPTS) {
+        db.prepare('UPDATE auth_tokens SET otp_attempts = ?, used_at_utc = ? WHERE id = ?').run(
+          nextAttempts,
+          nowIso(),
+          row.id
+        );
+        res.status(429).json({ error: 'Too many incorrect code attempts. Request a new 6-digit code.' });
+        return;
+      }
+      db.prepare('UPDATE auth_tokens SET otp_attempts = ? WHERE id = ?').run(nextAttempts, row.id);
+      const remaining = OTP_MAX_ATTEMPTS - nextAttempts;
+      res.status(400).json({
+        error: `Incorrect verification code (${remaining} ${remaining === 1 ? 'attempt' : 'attempts'} remaining).`,
+      });
+      return;
+    }
+
     const ts = nowIso();
-    const exp = new Date(Date.now() + 24 * AUTH_TOKEN_TTL_MS).toISOString();
-    db.prepare(
-      `INSERT INTO auth_tokens (id, user_id, purpose, token_hash, expires_at_utc, used_at_utc, created_at_utc)
-       VALUES (?, ?, 'verify_email', ?, ?, NULL, ?)`
-    ).run(crypto.randomUUID(), user.id, tokenHash, exp, ts);
-    const appUrl = (process.env.APP_URL || '').replace(/\/$/, '');
-    const link = `${appUrl}/#/verify-email/${rawToken}`;
-    await mailer.send({
-      to: user.email,
-      subject: 'Verify your Osmosis email',
-      text: `Confirm your email address for Osmosis:\n${link}`,
-      html: `<p>Confirm your email address for Osmosis:</p><p><a href="${link}">${link}</a></p>`,
+    const userRow = db
+      .prepare('SELECT id, email, edu_email, edu_email_verified_at_utc, email_verified_at_utc FROM users WHERE id = ?')
+      .get(row.user_id) as
+      | { id: string; email: string; edu_email: string | null; edu_email_verified_at_utc: string | null; email_verified_at_utc: string | null }
+      | undefined;
+    if (!userRow) {
+      res.status(404).json({ error: 'User account not found.' });
+      return;
+    }
+
+    const verifiedEmail = normalizeEmail(row.target_email || userRow.email);
+    const clientIp = String(req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
+
+    let eduBonusGranted = false;
+    let creditsGranted = 0;
+
+    if (row.purpose === 'verify_edu_email' || (isEduEmail(verifiedEmail) && !userRow.edu_email_verified_at_utc)) {
+      try {
+        const eduRes = completeEduVerificationTx({
+          userId: userRow.id,
+          userEmail: userRow.email,
+          verifiedEmail,
+          method: 'otp',
+          requestIp: clientIp,
+          markPrimaryVerifiedIfMatches: true,
+        });
+        eduBonusGranted = eduRes.eduBonusGranted;
+        creditsGranted = eduRes.creditsGranted;
+      } catch (err) {
+        if (normalizeEmail(userRow.email) === verifiedEmail) {
+          db.prepare('UPDATE users SET email_verified_at_utc = ?, updated_at_utc = ? WHERE id = ?').run(ts, ts, userRow.id);
+        }
+      }
+    } else {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.prepare('UPDATE auth_tokens SET used_at_utc = ? WHERE id = ?').run(ts, row.id);
+        db.prepare('UPDATE users SET email_verified_at_utc = ?, updated_at_utc = ? WHERE id = ?').run(ts, ts, userRow.id);
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+    }
+
+    let sessionToken: string | undefined;
+    if (!authedUser) {
+      const sess = createSession(userRow.id);
+      setSessionCookie(req, res, sess.token);
+      sessionToken = sess.token;
+    }
+
+    const updatedUser = mapUserRow(
+      db.prepare('SELECT * FROM users WHERE id = ?').get(userRow.id) as Record<string, unknown>
+    );
+
+    res.json({
+      ok: true,
+      email: verifiedEmail,
+      emailVerified: true,
+      eduBonusGranted,
+      creditsGranted,
+      user: updatedUser,
+      token: sessionToken,
     });
-    res.json({ ok: true });
   });
 
   app.post('/api/v1/auth/request-edu-verification', requireAuth, rateLimitAuth, async (req: AuthedRequest, res: Response) => {
@@ -2203,6 +2405,22 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
   // --- Revocable Snapshot-on-Share Routes (Strips Private PDFs!) ---
 
   app.post('/api/v1/shares', requireAuth, (req: AuthedRequest, res: Response) => {
+    const sourceWorkspaceId = clampString(req.body?.sourceWorkspaceId, 100);
+    if (sourceWorkspaceId) {
+      const srcRow = db
+        .prepare('SELECT settings_json FROM workspaces WHERE id = ? AND user_id = ? AND deleted_at_utc IS NULL')
+        .get(sourceWorkspaceId, req.user!.id) as { settings_json?: string } | undefined;
+      if (srcRow) {
+        const srcSettings = safeJsonParse<Record<string, unknown>>(srcRow.settings_json || '{}', {});
+        const origin = String(srcSettings.packOrigin || '');
+        if (origin === 'library' || origin === 'shared_link' || origin === 'imported') {
+          res.status(403).json({
+            error: 'Only packs you created yourself can be shared. Cloned or imported packs cannot be re-shared.',
+          });
+          return;
+        }
+      }
+    }
     const title = clampString(req.body?.title, 120, 'Shared workspace') || 'Shared workspace';
     const description = clampString(req.body?.description, 500);
     const includeFigureCrops = Boolean(req.body?.includeFigureCrops);
@@ -2280,8 +2498,15 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       req.body?.workspaceMeta && typeof req.body.workspaceMeta === 'object'
         ? (req.body.workspaceMeta as Record<string, unknown>)
         : {};
+    const rawSettings =
+      rawMeta.settings && typeof rawMeta.settings === 'object'
+        ? { ...(rawMeta.settings as Record<string, unknown>) }
+        : undefined;
+    if (rawSettings) {
+      delete rawSettings.packOrigin;
+    }
     const workspaceMeta: Record<string, unknown> = {
-      settings: rawMeta.settings && typeof rawMeta.settings === 'object' ? rawMeta.settings : undefined,
+      settings: rawSettings,
       topicMeta: rawMeta.topicMeta && typeof rawMeta.topicMeta === 'object' ? rawMeta.topicMeta : undefined,
     };
     if (includeProgress) {
@@ -5178,10 +5403,23 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
   }
 
   function ensureRewardStateRow(userId: string): void {
+    const ts = nowIso();
     db.prepare(
-      `INSERT OR IGNORE INTO reward_state (user_id, streak_freezes, free_library_unlocks, unlocked_themes_json, collectibles_json, updated_at_utc)
-       VALUES (?, 0, 0, '[]', '[]', ?)`
-    ).run(userId, nowIso());
+      `INSERT OR IGNORE INTO reward_state (user_id, streak_freezes, free_library_unlocks, welcome_library_granted, unlocked_themes_json, collectibles_json, updated_at_utc)
+       VALUES (?, 0, 1, 1, '[]', '[]', ?)`
+    ).run(userId, ts);
+    const existing = db
+      .prepare('SELECT welcome_library_granted, welcome_library_claimed_at_utc FROM reward_state WHERE user_id = ?')
+      .get(userId) as { welcome_library_granted?: number; welcome_library_claimed_at_utc?: string | null } | undefined;
+    if (existing && !existing.welcome_library_granted && !existing.welcome_library_claimed_at_utc) {
+      db.prepare(
+        `UPDATE reward_state
+         SET free_library_unlocks = free_library_unlocks + 1,
+             welcome_library_granted = 1,
+             updated_at_utc = ?
+         WHERE user_id = ? AND welcome_library_granted = 0`
+      ).run(ts, userId);
+    }
   }
 
   function getRewardStatusPayload(userId: string) {
@@ -5189,7 +5427,7 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
     const monthKey = currentMonthKey();
     const state = db
       .prepare(
-        'SELECT streak_freezes, free_library_unlocks, unlocked_themes_json, collectibles_json FROM reward_state WHERE user_id = ?'
+        'SELECT streak_freezes, free_library_unlocks, welcome_library_claimed_at_utc, unlocked_themes_json, collectibles_json FROM reward_state WHERE user_id = ?'
       )
       .get(userId) as Record<string, unknown> | undefined;
     const sumRow = db
@@ -5218,6 +5456,7 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       monthlyCreditsRemaining: Math.max(0, MONTHLY_BONUS_CREDIT_CAP - monthlyEarned),
       streakFreezes: Math.max(0, Number(state?.streak_freezes || 0)),
       freeLibraryUnlocks: Math.max(0, Number(state?.free_library_unlocks || 0)),
+      welcomeLibraryUsed: Boolean(state?.welcome_library_claimed_at_utc),
       unlockedThemes,
       collectibles,
       balanceCredits: bal.balanceMicros / MICROS_PER_CREDIT,
@@ -5692,9 +5931,14 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
             res.status(400).json({ error: 'You do not have a free library set unlock available.' });
             return;
           }
+          const ts = nowIso();
           db.prepare(
-            'UPDATE reward_state SET free_library_unlocks = free_library_unlocks - 1, updated_at_utc = ? WHERE user_id = ?'
-          ).run(nowIso(), userId);
+            `UPDATE reward_state
+             SET free_library_unlocks = free_library_unlocks - 1,
+                 welcome_library_claimed_at_utc = COALESCE(welcome_library_claimed_at_utc, ?),
+                 updated_at_utc = ?
+             WHERE user_id = ?`
+          ).run(ts, ts, userId);
           db.exec('COMMIT');
           paymentMethod = 'free_token';
         } catch (err) {

@@ -18,6 +18,7 @@ export interface RewardStatus {
   monthlyCreditsRemaining: number;
   streakFreezes: number;
   freeLibraryUnlocks: number;
+  welcomeLibraryUsed?: boolean;
   unlockedThemes: string[];
   collectibles: string[];
   balanceCredits: number;

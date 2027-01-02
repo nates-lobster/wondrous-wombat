@@ -41,6 +41,7 @@ import {
   applyReview,
   buildCheckpoint,
   buildRunItem,
+  canShareWorkspace,
   computeAchievements,
   computeFrqAttemptRatio,
   computeWordCount,
@@ -152,7 +153,13 @@ interface OsmosisContextValue {
     email: string,
     password: string,
     displayName?: string
-  ) => Promise<{ eduVerificationRequired?: boolean; eduCodeSent?: boolean }>;
+  ) => Promise<{
+    verificationRequired?: boolean;
+    verificationCodeSent?: boolean;
+    devCode?: string;
+    eduVerificationRequired?: boolean;
+    eduCodeSent?: boolean;
+  }>;
   logoutAccount: () => Promise<void>;
   updateAccountProfile: (patch: { displayName?: string; themeMode?: ThemeMode; accentColor?: string }) => Promise<void>;
   refreshAccount: () => Promise<void>;
@@ -969,9 +976,14 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
   const createWorkspace = useCallback(
     (name: string, settingsPatch?: Partial<WorkspaceSettings>) => {
       const base = createBlankWorkspace(name.trim() || 'Untitled workspace');
-      const ws: Workspace = settingsPatch
-        ? { ...base, settings: { ...base.settings, ...settingsPatch } }
-        : base;
+      const ws: Workspace = {
+        ...base,
+        settings: {
+          ...base.settings,
+          ...(settingsPatch || {}),
+          packOrigin: 'created',
+        },
+      };
       const next = [...workspacesRef.current, ws];
       commitWorkspaces(next);
       activeWsIdRef.current = ws.id;
@@ -1056,6 +1068,11 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
       const now = new Date().toISOString();
       const base = createStarterWorkspace(opts?.name?.trim() || incoming.name || 'Imported Workspace');
       const freshProgress = createStarterWorkspace().questions[0].progress;
+      const incomingOrigin = incoming.settings?.packOrigin;
+      const resolvedOrigin =
+        incomingOrigin === 'library' || incomingOrigin === 'shared_link' || incomingOrigin === 'created'
+          ? incomingOrigin
+          : 'imported';
       const imported: Workspace = {
         ...base,
         ...incoming,
@@ -1064,6 +1081,7 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
         settings: {
           ...base.settings,
           ...(incoming.settings || {}),
+          packOrigin: resolvedOrigin,
         },
         questions: (incoming.questions || []).map((q) => ({
           ...q,
@@ -1116,10 +1134,14 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
       const freshProgress = createStarterWorkspace().questions[0].progress;
       const includeProgress = Boolean(snapshot.includeProgress);
       const meta = snapshot.workspaceMeta || null;
+      const origin = snapshot.token?.startsWith('lib-') ? 'library' : 'shared_link';
       const cloned: Workspace = {
         ...base,
         name: snapshot.title,
-        settings: meta?.settings ? { ...base.settings, ...meta.settings } : base.settings,
+        settings: {
+          ...(meta?.settings ? { ...base.settings, ...meta.settings } : base.settings),
+          packOrigin: origin,
+        },
         topicMeta: meta?.topicMeta ? { ...meta.topicMeta } : base.topicMeta,
         questions: (snapshot.questions || []).map((q) => ({
           ...q,
@@ -1604,10 +1626,14 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
   const registerWithEmail = useCallback(
     async (email: string, password: string, displayName?: string) => {
       const res = await api.register({ email, password, displayName });
+      const requiresVerification = Boolean(!res.user.emailVerifiedAt);
       await finalizeSignIn(res.user, res.token, true, {
-        keepAuthModalOpen: Boolean(res.eduVerificationRequired && !res.user.eduEmailVerifiedAt),
+        keepAuthModalOpen: requiresVerification,
       });
       return {
+        verificationRequired: requiresVerification,
+        verificationCodeSent: Boolean(res.verificationCodeSent ?? res.eduCodeSent),
+        devCode: res.devCode,
         eduVerificationRequired: Boolean(res.eduVerificationRequired),
         eduCodeSent: Boolean(res.eduCodeSent),
       };
@@ -2152,7 +2178,11 @@ export function OsmosisProvider({ children }: { children: React.ReactNode }) {
       }
       const ws = workspacesRef.current.find((w) => w.id === activeWsIdRef.current) || workspacesRef.current[0];
       if (!ws) return null;
+      if (!canShareWorkspace(ws)) {
+        throw new Error('Only packs you created yourself can be shared.');
+      }
       const { share } = await api.createShare({
+        sourceWorkspaceId: ws.id,
         title,
         description,
         includeFigureCrops,

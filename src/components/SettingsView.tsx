@@ -28,6 +28,7 @@ import type {
 import {
   RUN_COUNT_OPTIONS,
   STRICTNESS_PRESETS,
+  canShareWorkspace,
   getEnabledModes,
   modesToSettingsPatch,
   resolveEffectiveConfig,
@@ -119,6 +120,9 @@ export function SettingsView() {
   const [ledger, setLedger] = useState<CreditLedgerEntry[]>([]);
   const [checkoutBusy, setCheckoutBusy] = useState<string | null>(null);
   const [verifyBusy, setVerifyBusy] = useState(false);
+  const [emailCodeSent, setEmailCodeSent] = useState(false);
+  const [emailCodeInput, setEmailCodeInput] = useState('');
+  const [emailVerifyBusy, setEmailVerifyBusy] = useState(false);
 
   useEffect(() => {
     setBillingSmtpConfigured(smtpConfigured);
@@ -817,14 +821,20 @@ export function SettingsView() {
               Manage read-only snapshot links published from your account.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={openShareModal}
-            className="btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)]"
-          >
-            <Link2 className="h-3.5 w-3.5" />
-            New share link
-          </button>
+          {canShareWorkspace(activeWorkspace) ? (
+            <button
+              type="button"
+              onClick={openShareModal}
+              className="btn-glass inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)]"
+            >
+              <Link2 className="h-3.5 w-3.5" />
+              New share link
+            </button>
+          ) : (
+            <span className="text-[11px] text-[var(--text-muted)]">
+              Only packs you created can be shared
+            </span>
+          )}
         </div>
 
         {!user ? (
@@ -950,29 +960,81 @@ export function SettingsView() {
             </form>
 
             {!user.emailVerifiedAt ? (
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-4 text-xs">
-                <span className="text-[var(--text-muted)]">
-                  Email not verified yet{!smtpConfigured ? ' (SMTP not configured on this server)' : ' — verify your address to protect your account.'}
-                </span>
-                {smtpConfigured && (
+              <div className="space-y-3 border-t border-[var(--border-hairline)] pt-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-[var(--text-muted)]">
+                    Email not verified yet{!smtpConfigured ? ' (SMTP not configured on this server)' : ' — verify your address to protect your account.'}
+                  </span>
                   <button
                     type="button"
                     disabled={verifyBusy}
                     onClick={async () => {
                       setVerifyBusy(true);
                       try {
-                        await api.requestVerification();
-                        pushToast('Verification email sent. Check your inbox.', 'success');
+                        const res = await api.requestVerification();
+                        setEmailCodeSent(true);
+                        setEmailCodeInput('');
+                        pushToast(
+                          res.devCode
+                            ? `Testing mode: verification code is ${res.devCode}`
+                            : 'Verification code sent. Check your inbox.',
+                          'success'
+                        );
                       } catch (err) {
-                        pushToast((err as Error).message || 'Could not send email.', 'error');
+                        pushToast((err as Error).message || 'Could not send verification code.', 'error');
                       } finally {
                         setVerifyBusy(false);
                       }
                     }}
                     className="btn-glass px-3 py-1.5 font-medium text-[var(--text-primary)]"
                   >
-                    {verifyBusy ? 'Sending...' : 'Send verification email'}
+                    {verifyBusy ? 'Sending...' : emailCodeSent ? 'Resend verification code' : 'Send verification code'}
                   </button>
+                </div>
+
+                {emailCodeSent && (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      const clean = emailCodeInput.replace(/\s+/g, '');
+                      if (!/^\d{6}$/.test(clean)) {
+                        pushToast('Enter the 6-digit verification code.', 'error');
+                        return;
+                      }
+                      setEmailVerifyBusy(true);
+                      try {
+                        await api.verifyCode(clean, user.email);
+                        await refreshAccount();
+                        setEmailCodeSent(false);
+                        setEmailCodeInput('');
+                        pushToast('Email verified successfully.', 'success');
+                      } catch (err) {
+                        pushToast((err as Error).message || 'Invalid verification code.', 'error');
+                      } finally {
+                        setEmailVerifyBusy(false);
+                      }
+                    }}
+                    className="flex flex-wrap items-center gap-2 pt-1"
+                  >
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={6}
+                      value={emailCodeInput}
+                      onChange={(e) => setEmailCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="6-digit code"
+                      disabled={emailVerifyBusy}
+                      className="glass-input w-36 px-3 py-1.5 font-mono text-xs tracking-widest text-center"
+                    />
+                    <button
+                      type="submit"
+                      disabled={emailVerifyBusy || emailCodeInput.length !== 6}
+                      className="btn-primary rounded-lg px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50"
+                    >
+                      {emailVerifyBusy ? 'Verifying...' : 'Verify code'}
+                    </button>
+                  </form>
                 )}
               </div>
             ) : (

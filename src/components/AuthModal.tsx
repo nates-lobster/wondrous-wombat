@@ -6,6 +6,11 @@ import { OsmosisLogo } from './ui/OsmosisLogo';
 import { LiquidSegmented } from './ui/LiquidControls';
 import { useToast } from './ui/ToastProvider';
 
+const EDU_REGEX = /@[^@\s]+\.(edu(\.[a-z]{2,})?|ac\.[a-z]{2,})$/i;
+function isLikelyStudentEmail(addr: string): boolean {
+  return EDU_REGEX.test(addr.trim());
+}
+
 export function AuthModal() {
   const {
     authModalOpen,
@@ -18,11 +23,12 @@ export function AuthModal() {
   } = useOsmosis();
   const { pushToast } = useToast();
 
-  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'verify_edu'>(authModalMode);
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'verify_code' | 'verify_edu'>(authModalMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
-  const [eduCode, setEduCode] = useState('');
+  const [verificationCode, setVerificationCode] = useState('');
+  const [devCodeHint, setDevCodeHint] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
   const [busy, setBusy] = useState(false);
@@ -33,9 +39,12 @@ export function AuthModal() {
       setError('');
       setInfo('');
       setPassword('');
-      setEduCode('');
+      setVerificationCode('');
+      setDevCodeHint(null);
     }
   }, [authModalOpen, authModalMode]);
+
+  const isVerifyMode = mode === 'verify_code' || mode === 'verify_edu';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -43,18 +52,18 @@ export function AuthModal() {
     setInfo('');
     setBusy(true);
     try {
-      if (mode === 'verify_edu') {
-        const clean = eduCode.replace(/\s+/g, '');
+      if (isVerifyMode) {
+        const clean = verificationCode.replace(/\s+/g, '');
         if (!/^\d{6}$/.test(clean)) {
-          setError('Enter the 6-digit verification code sent to your .edu email.');
+          setError('Enter the 6-digit verification code sent to your email.');
           return;
         }
-        const res = await api.verifyEduCode(clean, email.trim());
+        const res = await api.verifyCode(clean, email.trim());
         await refreshAccount();
         pushToast(
           res.eduBonusGranted
-            ? `.edu verified! +${res.creditsGranted || 50} bonus credits unlocked.`
-            : '.edu email verified.',
+            ? `.edu email verified! +${res.creditsGranted || 50} bonus credits unlocked.`
+            : 'Email verified successfully.',
           'success'
         );
         closeAuthModal();
@@ -63,13 +72,24 @@ export function AuthModal() {
         setInfo(res.message || 'If that account exists, a reset link has been sent.');
       } else if (mode === 'register') {
         const res = await registerWithEmail(email.trim(), password, displayName.trim());
-        if (res.eduVerificationRequired) {
-          setMode('verify_edu');
-          setEduCode('');
+        const isEdu = isLikelyStudentEmail(email.trim()) || Boolean(res.eduVerificationRequired);
+        setMode(isEdu ? 'verify_edu' : 'verify_code');
+        setVerificationCode('');
+        setDevCodeHint(res.devCode || null);
+
+        if (res.verificationCodeSent || res.eduCodeSent) {
           setInfo(
-            res.eduCodeSent
+            isEdu
               ? `Account created! Enter the 6-digit code sent to ${email.trim()} to verify your .edu email and unlock +50 bonus credits.`
-              : `Account created! Click "Send verification code" to verify ${email.trim()} and unlock +50 bonus credits.`
+              : `Account created! Enter the 6-digit verification code sent to ${email.trim()} to verify your account.`
+          );
+        } else if (res.devCode) {
+          setInfo(
+            `Account created! (Testing mode: your 6-digit verification code is ${res.devCode})`
+          );
+        } else {
+          setInfo(
+            `Account created! Enter the 6-digit verification code sent to ${email.trim()}.`
           );
         }
       } else {
@@ -82,13 +102,23 @@ export function AuthModal() {
     }
   };
 
-  const handleResendEduCode = async () => {
+  const handleResendCode = async () => {
     setError('');
     setInfo('');
     setBusy(true);
     try {
-      const res = await api.requestEduVerification(email.trim());
-      setInfo(`A new 6-digit code was sent to ${res.eduEmail || email.trim()}.`);
+      if (mode === 'verify_edu' || isLikelyStudentEmail(email.trim())) {
+        const res = await api.requestEduVerification(email.trim());
+        setInfo(`A new 6-digit code was sent to ${res.eduEmail || email.trim()}.`);
+      } else {
+        const res = await api.requestVerification(email.trim());
+        if (res.devCode) {
+          setDevCodeHint(res.devCode);
+          setInfo(`Outbound email is not configured. For testing, your verification code is ${res.devCode}.`);
+        } else {
+          setInfo(`A new 6-digit verification code was sent to ${res.email || email.trim()}.`);
+        }
+      }
     } catch (err) {
       setError((err as Error).message || 'Could not send verification code.');
     } finally {
@@ -103,6 +133,8 @@ export function AuthModal() {
       title={
         mode === 'verify_edu'
           ? 'Verify your .edu email'
+          : mode === 'verify_code'
+          ? 'Verify your email'
           : mode === 'forgot'
           ? 'Reset password'
           : mode === 'register'
@@ -111,7 +143,9 @@ export function AuthModal() {
       }
       description={
         mode === 'verify_edu'
-          ? 'Confirm your academic address once to unlock +50 bonus AI credits.'
+          ? `Enter the 6-digit code sent to ${email || 'your student email'} to unlock +50 bonus AI credits.`
+          : mode === 'verify_code'
+          ? `Enter the 6-digit verification code sent to ${email || 'your email'} to verify your account.`
           : 'Use any email address to sync workspaces and publish revocable share links.'
       }
       size="sm"
@@ -129,7 +163,7 @@ export function AuthModal() {
           </div>
         </div>
 
-        {mode !== 'verify_edu' && (
+        {!isVerifyMode && (
           <LiquidSegmented<'login' | 'register'>
             ariaLabel="Account mode"
             fullWidth
@@ -146,7 +180,7 @@ export function AuthModal() {
           />
         )}
 
-        {mode === 'verify_edu' ? (
+        {isVerifyMode ? (
           <div className="space-y-3">
             <label className="block text-sm font-medium text-[var(--text-secondary)]">
               6-digit verification code
@@ -156,8 +190,8 @@ export function AuthModal() {
                 autoComplete="one-time-code"
                 data-autofocus
                 maxLength={6}
-                value={eduCode}
-                onChange={(e) => setEduCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                value={verificationCode}
+                onChange={(e) => setVerificationCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                 placeholder="123456"
                 className="glass-input mt-1 w-full px-3 py-2.5 text-center font-mono text-lg tracking-[0.35em]"
               />
@@ -165,8 +199,8 @@ export function AuthModal() {
             <div className="flex items-center justify-between gap-2 text-xs">
               <button
                 type="button"
-                disabled={busy || !smtpConfigured}
-                onClick={() => void handleResendEduCode()}
+                disabled={busy}
+                onClick={() => void handleResendCode()}
                 className="text-[var(--accent-text)] hover:underline disabled:opacity-50"
               >
                 Send / resend code
@@ -248,7 +282,13 @@ export function AuthModal() {
           </>
         )}
 
-        {(mode === 'forgot' || mode === 'verify_edu') && !smtpConfigured && (
+        {isVerifyMode && devCodeHint && !smtpConfigured && (
+          <div className="rounded-lg border border-[var(--glass-line)] bg-[var(--bg-canvas)]/50 px-3 py-2 text-xs text-[var(--text-secondary)]">
+            Testing note: Outbound email delivery is not configured on this server yet. Use code <span className="font-mono font-semibold text-[var(--accent-text)]">{devCodeHint}</span> to verify.
+          </div>
+        )}
+
+        {(mode === 'forgot' || isVerifyMode) && !smtpConfigured && !devCodeHint && (
           <div className="rounded-lg border border-[var(--glass-line)] bg-[var(--bg-canvas)]/50 px-3 py-2 text-xs text-[var(--text-muted)]">
             Note: Outbound email delivery is not configured on this server yet, so emails cannot be delivered right now.
           </div>
@@ -268,12 +308,12 @@ export function AuthModal() {
 
         <button
           type="submit"
-          disabled={busy || (mode === 'verify_edu' && eduCode.length !== 6)}
+          disabled={busy || (isVerifyMode && verificationCode.length !== 6)}
           className="btn-primary w-full px-4 py-2.5 text-sm disabled:opacity-50"
         >
           {busy
             ? 'Please wait...'
-            : mode === 'verify_edu'
+            : isVerifyMode
             ? 'Verify 6-digit code'
             : mode === 'forgot'
             ? 'Send reset link'
@@ -282,7 +322,7 @@ export function AuthModal() {
             : 'Sign in'}
         </button>
 
-        {mode !== 'verify_edu' && (
+        {!isVerifyMode && (
           <p className="text-center text-xs text-[var(--text-muted)]">
             Prefer offline? Close this dialog to continue in local guest mode.
           </p>

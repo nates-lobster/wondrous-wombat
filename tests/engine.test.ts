@@ -86,6 +86,7 @@ describe('FSRS engine math & review rules', () => {
     const dueProg = ensureProgress({
       seen: 2,
       reps: 2,
+      consecutiveCorrect: 2,
       stability,
       lastReviewedAt: new Date(now).toISOString(),
     });

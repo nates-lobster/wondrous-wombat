@@ -85,6 +85,12 @@ export const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings = {
   frqEnabled: true,
 };
 
+export function canShareWorkspace(ws: Workspace | null | undefined): boolean {
+  if (!ws) return false;
+  const origin = ws.settings?.packOrigin;
+  return origin !== 'library' && origin !== 'shared_link' && origin !== 'imported';
+}
+
 /**
  * Canonical collision-free key for (chapter, topic) pairs across all views,
  * replacing the legacy `\\u0000` literal bug and cross-chapter topic merges.

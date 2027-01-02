@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Copy, Link2, Trash2 } from 'lucide-react';
 import { useOsmosis } from '../context/OsmosisContext';
+import { canShareWorkspace } from '../core/engine';
 import { useToast } from './ui/ToastProvider';
 import { Modal } from './ui/Modal';
 import { ConfirmDialog } from './ui/ConfirmDialog';
@@ -36,9 +37,14 @@ export function ShareBankModal() {
   }, [shareModalOpen, activeWorkspace.name]);
 
   const frqCount = activeWorkspace.frqPrompts?.length || 0;
+  const shareable = canShareWorkspace(activeWorkspace);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!shareable) {
+      pushToast('Only packs you created yourself can be shared.', 'warning');
+      return;
+    }
     if (!user) {
       closeShareModal();
       openAuthModal('login');
@@ -98,79 +104,86 @@ export function ShareBankModal() {
           </div>
         ) : (
           <div className="space-y-5">
-            <form onSubmit={handleCreate} className="space-y-3.5">
-              <label className="block text-xs font-medium text-[var(--text-secondary)]">
-                Workspace link title
-                <input
-                  type="text"
-                  required
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  maxLength={100}
-                  className="glass-input mt-1 w-full rounded-xl px-3 py-2 text-sm"
-                />
-              </label>
-              <label className="block text-xs font-medium text-[var(--text-secondary)]">
-                Description (optional)
-                <input
-                  type="text"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  maxLength={240}
-                  placeholder="Short note for recipients..."
-                  className="glass-input mt-1 w-full rounded-xl px-3 py-2 text-sm"
-                />
-              </label>
-
-              <div className="divide-y divide-[var(--glass-line)] overflow-hidden rounded-2xl border border-[var(--glass-line)] bg-[var(--bg-subtle)]/30">
-                <div className="flex items-center justify-between gap-3 px-3.5 py-3">
-                  <div className="min-w-0">
-                    <div className="text-xs font-medium text-[var(--text-primary)]">
-                      Include study progress
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                      {includeProgress
-                        ? 'Shares review history, mastery levels, FRQ attempts, and sessions.'
-                        : 'Recipients start fresh with zero progress or stats.'}
-                    </div>
-                  </div>
-                  <LiquidSwitch
-                    checked={includeProgress}
-                    onChange={setIncludeProgress}
-                    ariaLabel="Include study progress"
-                    size="sm"
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-3 px-3.5 py-3">
-                  <div className="min-w-0">
-                    <div className="text-xs font-medium text-[var(--text-primary)]">
-                      Include diagram crop thumbnails
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                      Private source PDFs are always stripped; crops stop serving if revoked.
-                    </div>
-                  </div>
-                  <LiquidSwitch
-                    checked={includeFigureCrops}
-                    onChange={setIncludeFigureCrops}
-                    ariaLabel="Include diagram crop thumbnails"
-                    size="sm"
-                  />
-                </div>
+            {!shareable ? (
+              <div className="rounded-2xl border border-[var(--glass-line)] bg-[var(--bg-subtle)]/35 p-4 text-xs leading-relaxed text-[var(--text-secondary)]">
+                This pack came from the Shared Library, a shared link, or an external import. Only
+                packs you created yourself can be shared.
               </div>
+            ) : (
+              <form onSubmit={handleCreate} className="space-y-3.5">
+                <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                  Workspace link title
+                  <input
+                    type="text"
+                    required
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    maxLength={100}
+                    className="glass-input mt-1 w-full rounded-xl px-3 py-2 text-sm"
+                  />
+                </label>
+                <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                  Description (optional)
+                  <input
+                    type="text"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    maxLength={240}
+                    placeholder="Short note for recipients..."
+                    className="glass-input mt-1 w-full rounded-xl px-3 py-2 text-sm"
+                  />
+                </label>
 
-              <button
-                type="submit"
-                disabled={busy}
-                className="btn-primary inline-flex w-full items-center justify-center gap-2 rounded-full px-4 py-2.5 text-sm font-medium"
-              >
-                <Link2 className="h-4 w-4" />
-                {busy
-                  ? 'Publishing link...'
-                  : `Create share link (${activeWorkspace.questions.length} Q · ${frqCount} FRQ · ${activeWorkspace.cards.length} cards)`}
-              </button>
-            </form>
+                <div className="divide-y divide-[var(--glass-line)] overflow-hidden rounded-2xl border border-[var(--glass-line)] bg-[var(--bg-subtle)]/30">
+                  <div className="flex items-center justify-between gap-3 px-3.5 py-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-[var(--text-primary)]">
+                        Include study progress
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                        {includeProgress
+                          ? 'Shares review history, mastery levels, FRQ attempts, and sessions.'
+                          : 'Recipients start fresh with zero progress or stats.'}
+                      </div>
+                    </div>
+                    <LiquidSwitch
+                      checked={includeProgress}
+                      onChange={setIncludeProgress}
+                      ariaLabel="Include study progress"
+                      size="sm"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 px-3.5 py-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-[var(--text-primary)]">
+                        Include diagram crop thumbnails
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                        Private source PDFs are always stripped; crops stop serving if revoked.
+                      </div>
+                    </div>
+                    <LiquidSwitch
+                      checked={includeFigureCrops}
+                      onChange={setIncludeFigureCrops}
+                      ariaLabel="Include diagram crop thumbnails"
+                      size="sm"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="btn-primary inline-flex w-full items-center justify-center gap-2 rounded-full px-4 py-2.5 text-sm font-medium"
+                >
+                  <Link2 className="h-4 w-4" />
+                  {busy
+                    ? 'Publishing link...'
+                    : `Create share link (${activeWorkspace.questions.length} Q · ${frqCount} FRQ · ${activeWorkspace.cards.length} cards)`}
+                </button>
+              </form>
+            )}
 
             {shares.length > 0 && (
               <div className="border-t border-[var(--glass-line)] pt-4">

@@ -280,6 +280,7 @@ export function WelcomeTour() {
   const [libClaimingId, setLibClaimingId] = useState<string | null>(null);
   const [rewardStatus, setRewardStatus] = useState<RewardStatus | null>(null);
   const [pendingDemoChapterTitle, setPendingDemoChapterTitle] = useState<string | null>(null);
+  const [pendingLibrarySet, setPendingLibrarySet] = useState<SharedLibrarySetSummary | null>(null);
 
   const dragStateRef = useRef<{
     pointerId: number;
@@ -631,17 +632,17 @@ export function WelcomeTour() {
         if (eduDetected) {
           setIsStudent(true);
           setEduEmailInput(trimmedEmail);
-          if (regRes.eduCodeSent) {
-            setEduCodeSentTo(trimmedEmail);
-            setEduCodeInput('');
-          }
         }
+        setEduCodeSentTo(trimmedEmail);
+        setEduCodeInput('');
         setVerifySentMsg(
-          smtpConfigured
+          regRes.verificationCodeSent || regRes.eduCodeSent
             ? eduDetected
-              ? 'Account created! Enter the 6-digit code sent to your student email to unlock +50 bonus credits.'
-              : 'Account created with 50 free credits! Check your inbox to verify your email.'
-            : 'Account created with 50 free credits! You can continue right away.'
+              ? `Account created! Enter the 6-digit code sent to ${trimmedEmail} to verify your student email and unlock +50 bonus credits.`
+              : `Account created! Enter the 6-digit verification code sent to ${trimmedEmail}.`
+            : regRes.devCode
+            ? `Account created! (Testing code: ${regRes.devCode})`
+            : `Account created! Enter the 6-digit verification code sent to ${trimmedEmail}.`
         );
       } else {
         await loginWithEmail(trimmedEmail, authPassword);
@@ -668,8 +669,14 @@ export function WelcomeTour() {
         setEduCodeInput('');
         setVerifySentMsg(`6-digit code sent to ${sentTo}. Enter it below to unlock +50 bonus credits.`);
       } else if (user && !user.emailVerifiedAt) {
-        await api.requestVerification();
-        setVerifySentMsg(`Verification email sent to ${user.email}.`);
+        const res = await api.requestVerification();
+        setEduCodeSentTo(user.email);
+        setEduCodeInput('');
+        setVerifySentMsg(
+          res.devCode
+            ? `Outbound email is not configured. For testing, your code is ${res.devCode}.`
+            : `6-digit verification code sent to ${user.email}. Enter it below.`
+        );
       }
     } catch (err) {
       setAuthError((err as Error).message || 'Could not send verification email.');
@@ -682,24 +689,24 @@ export function WelcomeTour() {
     e.preventDefault();
     const cleanCode = eduCodeInput.replace(/\s+/g, '');
     if (!/^\d{6}$/.test(cleanCode)) {
-      setAuthError('Enter the 6-digit code sent to your .edu email.');
+      setAuthError('Enter the 6-digit verification code.');
       return;
     }
     setEduVerifyBusy(true);
     setAuthError(null);
     try {
       const targetEdu = eduCodeSentTo || eduEmailInput.trim() || undefined;
-      const res = await api.verifyEduCode(cleanCode, targetEdu);
+      const res = await api.verifyCode(cleanCode, targetEdu);
       await refreshAccount();
       setEduCodeSentTo(null);
       setEduCodeInput('');
       setVerifySentMsg(
         res.eduBonusGranted
           ? `Student email verified! +${res.creditsGranted || 50} credits unlocked.`
-          : 'Student email verified!'
+          : 'Email verified successfully!'
       );
       pushToast(
-        res.eduBonusGranted ? `+${res.creditsGranted || 50} credits unlocked!` : 'Student email verified.',
+        res.eduBonusGranted ? `+${res.creditsGranted || 50} credits unlocked!` : 'Email verified.',
         'success'
       );
     } catch (err) {
@@ -781,12 +788,45 @@ export function WelcomeTour() {
           setIsStudent(true);
           setEduEmailInput(trimmedEmail);
         }
-        pushToast('Account created with 50 free credits! Opening PDF upload…', 'success');
       } else {
         await loginWithEmail(trimmedEmail, authPassword);
-        pushToast('Signed in! Opening PDF upload…', 'success');
       }
       setAuthPassword('');
+
+      if (pendingLibrarySet) {
+        const chosen = pendingLibrarySet;
+        const status = await api.getRewardStatus().catch(() => null);
+        if (status) setRewardStatus(status);
+        if ((status?.freeLibraryUnlocks ?? 0) > 0 || chosen.creditPrice <= 0) {
+          const claimRes = await api.claimLibrarySet(chosen.id, chosen.creditPrice > 0);
+          if (claimRes.rewardStatus) setRewardStatus(claimRes.rewardStatus);
+          cloneSharedWorkspace(claimRes.snapshot);
+          if (wsColor) setAccentColor(wsColor);
+          setThemeMode(selectedTheme);
+          persistProfile({ workspaceReady: true });
+          setPendingLibrarySet(null);
+          setPendingDemoChapterTitle(null);
+          setWizardStep((claimRes.snapshot.questionCount || 0) > 0 ? 'demo_ready' : 'choose_source');
+          setCollapsed(false);
+          setPhase('wizard');
+          pushToast(
+            `Claimed "${chosen.title}" free! Your 50 free credits and Chapter 1 upload trial are still yours to use later.`,
+            'success'
+          );
+          return;
+        }
+        setPendingLibrarySet(null);
+        setPhase('workspace_choice');
+        pushToast('You already used your 1 free Shared Library pack on this account.', 'info');
+        return;
+      }
+
+      pushToast(
+        authTab === 'register'
+          ? 'Account created with 50 free credits! Opening PDF upload…'
+          : 'Signed in! Opening PDF upload…',
+        'success'
+      );
       persistProfile({ workspaceReady: true });
       setWizardStep('pdf_upload');
       setCollapsed(false);
@@ -801,19 +841,21 @@ export function WelcomeTour() {
 
   const handleClaimLibrarySet = async (item: SharedLibrarySetSummary, useFreeUnlock = false) => {
     if (item.creditPrice > 0 && !user) {
+      setPendingLibrarySet(item);
       setAuthError(null);
       setAuthTab('register');
       setPhase('pdf_guest_choice');
-      pushToast('Create a free account to unlock paid library sets, or pick a free set.', 'info');
       return;
     }
     setLibClaimingId(item.id);
     try {
       const res = await api.claimLibrarySet(item.id, useFreeUnlock);
+      if (res.rewardStatus) setRewardStatus(res.rewardStatus);
       cloneSharedWorkspace(res.snapshot);
       if (wsColor) setAccentColor(wsColor);
       setThemeMode(selectedTheme);
       persistProfile({ workspaceReady: true });
+      setPendingLibrarySet(null);
       setPendingDemoChapterTitle(null);
       setWizardStep((res.snapshot.questionCount || 0) > 0 ? 'demo_ready' : 'choose_source');
       setCollapsed(false);
@@ -1339,19 +1381,25 @@ export function WelcomeTour() {
                     </button>
                   </div>
 
-                  {!user.eduEmailVerifiedAt && (isStudent || detectedEmailEdu || !isEmailAlreadyVerified) && (
+                  {(!user.emailVerifiedAt || (!user.eduEmailVerifiedAt && (isStudent || detectedEmailEdu))) && (
                     <div className="space-y-2.5 border-t border-[var(--glass-line)] pt-3">
-                      <label className="block text-xs font-medium text-[var(--text-secondary)]">
-                        School email (.edu / .ac) for +50 bonus credits (one-time per address)
-                        <input
-                          type="email"
-                          value={eduEmailInput}
-                          onChange={(e) => setEduEmailInput(e.target.value)}
-                          placeholder="you@university.edu"
-                          className="glass-input mt-1.5 w-full px-3 py-2 text-xs"
-                        />
-                      </label>
-                      {smtpConfigured && (
+                      {isStudent || detectedEmailEdu ? (
+                        <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                          School email (.edu / .ac) for +50 bonus credits (one-time per address)
+                          <input
+                            type="email"
+                            value={eduEmailInput}
+                            onChange={(e) => setEduEmailInput(e.target.value)}
+                            placeholder="you@university.edu"
+                            className="glass-input mt-1.5 w-full px-3 py-2 text-xs"
+                          />
+                        </label>
+                      ) : (
+                        <div className="text-xs text-[var(--text-secondary)]">
+                          Enter the 6-digit verification code sent to <strong className="text-[var(--text-primary)]">{user.email}</strong> to verify your account.
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
                           onClick={() => void handleSendVerification()}
@@ -1363,12 +1411,10 @@ export function WelcomeTour() {
                             ? 'Resend 6-digit code'
                             : eduEmailInput.trim() && isLikelyStudentEmail(eduEmailInput)
                             ? 'Send 6-digit code'
-                            : 'Send verification email'}
+                            : 'Send verification code'}
                         </button>
-                      )}
-                      {(eduCodeSentTo ||
-                        (smtpConfigured &&
-                          ((eduEmailInput.trim() && isLikelyStudentEmail(eduEmailInput)) || detectedEmailEdu))) && (
+                      </div>
+                      {(eduCodeSentTo || !user.emailVerifiedAt || ((eduEmailInput.trim() && isLikelyStudentEmail(eduEmailInput)) || detectedEmailEdu)) && (
                         <form onSubmit={handleVerifyEduOtp} className="flex flex-wrap items-center gap-2 pt-1">
                           <input
                             type="text"
@@ -1450,16 +1496,19 @@ export function WelcomeTour() {
                 Upload your own or pick from the Shared Library
               </h2>
               <p className="text-xs text-[var(--text-secondary)]">
-                {user
-                  ? 'Start a fresh workspace with your own PDF, or add any ready-made set below.'
-                  : 'Guest mode works with all free Shared Library sets and manual processing. Choose Upload your own to sign up or import manually.'}
+                {!user || (rewardStatus?.freeLibraryUnlocks ?? 0) > 0
+                  ? 'Pick any Shared Library pack free as your first pack, or choose Upload your own. Both welcome offers stay valid—you can still use free credits and your Chapter 1 PDF trial later.'
+                  : 'You already used your 1 free Shared Library pack. Pick any set below at normal credit pricing or upload your own.'}
               </p>
             </div>
 
             {/* Prominent first option: Upload your own */}
             <button
               type="button"
-              onClick={() => setPhase('workspace_custom')}
+              onClick={() => {
+                setPendingLibrarySet(null);
+                setPhase('workspace_custom');
+              }}
               className="relative z-10 flex w-full items-center justify-between gap-4 rounded-2xl border-2 border-[var(--accent)] bg-[var(--accent)]/10 p-4 text-left transition-colors hover:bg-[var(--accent)]/15"
             >
               <div className="flex items-start gap-3.5">
@@ -1482,7 +1531,7 @@ export function WelcomeTour() {
             <div className="relative z-10 space-y-3 border-t border-[var(--glass-line)] pt-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs font-semibold text-[var(--text-primary)]">
-                  Or pick a Shared Library set
+                  Or pick a Shared Library pack
                 </div>
                 <div className="relative w-full sm:w-56">
                   <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
@@ -1513,8 +1562,11 @@ export function WelcomeTour() {
               ) : (
                 <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
                   {filteredLibSets.map((item) => {
-                    const canUseFreeUnlock = Boolean(
-                      item.creditPrice > 0 && (rewardStatus?.freeLibraryUnlocks ?? 0) > 0
+                    const freeEligible = Boolean(
+                      item.creditPrice > 0 && (!user || (rewardStatus?.freeLibraryUnlocks ?? 0) > 0)
+                    );
+                    const signedInUseFree = Boolean(
+                      item.creditPrice > 0 && user && (rewardStatus?.freeLibraryUnlocks ?? 0) > 0
                     );
                     return (
                       <div
@@ -1522,8 +1574,26 @@ export function WelcomeTour() {
                         className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--glass-line)] bg-[var(--bg-surface)]/55 p-3.5"
                       >
                         <div className="min-w-0 flex-1 space-y-0.5">
-                          <div className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                            {item.title}
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                              {item.title}
+                            </span>
+                            {item.creditPrice > 0 && (
+                              <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] tabular-nums">
+                                {freeEligible ? (
+                                  <>
+                                    <span className="line-through text-[var(--text-muted)]">
+                                      {item.creditPrice} cr
+                                    </span>
+                                    <span className="font-semibold text-[var(--state-mastered)]">
+                                      Free
+                                    </span>
+                                  </>
+                                ) : (
+                                  <span className="text-amber-300">{item.creditPrice} cr</span>
+                                )}
+                              </span>
+                            )}
                           </div>
                           <div className="line-clamp-1 text-[11px] text-[var(--text-secondary)]">
                             {item.description || item.subject || 'Shared study bank'}
@@ -1535,18 +1605,18 @@ export function WelcomeTour() {
                         <button
                           type="button"
                           disabled={libClaimingId === item.id}
-                          onClick={() => void handleClaimLibrarySet(item, canUseFreeUnlock)}
-                          className="btn-glass inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
+                          onClick={() => void handleClaimLibrarySet(item, signedInUseFree)}
+                          className={`${freeEligible ? 'btn-primary' : 'btn-glass'} inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-medium`}
                         >
                           {libClaimingId === item.id ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : item.creditPrice > 0 && !canUseFreeUnlock ? (
+                          ) : item.creditPrice > 0 && !freeEligible ? (
                             <Coins className="h-3.5 w-3.5" />
                           ) : (
                             <BookOpen className="h-3.5 w-3.5" />
                           )}
-                          {canUseFreeUnlock
-                            ? 'Unlock free'
+                          {freeEligible
+                            ? 'Claim free'
                             : item.creditPrice > 0
                               ? `${item.creditPrice} cr`
                               : 'Use set'}
@@ -1700,13 +1770,17 @@ export function WelcomeTour() {
             <div className="relative z-10 space-y-1">
               <div className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[var(--accent-text)]">
                 <FileUp className="h-3.5 w-3.5" />
-                <span>Add your material</span>
+                <span>{pendingLibrarySet ? 'Shared Library offer' : 'Add your material'}</span>
               </div>
               <h2 className="font-display text-xl font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-                Sign up for AI PDF upload, or go manual
+                {pendingLibrarySet
+                  ? `Claim "${pendingLibrarySet.title}" free`
+                  : 'Sign up for AI PDF upload, or go manual'}
               </h2>
               <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                Guest mode only supports the Shared Library and manual processing. Sign up free to upload a PDF directly (50 free credits, +50 bonus for verified .edu / .ac students).
+                {pendingLibrarySet
+                  ? 'Create a free account to claim your 1 free Shared Library pack (and keep 50 free credits + your Chapter 1 trial). If an existing account already used its free pack, normal credit pricing applies.'
+                  : 'Guest mode only supports free packs and manual processing. Sign up free to upload a PDF directly (50 free credits, +50 bonus for verified .edu / .ac students).'}
               </p>
             </div>
 
@@ -1770,29 +1844,40 @@ export function WelcomeTour() {
                   className="btn-primary flex w-full items-center justify-center gap-2 rounded-full px-4 py-2.5 text-xs font-semibold"
                 >
                   {authBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  {authTab === 'register' ? 'Sign up & upload my PDF' : 'Sign in & upload my PDF'}
+                  {pendingLibrarySet
+                    ? authTab === 'register'
+                      ? 'Sign up & claim free pack'
+                      : 'Sign in & claim pack'
+                    : authTab === 'register'
+                      ? 'Sign up & upload my PDF'
+                      : 'Sign in & upload my PDF'}
                 </button>
               </form>
             </div>
 
-            <div className="relative z-10 space-y-2.5">
-              <div className="text-center text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-                or stay as a guest
+            {!pendingLibrarySet && (
+              <div className="relative z-10 space-y-2.5">
+                <div className="text-center text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                  or stay as a guest
+                </div>
+                <button
+                  type="button"
+                  onClick={handleStartManualGuide}
+                  className="btn-glass flex w-full items-center justify-center gap-2 rounded-full px-4 py-2.5 text-xs font-medium text-[var(--text-primary)]"
+                >
+                  <MousePointer2 className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+                  Go manual (guided free JSON upload)
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={handleStartManualGuide}
-                className="btn-glass flex w-full items-center justify-center gap-2 rounded-full px-4 py-2.5 text-xs font-medium text-[var(--text-primary)]"
-              >
-                <MousePointer2 className="h-3.5 w-3.5 text-[var(--accent-text)]" />
-                Go manual (guided free JSON upload)
-              </button>
-            </div>
+            )}
 
             <div className="relative z-10 flex items-center justify-between gap-2 border-t border-[var(--glass-line)] pt-4">
               <button
                 type="button"
-                onClick={() => setPhase('workspace_choice')}
+                onClick={() => {
+                  setPendingLibrarySet(null);
+                  setPhase('workspace_choice');
+                }}
                 className="btn-glass inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-2 text-xs"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />

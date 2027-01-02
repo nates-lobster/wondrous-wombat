@@ -11,6 +11,7 @@ Title: Learning engine overhaul, Free Response runner, unified session setup, an
 - **Key-Point Cards Tab in Question Bank**: Added a dedicated **Key-Point Cards** tab alongside Multiple Choice and Free Response so all deck content can be managed in one place.
 - **Sample Free Response Prompts**: Added 3 starter Free Response prompts (fill-in-the-blank, short answer, and conceptual) to the sample Cell biology workspace so new users can test every study mode out of the box.
 - **End-to-End Onboarding Tour & Calibration Handoff**: Rebuilt the welcome tour to walk new users through every feature in the sample workspace—including importing questions via the free prompt guide, JSON, or PDF—then launches the guided settings calibration wizard and prompts to create a blank workspace or account.
+- **Account Creation Email Verification Code**: Registering an account now automatically issues a 6-digit email verification code and transitions directly to the code verification step, safeguarding account ownership and unlocking verified perks (including free trial and student bonuses).
 - **Broad Topic Prompt Rules**: Updated the copyable AI prompt guides and PDF importer to group questions into broad reusable topics (~10–20+ items each, or chapter-only when smaller) and support fill-in-the-blank, short-answer, and multi-step free-response prompts.
 
 ### Changed

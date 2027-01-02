@@ -752,4 +752,193 @@ describe('Osmosis API, Storage, Billing & Ingestion Integration', () => {
       fs.rmSync(isolatedDir, { recursive: true, force: true });
     }
   });
+
+  it('grants 1 free Shared Library pack on signup without touching credits and blocks re-sharing cloned/imported packs', async () => {
+    const adminLogin = await reqJson(baseUrl, '/api/v1/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@example.com', password: 'password123' },
+    });
+    assert.equal(adminLogin.status, 200);
+    const adminToken = String(adminLogin.body.token);
+
+    const sampleQuestion = {
+      id: 'lib-q1',
+      chapter: 'Ch 1',
+      topic: 'Vocab',
+      keywords: ['gre'],
+      question: 'Which word means brief?',
+      options: ['Laconic', 'Verbose', 'Prolix', 'Loquacious'],
+      answer: 0,
+      explanation: 'Laconic means concise.',
+      variants: [],
+    };
+
+    const pubA = await reqJson(baseUrl, '/api/v1/library', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        title: 'GRE Core Words',
+        subject: 'GRE',
+        creditPrice: 40,
+        questions: [sampleQuestion],
+        cards: [],
+        frqPrompts: [],
+      },
+    });
+    assert.equal(pubA.status, 201);
+    const setAId = String((pubA.body.set as Record<string, unknown>).id);
+
+    const pubB = await reqJson(baseUrl, '/api/v1/library', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        title: 'SAT Core Words',
+        subject: 'SAT',
+        creditPrice: 35,
+        questions: [{ ...sampleQuestion, id: 'lib-q2' }],
+        cards: [],
+        frqPrompts: [],
+      },
+    });
+    assert.equal(pubB.status, 201);
+    const setBId = String((pubB.body.set as Record<string, unknown>).id);
+
+    const learnerReg = await reqJson(baseUrl, '/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'lib.learner@example.com', password: 'Password123!' },
+    });
+    assert.equal(learnerReg.status, 201);
+    const learnerToken = String(learnerReg.body.token);
+
+    const rewardBefore = await reqJson(baseUrl, '/api/v1/rewards/status', { token: learnerToken });
+    assert.equal(rewardBefore.status, 200);
+    assert.equal(rewardBefore.body.freeLibraryUnlocks, 1);
+    assert.equal(rewardBefore.body.welcomeLibraryUsed, false);
+    assert.equal(rewardBefore.body.balanceCredits, 50);
+
+    // Claim 1st paid pack for free
+    const claimA = await reqJson(baseUrl, `/api/v1/library/${setAId}/claim`, {
+      method: 'POST',
+      token: learnerToken,
+      body: { useFreeUnlock: true },
+    });
+    assert.equal(claimA.status, 200);
+    assert.equal(claimA.body.paymentMethod, 'free_token');
+    const afterStatus = claimA.body.rewardStatus as Record<string, unknown>;
+    assert.equal(afterStatus.freeLibraryUnlocks, 0);
+    assert.equal(afterStatus.welcomeLibraryUsed, true);
+    assert.equal(afterStatus.balanceCredits, 50);
+
+    // 2nd free claim must be rejected
+    const claimBFree = await reqJson(baseUrl, `/api/v1/library/${setBId}/claim`, {
+      method: 'POST',
+      token: learnerToken,
+      body: { useFreeUnlock: true },
+    });
+    assert.equal(claimBFree.status, 400);
+
+    // Save cloned library workspace & created workspace, verify only created can be shared
+    const wsLibId = 'ws-cloned-lib';
+    const wsOwnId = 'ws-own-created';
+    const nowIso = new Date().toISOString();
+
+    await reqJson(baseUrl, `/api/v1/sync/workspace/${wsLibId}`, {
+      method: 'PUT',
+      token: learnerToken,
+      body: {
+        id: wsLibId,
+        name: 'GRE Core Words',
+        settings: { packOrigin: 'library' },
+        questions: [sampleQuestion],
+        cards: [],
+        frqPrompts: [],
+        updatedAt: nowIso,
+      },
+    });
+    await reqJson(baseUrl, `/api/v1/sync/workspace/${wsOwnId}`, {
+      method: 'PUT',
+      token: learnerToken,
+      body: {
+        id: wsOwnId,
+        name: 'My Own Notes',
+        settings: { packOrigin: 'created' },
+        questions: [sampleQuestion],
+        cards: [],
+        frqPrompts: [],
+        updatedAt: nowIso,
+      },
+    });
+
+    const shareBlocked = await reqJson(baseUrl, '/api/v1/shares', {
+      method: 'POST',
+      token: learnerToken,
+      body: {
+        sourceWorkspaceId: wsLibId,
+        title: 'Re-shared GRE',
+        description: '',
+        questions: [sampleQuestion],
+        cards: [],
+        frqPrompts: [],
+      },
+    });
+    assert.equal(shareBlocked.status, 403);
+
+    const shareAllowed = await reqJson(baseUrl, '/api/v1/shares', {
+      method: 'POST',
+      token: learnerToken,
+      body: {
+        sourceWorkspaceId: wsOwnId,
+        title: 'My Original Set',
+        description: '',
+        questions: [sampleQuestion],
+        cards: [],
+        frqPrompts: [],
+      },
+    });
+    assert.equal(shareAllowed.status, 201);
+  });
+
+  it('requires and sends a 6-digit verification code upon account creation', async () => {
+    const reg = await reqJson(baseUrl, '/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'charlie.verify@example.com', password: 'Password123!', displayName: 'Charlie' },
+    });
+    assert.equal(reg.status, 201);
+    assert.equal(reg.body.verificationRequired, true);
+    assert.equal(reg.body.verificationCodeSent, true);
+
+    const token = String(reg.body.token);
+
+    // Verify user starts unverified
+    const meBefore = await reqJson(baseUrl, '/api/v1/auth/me', { token });
+    assert.equal((meBefore.body.user as { emailVerifiedAt: string | null }).emailVerifiedAt, null);
+
+    // Check sent mail contains 6-digit code
+    const verifyMail = [...sentMail].reverse().find((m) => m.to === 'charlie.verify@example.com');
+    assert.ok(verifyMail, 'Expected verification email to be sent');
+    const codeMatch = verifyMail.text.match(/\b\d{6}\b/);
+    assert.ok(codeMatch, 'Expected 6-digit code in verification email body');
+    const code = codeMatch[0];
+
+    // Invalid code rejected
+    const badCode = await reqJson(baseUrl, '/api/v1/auth/verify-code', {
+      method: 'POST',
+      token,
+      body: { code: '000000', email: 'charlie.verify@example.com' },
+    });
+    assert.equal(badCode.status, 400);
+
+    // Correct code succeeds
+    const verifyRes = await reqJson(baseUrl, '/api/v1/auth/verify-code', {
+      method: 'POST',
+      token,
+      body: { code, email: 'charlie.verify@example.com' },
+    });
+    assert.equal(verifyRes.status, 200);
+    assert.equal(verifyRes.body.emailVerified, true);
+
+    // User is now verified
+    const meAfter = await reqJson(baseUrl, '/api/v1/auth/me', { token });
+    assert.ok((meAfter.body.user as { emailVerifiedAt: string | null }).emailVerifiedAt);
+  });
 });

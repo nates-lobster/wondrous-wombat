@@ -250,12 +250,13 @@ export function WorkspaceFormModal({
   const handleClaimLibrarySet = async (item: SharedLibrarySetSummary, useFreeUnlock = false) => {
     if (item.creditPrice > 0 && !user) {
       onClose();
-      openAuthModal('login');
+      openAuthModal('register');
       return;
     }
     setLibClaimingId(item.id);
     try {
       const res = await api.claimLibrarySet(item.id, useFreeUnlock);
+      if (res.rewardStatus) setRewardStatus(res.rewardStatus);
       cloneSharedWorkspace(res.snapshot);
       pushToast(`Added "${item.title}" from Shared Library.`, 'success');
       onClose();
@@ -417,6 +418,7 @@ export function WorkspaceFormModal({
                   const isFree = item.creditPrice <= 0;
                   const busy = libClaimingId === item.id;
                   const hasFreeToken = (rewardStatus?.freeLibraryUnlocks || 0) > 0;
+                  const freeEligible = !isFree && (!user || hasFreeToken);
                   const counts: string[] = [];
                   if (item.questionCount > 0) counts.push(`${item.questionCount} Q`);
                   if (item.cardCount > 0) counts.push(`${item.cardCount} cards`);
@@ -432,12 +434,19 @@ export function WorkspaceFormModal({
                             {item.title}
                           </span>
                           <span
-                            className={`inline-flex shrink-0 items-center gap-0.5 font-mono text-[11px] font-semibold tabular-nums ${
-                              isFree ? 'text-[var(--state-mastered)]' : 'text-amber-300'
+                            className={`inline-flex shrink-0 items-center gap-1 font-mono text-[11px] font-semibold tabular-nums ${
+                              isFree || freeEligible ? 'text-[var(--state-mastered)]' : 'text-amber-300'
                             }`}
                           >
                             {isFree ? (
                               'Free'
+                            ) : freeEligible ? (
+                              <>
+                                <span className="line-through font-normal text-[var(--text-muted)]">
+                                  {item.creditPrice} cr
+                                </span>
+                                <span>Free</span>
+                              </>
                             ) : (
                               <>
                                 <Coins className="h-3 w-3" />
@@ -452,28 +461,30 @@ export function WorkspaceFormModal({
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        {!isFree && hasFreeToken && (
+                        {freeEligible && (
                           <button
                             type="button"
                             disabled={busy}
-                            onClick={() => void handleClaimLibrarySet(item, true)}
+                            onClick={() => void handleClaimLibrarySet(item, Boolean(user))}
                             className="btn-primary inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold disabled:opacity-50"
                           >
                             <Gift className="h-3 w-3" />
-                            Free token
+                            {busy ? 'Claiming...' : user ? 'Claim free' : 'Sign up free'}
                           </button>
                         )}
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleClaimLibrarySet(item, false)}
-                          className={`${
-                            isFree || !hasFreeToken ? 'btn-primary' : 'btn-glass'
-                          } inline-flex items-center gap-1 rounded-full px-3.5 py-1.5 text-[11px] font-semibold disabled:opacity-50`}
-                        >
-                          <Download className="h-3 w-3" />
-                          {busy ? 'Adding...' : isFree ? 'Add' : `${item.creditPrice} cr`}
-                        </button>
+                        {(isFree || user) && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleClaimLibrarySet(item, false)}
+                            className={`${
+                              isFree || !freeEligible ? 'btn-primary' : 'btn-glass'
+                            } inline-flex items-center gap-1 rounded-full px-3.5 py-1.5 text-[11px] font-semibold disabled:opacity-50`}
+                          >
+                            <Download className="h-3 w-3" />
+                            {busy ? 'Adding...' : isFree ? 'Add' : `${item.creditPrice} cr`}
+                          </button>
+                        )}
                       </div>
                     </div>
                   );

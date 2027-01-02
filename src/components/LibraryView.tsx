@@ -34,6 +34,7 @@ import { CARD_PROMPT_GUIDE_MD, FRQ_PROMPT_GUIDE_MD, MCQ_PROMPT_GUIDE_MD } from '
 import { validateCardImport, validateFrqImport, validateQuestionImport } from '../core/validators';
 import { api } from '../core/storage';
 import {
+  canShareWorkspace,
   getEffectiveStage,
   getEnabledModes,
   getStageLabel,
@@ -842,14 +843,16 @@ export function LibraryView() {
             <Download className="h-3.5 w-3.5" />
             Export
           </button>
-          <button
-            type="button"
-            onClick={openShareModal}
-            className="btn-glass inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)]"
-          >
-            <Share2 className="h-3.5 w-3.5" />
-            Share
-          </button>
+          {canShareWorkspace(activeWorkspace) && (
+            <button
+              type="button"
+              onClick={openShareModal}
+              className="btn-glass inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)]"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              Share
+            </button>
+          )}
           <button
             type="button"
             data-tour="library-free-json"
