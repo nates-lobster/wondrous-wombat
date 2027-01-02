@@ -11,6 +11,14 @@ function isLikelyStudentEmail(addr: string): boolean {
   return EDU_REGEX.test(addr.trim());
 }
 
+export type AuthModalViewMode =
+  | 'login'
+  | 'register'
+  | 'forgot'
+  | 'confirm_reset'
+  | 'verify_code'
+  | 'verify_edu';
+
 export function AuthModal() {
   const {
     authModalOpen,
@@ -23,9 +31,11 @@ export function AuthModal() {
   } = useOsmosis();
   const { pushToast } = useToast();
 
-  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'verify_code' | 'verify_edu'>(authModalMode);
+  const [mode, setMode] = useState<AuthModalViewMode>(authModalMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [resetCode, setResetCode] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [verificationCode, setVerificationCode] = useState('');
   const [devCodeHint, setDevCodeHint] = useState<string | null>(null);
@@ -39,12 +49,15 @@ export function AuthModal() {
       setError('');
       setInfo('');
       setPassword('');
+      setNewPassword('');
+      setResetCode('');
       setVerificationCode('');
       setDevCodeHint(null);
     }
   }, [authModalOpen, authModalMode]);
 
   const isVerifyMode = mode === 'verify_code' || mode === 'verify_edu';
+  const isResetMode = mode === 'forgot' || mode === 'confirm_reset';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -67,9 +80,36 @@ export function AuthModal() {
           'success'
         );
         closeAuthModal();
+      } else if (mode === 'confirm_reset') {
+        const cleanCode = resetCode.replace(/\s+/g, '');
+        if (!/^\d{6}$/.test(cleanCode)) {
+          setError('Enter the 6-digit reset code sent to your email.');
+          return;
+        }
+        if (newPassword.length < 8) {
+          setError('New password must be at least 8 characters long.');
+          return;
+        }
+        await api.confirmReset({
+          email: email.trim(),
+          code: cleanCode,
+          newPassword,
+        });
+        pushToast('Password reset successfully. Please sign in with your new password.', 'success');
+        setMode('login');
+        setPassword('');
+        setNewPassword('');
+        setResetCode('');
+        setInfo('Password successfully updated. Sign in to your account.');
       } else if (mode === 'forgot') {
-        const res = await api.requestReset(email.trim());
-        setInfo(res.message || 'If that account exists, a reset link has been sent.');
+        const trimmedEmail = email.trim();
+        if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+          setError('Enter a valid email address.');
+          return;
+        }
+        const res = await api.requestReset(trimmedEmail);
+        setMode('confirm_reset');
+        setInfo(res.message || `If an account matches ${trimmedEmail}, a 6-digit reset code has been sent.`);
       } else if (mode === 'register') {
         const res = await registerWithEmail(email.trim(), password, displayName.trim());
         const isEdu = isLikelyStudentEmail(email.trim()) || Boolean(res.eduVerificationRequired);
@@ -126,6 +166,20 @@ export function AuthModal() {
     }
   };
 
+  const handleResendResetCode = async () => {
+    setError('');
+    setInfo('');
+    setBusy(true);
+    try {
+      const res = await api.requestReset(email.trim());
+      setInfo(res.message || `A new 6-digit reset code has been sent to ${email.trim()}.`);
+    } catch (err) {
+      setError((err as Error).message || 'Could not send reset code.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <Modal
       open={authModalOpen}
@@ -135,8 +189,10 @@ export function AuthModal() {
           ? 'Verify your .edu email'
           : mode === 'verify_code'
           ? 'Verify your email'
+          : mode === 'confirm_reset'
+          ? 'Reset your password'
           : mode === 'forgot'
-          ? 'Reset password'
+          ? 'Forgot password'
           : mode === 'register'
           ? 'Create an Osmosis account'
           : 'Sign in to Osmosis'
@@ -146,6 +202,10 @@ export function AuthModal() {
           ? `Enter the 6-digit code sent to ${email || 'your student email'} to unlock +50 bonus AI credits.`
           : mode === 'verify_code'
           ? `Enter the 6-digit verification code sent to ${email || 'your email'} to verify your account.`
+          : mode === 'confirm_reset'
+          ? `Enter the 6-digit code sent to ${email || 'your email'} and choose a new password.`
+          : mode === 'forgot'
+          ? 'Enter your email address to receive a 6-digit password reset code.'
           : 'Use any email address to sync workspaces and publish revocable share links.'
       }
       size="sm"
@@ -163,7 +223,7 @@ export function AuthModal() {
           </div>
         </div>
 
-        {!isVerifyMode && (
+        {!isVerifyMode && !isResetMode && (
           <LiquidSegmented<'login' | 'register'>
             ariaLabel="Account mode"
             fullWidth
@@ -211,6 +271,70 @@ export function AuthModal() {
                 className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               >
                 Verify later
+              </button>
+            </div>
+          </div>
+        ) : mode === 'confirm_reset' ? (
+          <div className="space-y-3">
+            <label className="block text-sm font-medium text-[var(--text-secondary)]">
+              Account email
+              <input
+                type="email"
+                required
+                autoComplete="email"
+                inputMode="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com"
+                className="glass-input mt-1 w-full px-3 py-2 text-base sm:text-sm"
+              />
+            </label>
+            <label className="block text-sm font-medium text-[var(--text-secondary)]">
+              6-digit reset code
+              <input
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                data-autofocus
+                maxLength={6}
+                value={resetCode}
+                onChange={(e) => setResetCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="123456"
+                className="glass-input mt-1 w-full px-3 py-2.5 text-center font-mono text-lg tracking-[0.35em]"
+              />
+            </label>
+            <label className="block text-sm font-medium text-[var(--text-secondary)]">
+              New password
+              <input
+                type="password"
+                required
+                minLength={8}
+                autoComplete="new-password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="At least 8 characters"
+                className="glass-input mt-1 w-full px-3 py-2 text-base sm:text-sm"
+              />
+            </label>
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleResendResetCode()}
+                className="text-[var(--accent-text)] hover:underline disabled:opacity-50"
+              >
+                Resend code
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setError('');
+                  setInfo('');
+                }}
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                Back to sign in
               </button>
             </div>
           </div>
@@ -279,6 +403,33 @@ export function AuthModal() {
                 </button>
               </div>
             )}
+
+            {mode === 'forgot' && (
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('confirm_reset');
+                    setError('');
+                    setInfo('');
+                  }}
+                  className="text-[var(--accent-text)] hover:underline"
+                >
+                  Already have a 6-digit code?
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('login');
+                    setError('');
+                    setInfo('');
+                  }}
+                  className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  Back to sign in
+                </button>
+              </div>
+            )}
           </>
         )}
 
@@ -288,7 +439,7 @@ export function AuthModal() {
           </div>
         )}
 
-        {(mode === 'forgot' || isVerifyMode) && !smtpConfigured && !devCodeHint && (
+        {(mode === 'forgot' || mode === 'confirm_reset' || isVerifyMode) && !smtpConfigured && !devCodeHint && (
           <div className="rounded-lg border border-[var(--glass-line)] bg-[var(--bg-canvas)]/50 px-3 py-2 text-xs text-[var(--text-muted)]">
             Note: Outbound email delivery is not configured on this server yet, so emails cannot be delivered right now.
           </div>
@@ -308,15 +459,21 @@ export function AuthModal() {
 
         <button
           type="submit"
-          disabled={busy || (isVerifyMode && verificationCode.length !== 6)}
+          disabled={
+            busy ||
+            (isVerifyMode && verificationCode.length !== 6) ||
+            (mode === 'confirm_reset' && (resetCode.length !== 6 || newPassword.length < 8))
+          }
           className="btn-primary w-full px-4 py-2.5 text-sm disabled:opacity-50"
         >
           {busy
             ? 'Please wait...'
             : isVerifyMode
             ? 'Verify 6-digit code'
+            : mode === 'confirm_reset'
+            ? 'Update password'
             : mode === 'forgot'
-            ? 'Send reset link'
+            ? 'Send 6-digit reset code'
             : mode === 'register'
             ? 'Create account'
             : 'Sign in'}

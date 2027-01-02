@@ -197,6 +197,44 @@ describe('Osmosis API, Storage, Billing & Ingestion Integration', () => {
     assert.equal(second.status, 400);
   });
 
+  it('handles password reset 6-digit OTP code cleanly', async () => {
+    await reqJson(baseUrl, '/api/v1/auth/request-reset', {
+      method: 'POST',
+      body: { email: 'student@example.com' },
+    });
+    const resetMail = sentMail
+      .filter((m) => m.to === 'student@example.com' && m.subject.includes('password reset code'))
+      .pop();
+    assert.ok(resetMail, 'Expected reset email to be sent');
+    const codeMatch = resetMail.subject.match(/code:\s*(\d{6})/);
+    assert.ok(codeMatch, 'Expected 6-digit code in email subject');
+    const code = codeMatch[1];
+
+    const badCode = await reqJson(baseUrl, '/api/v1/auth/confirm-reset', {
+      method: 'POST',
+      body: { email: 'student@example.com', code: '000000', newPassword: 'resetpassword123' },
+    });
+    assert.equal(badCode.status, 400);
+
+    const validReset = await reqJson(baseUrl, '/api/v1/auth/confirm-reset', {
+      method: 'POST',
+      body: { email: 'student@example.com', code, newPassword: 'newpassword456' },
+    });
+    assert.equal(validReset.status, 200);
+
+    const reuse = await reqJson(baseUrl, '/api/v1/auth/confirm-reset', {
+      method: 'POST',
+      body: { email: 'student@example.com', code, newPassword: 'anotherpassword789' },
+    });
+    assert.equal(reuse.status, 400);
+
+    const login = await reqJson(baseUrl, '/api/v1/auth/login', {
+      method: 'POST',
+      body: { email: 'student@example.com', password: 'newpassword456' },
+    });
+    assert.equal(login.status, 200);
+  });
+
   it('migrates legacy inline base64 feedback screenshots to ObjectStore idempotently', async () => {
     const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
     const fbId = `fb-legacy-${crypto.randomUUID()}`;

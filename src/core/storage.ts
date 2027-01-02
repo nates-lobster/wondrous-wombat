@@ -375,11 +375,17 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ email }),
     }),
-  confirmReset: (token: string, newPassword: string) =>
-    apiFetch<{ ok: boolean }>('/api/v1/auth/confirm-reset', {
+  confirmReset: (
+    payload: { token?: string; email?: string; code?: string; newPassword: string } | string,
+    maybeNewPassword?: string
+  ) => {
+    const body =
+      typeof payload === 'string' ? { token: payload, newPassword: maybeNewPassword || '' } : payload;
+    return apiFetch<{ ok: boolean }>('/api/v1/auth/confirm-reset', {
       method: 'POST',
-      body: JSON.stringify({ token, newPassword }),
-    }),
+      body: JSON.stringify(body),
+    });
+  },
   requestVerification: (email?: string) =>
     apiFetch<{
       ok: boolean;

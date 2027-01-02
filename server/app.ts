@@ -562,8 +562,8 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
           `<h2 style="font-size:18px;margin-bottom:8px;">${isEdu ? 'Verify your academic email' : 'Verify your email address'}</h2>` +
           `<p style="font-size:14px;line-height:1.5;color:#4b5563;">Enter this 6-digit one-time code in Osmosis to verify <strong>${safeEmail}</strong>${isEdu ? ' and unlock <strong>+50 bonus credits</strong>' : ''}:</p>` +
           `<div style="margin:18px 0;padding:14px 18px;background:#f3f4f6;border-radius:10px;text-align:center;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:28px;font-weight:700;letter-spacing:6px;color:#111827;">${safeCode}</div>` +
-          `<p style="font-size:12px;color:#6b7280;">This code expires in 15 minutes and can only be used once.</p>` +
-          `<p style="font-size:12px;color:#6b7280;margin-top:14px;">Prefer a link? <a href="${safeLink}">Confirm ${safeEmail}</a></p>` +
+          `<p style="font-size:12px;color:#6b7280;margin-top:14px;">Direct link (copy and paste into your browser):</p>` +
+          `<div style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#374151;word-break:break-all;background:#f9fafb;border:1px solid #e5e7eb;padding:8px 10px;border-radius:6px;">${safeLink}</div>` +
           `</div>`,
       });
       return {
@@ -1415,56 +1415,159 @@ export function createOsmosisServer(options: CreateOsmosisServerOptions = {}) {
       return;
     }
     const email = normalizeEmail(req.body?.email);
-    // Always respond identically to avoid email enumeration
-    const generic = { ok: true, message: 'If an account matches that email, a reset link has been sent.' };
+    const generic = { ok: true, message: 'If an account matches that email, a 6-digit reset code has been sent.' };
     if (!EMAIL_RE.test(email)) {
       res.json(generic);
       return;
     }
     const row = db.prepare('SELECT id FROM users WHERE email = ?').get(email) as { id: string } | undefined;
     if (row) {
+      const tokenId = crypto.randomUUID();
       const rawToken = crypto.randomBytes(32).toString('base64url');
       const tokenHash = hashToken(rawToken);
+      const otpCode = generateOtpCode();
+      const otpHash = hashOtp(tokenId, otpCode);
       const ts = nowIso();
       const exp = new Date(Date.now() + AUTH_TOKEN_TTL_MS).toISOString();
-      db.prepare(
-        `INSERT INTO auth_tokens (id, user_id, purpose, token_hash, expires_at_utc, used_at_utc, created_at_utc)
-         VALUES (?, ?, 'reset_password', ?, ?, NULL, ?)`
-      ).run(crypto.randomUUID(), row.id, tokenHash, exp, ts);
-      const appUrl = (process.env.APP_URL || '').replace(/\/$/, '');
+
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.prepare(
+          `UPDATE auth_tokens SET used_at_utc = ?
+           WHERE user_id = ? AND purpose = 'reset_password' AND used_at_utc IS NULL`
+        ).run(ts, row.id);
+        db.prepare(
+          `INSERT INTO auth_tokens (id, user_id, purpose, token_hash, target_email, otp_hash, otp_attempts, otp_expires_at_utc, expires_at_utc, used_at_utc, created_at_utc)
+           VALUES (?, ?, 'reset_password', ?, ?, ?, 0, ?, ?, NULL, ?)`
+        ).run(tokenId, row.id, tokenHash, email, otpHash, exp, exp, ts);
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+
+      const proto = isHttpsRequest(req) ? 'https' : 'http';
+      const host = req.headers['x-forwarded-host'] || req.get('host') || 'localhost:3000';
+      const appUrl = String(process.env.APP_URL || `${proto}://${host}`).replace(/\/$/, '');
       const link = `${appUrl}/#/reset-password/${rawToken}`;
+      const safeCode = escapeHtml(otpCode);
+      const safeLink = escapeHtml(link);
+
       await mailer
         .send({
           to: email,
-          subject: 'Reset your Osmosis password',
-          text: `Use this link within 60 minutes to reset your Osmosis password:\n${link}`,
-          html: `<p>Use this link within 60 minutes to reset your Osmosis password:</p><p><a href="${link}">${link}</a></p>`,
+          subject: `Your Osmosis password reset code: ${otpCode}`,
+          text:
+            `Your 6-digit password reset code for Osmosis is:\n\n${otpCode}\n\n` +
+            `Enter this code in Osmosis to set a new password (expires in 60 minutes).\n\n` +
+            `Or reset using this direct link:\n${link}`,
+          html:
+            `<div style="font-family:system-ui,-apple-system,sans-serif;max-width:480px;margin:0 auto;color:#111827">` +
+            `<h2 style="font-size:18px;margin-bottom:8px;">Reset your Osmosis password</h2>` +
+            `<p style="font-size:14px;line-height:1.5;color:#4b5563;">Use this 6-digit code in Osmosis to reset your password (expires in 60 minutes):</p>` +
+            `<div style="margin:18px 0;padding:14px 18px;background:#f3f4f6;border-radius:10px;text-align:center;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:28px;font-weight:700;letter-spacing:6px;color:#111827;">${safeCode}</div>` +
+            `<p style="font-size:12px;color:#6b7280;">This code expires in 60 minutes and can only be used once.</p>` +
+            `<p style="font-size:12px;color:#6b7280;margin-top:14px;">Direct link (copy and paste into your browser):</p>` +
+            `<div style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#374151;word-break:break-all;background:#f9fafb;border:1px solid #e5e7eb;padding:8px 10px;border-radius:6px;">${safeLink}</div>` +
+            `</div>`,
         })
-        .catch(() => {});
+        .catch((err) => {
+          console.error('[Mailer] Failed to send password reset email:', err);
+        });
     }
     res.json(generic);
   });
 
   app.post('/api/v1/auth/confirm-reset', rateLimitAuth, (req: Request, res: Response) => {
     const rawToken = String(req.body?.token || '').trim();
+    const rawCode = String(req.body?.code || '').replace(/\s+/g, '');
+    const rawEmail = normalizeEmail(req.body?.email || '');
     const newPassword = String(req.body?.newPassword || '');
-    if (!rawToken || newPassword.length < 8 || newPassword.length > 200) {
-      res.status(400).json({ error: 'Valid token and a new password (8+ characters) are required.' });
+
+    if (newPassword.length < 8 || newPassword.length > 200) {
+      res.status(400).json({ error: 'Password must be between 8 and 200 characters.' });
       return;
     }
-    const tokenHash = hashToken(rawToken);
-    const row = db
-      .prepare('SELECT id, user_id, expires_at_utc, used_at_utc FROM auth_tokens WHERE token_hash = ? AND purpose = ?')
-      .get(tokenHash, 'reset_password') as { id: string; user_id: string; expires_at_utc: string; used_at_utc: string | null } | undefined;
-    if (!row || row.used_at_utc || row.expires_at_utc <= nowIso()) {
-      res.status(400).json({ error: 'This reset link is invalid or has expired.' });
+
+    if (!rawToken && (!rawCode || !rawEmail)) {
+      res.status(400).json({ error: 'Enter your 6-digit reset code or use a valid reset link.' });
       return;
     }
+
+    let row:
+      | {
+          id: string;
+          user_id: string;
+          otp_hash: string | null;
+          otp_attempts: number;
+          expires_at_utc: string;
+          used_at_utc: string | null;
+        }
+      | undefined;
+
+    if (rawCode && rawEmail) {
+      if (!/^\d{6}$/.test(rawCode)) {
+        res.status(400).json({ error: 'Enter the 6-digit reset code sent to your email.' });
+        return;
+      }
+      const u = db.prepare('SELECT id FROM users WHERE email = ?').get(rawEmail) as { id: string } | undefined;
+      if (!u) {
+        res.status(400).json({ error: 'Invalid or expired reset code.' });
+        return;
+      }
+      row = db
+        .prepare(
+          `SELECT id, user_id, otp_hash, otp_attempts, expires_at_utc, used_at_utc
+           FROM auth_tokens
+           WHERE user_id = ? AND purpose = 'reset_password' AND used_at_utc IS NULL
+           ORDER BY created_at_utc DESC
+           LIMIT 1`
+        )
+        .get(u.id) as typeof row;
+
+      if (!row || !row.otp_hash || row.used_at_utc || row.expires_at_utc <= nowIso()) {
+        res.status(400).json({ error: 'This reset code is invalid or has expired. Request a new one.' });
+        return;
+      }
+      if (Number(row.otp_attempts || 0) >= OTP_MAX_ATTEMPTS) {
+        db.prepare('UPDATE auth_tokens SET used_at_utc = ? WHERE id = ?').run(nowIso(), row.id);
+        res.status(429).json({ error: 'Too many incorrect code attempts. Request a new reset code.' });
+        return;
+      }
+      const expectedBuf = Buffer.from(row.otp_hash, 'hex');
+      const actualBuf = Buffer.from(hashOtp(row.id, rawCode), 'hex');
+      const matches = expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
+      if (!matches) {
+        const nextAttempts = Number(row.otp_attempts || 0) + 1;
+        db.prepare('UPDATE auth_tokens SET otp_attempts = ? WHERE id = ?').run(nextAttempts, row.id);
+        const rem = OTP_MAX_ATTEMPTS - nextAttempts;
+        res.status(400).json({
+          error: `Incorrect reset code (${rem} ${rem === 1 ? 'attempt' : 'attempts'} remaining).`,
+        });
+        return;
+      }
+    } else {
+      const tokenHash = hashToken(rawToken);
+      row = db
+        .prepare(
+          'SELECT id, user_id, otp_hash, otp_attempts, expires_at_utc, used_at_utc FROM auth_tokens WHERE token_hash = ? AND purpose = ?'
+        )
+        .get(tokenHash, 'reset_password') as typeof row;
+      if (!row || row.used_at_utc || row.expires_at_utc <= nowIso()) {
+        res.status(400).json({ error: 'This reset link is invalid or has expired.' });
+        return;
+      }
+    }
+
     const ts = nowIso();
     db.exec('BEGIN IMMEDIATE');
     try {
       db.prepare('UPDATE auth_tokens SET used_at_utc = ? WHERE id = ?').run(ts, row.id);
-      db.prepare('UPDATE users SET password_hash = ?, updated_at_utc = ? WHERE id = ?').run(hashPassword(newPassword), ts, row.user_id);
+      db.prepare('UPDATE users SET password_hash = ?, updated_at_utc = ? WHERE id = ?').run(
+        hashPassword(newPassword),
+        ts,
+        row.user_id
+      );
       db.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.user_id);
       db.exec('COMMIT');
     } catch (err) {

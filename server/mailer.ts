@@ -26,14 +26,22 @@ function parseFromAddress(raw: string): { name?: string; email: string } {
   return { email: trimmed };
 }
 
+export function getSenderEmail(): string {
+  return (
+    (process.env.SMTP_FROM || '').trim() ||
+    (process.env.BREVO_SENDER_EMAIL || '').trim() ||
+    (process.env.SMTP_USER || '').trim()
+  );
+}
+
 export function isBrevoApiConfigured(): boolean {
   const apiKey = (process.env.BREVO_API_KEY || '').trim();
-  const from = (process.env.BREVO_SENDER_EMAIL || process.env.SMTP_FROM || '').trim();
+  const from = getSenderEmail();
   return Boolean(apiKey && from);
 }
 
 export function isSmtpConfigured(): boolean {
-  return Boolean((process.env.SMTP_HOST || '').trim() && (process.env.SMTP_FROM || '').trim());
+  return Boolean((process.env.SMTP_HOST || '').trim() && getSenderEmail());
 }
 
 export function createMailer(): MailerService {
@@ -63,7 +71,7 @@ export function createMailer(): MailerService {
     async send(msg: MailMessage) {
       if (provider === 'brevo_api') {
         const apiKey = (process.env.BREVO_API_KEY || '').trim();
-        const rawFrom = (process.env.BREVO_SENDER_EMAIL || process.env.SMTP_FROM || '').trim();
+        const rawFrom = getSenderEmail();
         const sender = parseFromAddress(rawFrom);
         const res = await fetch('https://api.brevo.com/v3/smtp/email', {
           method: 'POST',
@@ -90,14 +98,20 @@ export function createMailer(): MailerService {
       if (!configured || !transporter) {
         return { sent: false, reason: 'Email delivery is not configured on this server.' };
       }
-      await transporter.sendMail({
-        from: process.env.SMTP_FROM,
-        to: msg.to,
-        subject: msg.subject,
-        text: msg.text,
-        html: msg.html,
-      });
-      return { sent: true };
+      const sender = getSenderEmail();
+      try {
+        await transporter.sendMail({
+          from: sender,
+          to: msg.to,
+          subject: msg.subject,
+          text: msg.text,
+          html: msg.html,
+        });
+        return { sent: true };
+      } catch (err) {
+        console.error(`[Mailer] SMTP delivery failed to ${msg.to}:`, (err as Error)?.message || err);
+        throw err;
+      }
     },
   };
 }
